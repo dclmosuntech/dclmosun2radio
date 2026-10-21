@@ -6,8 +6,8 @@
 import { createClient } from '@supabase/supabase-js';
 
 // ── Check Env Variables & Require Configuration ──
-const rawUrl = import.meta.env.VITE_SUPABASE_URL || 'https://qksslhnlyjwnieiilcsf.supabase.co';
-const rawKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrc3NsaG5seWp3bmllaWlsY3NmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA1MDU4MTEsImV4cCI6MjEwNjA4MTgxMX0.OSQP98iLjBkt4a3sNMFyMMpB67Kn2ySSv0_1OBfUtNM';
+const rawUrl = import.meta.env.VITE_SUPABASE_URL || 'https://tllrbrrvhslwcqioguxy.supabase.co';
+const rawKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbHJicnJ2aHNsd2NxaW9ndXh5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzODY0MzgsImV4cCI6MjA5Njk2MjQzOH0.qSPUCzF-sSEpDQhxrlR6oE0aHk9r9gbKI27B9NsCxCE';
 
 if (!rawUrl || !rawKey || rawUrl.includes('your-project-id') || rawKey.includes('your-key-here')) {
     alert("⚠️ Missing Supabase Configuration!\n\nPlease configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your .env file.");
@@ -814,8 +814,9 @@ setInterval(() => {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
 
-    // Do NOT interrupt on-demand Library resource playback!
-    if (window.currentPlaybackMode === 'library' || player.playbackMode === 'library') {
+    // Do NOT interrupt on-demand Library resource or Playlist track playback!
+    const isOnDemand = window.currentPlaybackMode === 'library' || player.playbackMode === 'library' || window.currentPlaybackMode === 'playlist' || player.playbackMode === 'playlist';
+    if (isOnDemand) {
         return;
     }
 
@@ -841,7 +842,7 @@ setInterval(() => {
         const cleanLiveUrl = liveUrl.split('?')[0];
         const currentSrc = player.src || player.originalSrc || '';
         const isAttachedToLive = isLiveStreamUrl(currentSrc) && currentSrc.includes(cleanLiveUrl);
-        const isRadioMode = player?.playbackMode === 'radio' || window.currentPlaybackMode === 'radio' || !player?.playbackMode;
+        const isRadioMode = (player?.playbackMode === 'radio' || window.currentPlaybackMode === 'radio') && !isOnDemand;
         if ((window.isAudioPlaying || !player.paused) && !isAttachedToLive && isRadioMode) {
             console.log("[DCLM Watchdog] 🔴 Live broadcast online but radio player is on 24/7 track. Transitioning to live stream...");
             if (window.playAudioStream) {
@@ -1330,7 +1331,8 @@ window._currentRadioPlaybackState = null;
 
 window._defaultRadioTracks = [
     { id: 2, title: "THINGS ARE NOT THE SAME ANYMORE", speaker: "DLSO CHOIR", duration: 660, audio_url: "/audio/radio_track_2.mp3", created_at: "2026-06-14T11:51:12.705472+00:00" },
-    { id: 3, title: "THATS ENOUGH", speaker: "DLCF CHOIR", duration: 368, audio_url: "/audio/radio_track_3.mp3", created_at: "2026-08-29T15:19:45.13627+00:00" }
+    { id: 3, title: "THATS ENOUGH", speaker: "DLCF CHOIR", duration: 368, audio_url: "/audio/radio_track_3.mp3", created_at: "2026-08-29T15:19:45.13627+00:00" },
+    { id: 4, title: "GBA MBA DELE", speaker: "ADULT CHOIR", duration: 180, audio_url: "", created_at: "2026-09-28T15:05:47.273708+00:00" }
 ];
 if (!window._currentRadioTracks || window._currentRadioTracks.length === 0) {
     window._currentRadioTracks = window._defaultRadioTracks;
@@ -1342,9 +1344,9 @@ try {
     if (cachedTracksJson) {
         const cachedTracks = JSON.parse(cachedTracksJson);
         if (Array.isArray(cachedTracks)) {
-            const isStale = cachedTracks.some(t => (t.id == 2 && t.duration !== 660) || (t.id == 3 && t.duration !== 368));
+            const isStale = cachedTracks.some(t => (t.id == 2 && t.duration !== 660) || (t.id == 3 && t.duration !== 368)) || cachedTracks.length < 3;
             if (isStale) {
-                console.log("[DCLM] Purging stale localStorage radio metadata cache.");
+                console.log("[DCLM] Refreshing radio metadata cache with complete tracks.");
                 localStorage.removeItem('dclm_radio_metadata_cache');
             } else if (cachedTracks.length > 0) {
                 window._currentRadioTracks = cachedTracks;
@@ -1378,7 +1380,7 @@ window.refreshRadioPlaylistUI = function(tracks, fromCache = false) {
                 title: t.title,
                 speaker: t.speaker,
                 duration: t.duration,
-                audio_url: t.audio_url || t.audioUrl || '',
+                audio_url: (t.audio_url && t.audio_url.startsWith('data:')) ? '' : (t.audio_url || t.audioUrl || ''),
                 created_at: t.created_at
             }));
             localStorage.setItem('dclm_radio_metadata_cache', JSON.stringify(lightweightTracks));

@@ -585,7 +585,7 @@ function destroyRadioHls() {
 window.destroyRadioHls = destroyRadioHls;
 
 
-function playAudioStream(url, title, subtext, trackId = "") {
+function playAudioStream(url, title, subtext, trackId = "", mode = null) {
     const player = document.getElementById("global-radio-player");
     const audioBar = document.getElementById("global-audio-bar");
     if (!player || !url) return;
@@ -625,10 +625,13 @@ function playAudioStream(url, title, subtext, trackId = "") {
     const isHlsStream = url && url.toLowerCase().includes('.m3u8');
     const isLiveStream = trackId === 'live' || (window.isLiveStreamUrl && window.isLiveStreamUrl(url));
 
-    if (isLiveStream) {
+    if (mode) {
+        player.playbackMode = mode;
+        window.currentPlaybackMode = mode;
+    } else if (isLiveStream) {
         player.playbackMode = 'live';
         window.currentPlaybackMode = 'live';
-    } else if (trackId === 'radio' || trackId === '2' || trackId === '3' || (window._currentRadioTracks && window._currentRadioTracks.some(t => t.id.toString() === trackId.toString() && window.currentPlaybackMode === 'radio'))) {
+    } else if (trackId === 'radio') {
         player.playbackMode = 'radio';
         window.currentPlaybackMode = 'radio';
     } else {
@@ -843,8 +846,8 @@ function toggleSermonAudio() {
         if (audioBar) audioBar.classList.add("visible");
 
         // 1. If currently in library mode (or user was listening to a library track/hymn):
-        const isLibraryMode = player.playbackMode === 'library' || window.currentPlaybackMode === 'library';
-        if (isLibraryMode && player.src) {
+        const isOnDemandMode = player.playbackMode === 'library' || window.currentPlaybackMode === 'library' || player.playbackMode === 'playlist' || window.currentPlaybackMode === 'playlist';
+        if (isOnDemandMode && player.src) {
             console.log("[Audio] Synchronously resuming library on-demand audio playback...");
             const resumePromise = player.play();
             if (resumePromise !== undefined) {
@@ -923,7 +926,7 @@ window.handleRadioAudioSeek = function(e) {
 function handleAudioEnded() {
     const player = document.getElementById("global-radio-player");
     // If user was listening to an on-demand Library resource or Hymn, do NOT force switch to 24/7 radio!
-    if (window.currentPlaybackMode === 'library' || (player && player.playbackMode === 'library')) {
+    if (window.currentPlaybackMode === 'library' || (player && player.playbackMode === 'library') || window.currentPlaybackMode === 'playlist' || (player && player.playbackMode === 'playlist')) {
         console.log("[Audio] Library audio completed.");
         isAudioPlaying = false;
         window.isAudioPlaying = false;
@@ -1236,7 +1239,8 @@ window.preBufferActiveRadioTrack = function() {
 
 window._defaultRadioTracks = [
     { id: 2, title: "THINGS ARE NOT THE SAME ANYMORE", speaker: "DLSO CHOIR", duration: 660, audio_url: "/audio/radio_track_2.mp3", created_at: "2026-06-14T11:51:12.705472+00:00" },
-    { id: 3, title: "THATS ENOUGH", speaker: "DLCF CHOIR", duration: 368, audio_url: "/audio/radio_track_3.mp3", created_at: "2026-08-29T15:19:45.13627+00:00" }
+    { id: 3, title: "THATS ENOUGH", speaker: "DLCF CHOIR", duration: 368, audio_url: "/audio/radio_track_3.mp3", created_at: "2026-08-29T15:19:45.13627+00:00" },
+    { id: 4, title: "GBA MBA DELE", speaker: "ADULT CHOIR", duration: 180, audio_url: "", created_at: "2026-09-28T15:05:47.273708+00:00" }
 ];
 
 if (!window._currentRadioTracks || window._currentRadioTracks.length === 0) {
@@ -1578,7 +1582,7 @@ window._radioLockstepWatchdogInterval = setInterval(() => {
     if (!player) return;
 
     // If user is playing an on-demand Library resource or Hymn, do NOT interrupt or force radio lockstep!
-    if (window.currentPlaybackMode === 'library' || player.playbackMode === 'library') {
+    if (window.currentPlaybackMode === 'library' || player.playbackMode === 'library' || window.currentPlaybackMode === 'playlist' || player.playbackMode === 'playlist') {
         return;
     }
 
@@ -1997,6 +2001,9 @@ window.syncRadioPlayButtonState = function() {
 window.playPlaylistTrack = async function(trackId, title, speaker) {
     if (!trackId) return;
     const player = document.getElementById("global-radio-player");
+    if (player) player.playbackMode = 'playlist';
+    window.currentPlaybackMode = 'playlist';
+
     const audioBar = document.getElementById("global-audio-bar");
     if (audioBar) audioBar.classList.add("visible");
     
@@ -2021,9 +2028,10 @@ window.playPlaylistTrack = async function(trackId, title, speaker) {
     if (radioPlayBtn) radioPlayBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin" style="font-size:20px;"></i>';
     
     try {
-        const playUrl = await window.resolveTrackAudioUrl(trackId);
+        const trackObj = (window._currentRadioTracks || []).find(t => t.id && t.id.toString() === trackId.toString());
+        const playUrl = await window.resolveTrackAudioUrl(trackId, trackObj?.audio_url || trackObj?.audioUrl);
         if (playUrl) {
-            playAudioStream(playUrl, title, speaker, trackId);
+            playAudioStream(playUrl, title, speaker, trackId, 'playlist');
         } else {
             console.error("[Radio] Could not resolve audio URL for track:", trackId);
             isAudioPlaying = false;
@@ -2038,6 +2046,21 @@ window.playPlaylistTrack = async function(trackId, title, speaker) {
 
 // Circular Play/Pause button toggle trigger
 window.toggleRadioAudio = function() {
+    const player = document.getElementById("global-radio-player");
+    const isOnDemand = window.currentPlaybackMode === 'library' || window.currentPlaybackMode === 'playlist' || (player && (player.playbackMode === 'library' || player.playbackMode === 'playlist'));
+    
+    if (isOnDemand) {
+        console.log("[Radio] Switching from on-demand audio back to Radio broadcast mode...");
+        window.currentPlaybackMode = 'radio';
+        if (player) player.playbackMode = 'radio';
+        window.currentPlayingTrackId = null;
+        if (window.syncPlayerWithGlobalBroadcast) {
+            window.syncPlayerWithGlobalBroadcast(true);
+        }
+        setTimeout(window.syncRadioPlayButtonState, 150);
+        return;
+    }
+
     if (window.toggleSermonAudio) {
         window.toggleSermonAudio();
     }
@@ -2325,7 +2348,17 @@ window.renderLibraryTab = function() {
     let items = [];
     
     if (mode === 'audio') {
-        items = window.getAllAvailableAudioTracks ? window.getAllAvailableAudioTracks() : (window._currentRadioTracks || []);
+        const rawTracks = (window._currentRadioTracks && window._currentRadioTracks.length > 0) ? window._currentRadioTracks : (window._defaultRadioTracks || []);
+        items = rawTracks.map(t => ({
+            id: t.id ? t.id.toString() : 'track',
+            title: t.title || "Audio Track",
+            speaker: t.speaker || "DCLM Pulpit",
+            audio_url: t.audio_url || t.audioUrl || '',
+            duration: t.duration,
+            category: 'Audio Archive',
+            isHymn: false,
+            type: 'audio'
+        }));
     } else if (mode === 'video') {
         items = window._currentVideoTracks || [];
     } else if (mode === 'outline') {
@@ -2373,24 +2406,22 @@ window.renderLibraryTab = function() {
         
         if (mode === 'audio') {
             const speakerEscaped = escapedString(item.speaker || "DCLM Pulpit");
-            const audioSrc = escapedString(item.audio_url || item.audioUrl || "");
-            const isHymn = Boolean(item.isHymn);
-            const icon = isHymn ? "fa-music" : "fa-microphone";
-            const badge = isHymn ? "GHS Hymn" : "Audio Track";
-            const badgeBg = isHymn ? "rgba(56, 189, 248, 0.12)" : "rgba(168, 85, 247, 0.12)";
-            const badgeColor = isHymn ? "#38bdf8" : "#a855f7";
-            const badgeBorder = isHymn ? "rgba(56, 189, 248, 0.25)" : "rgba(168, 85, 247, 0.25)";
-
+            const durationStr = item.duration ? `${Math.floor(item.duration / 60)}:${(item.duration % 60).toString().padStart(2, '0')}` : '';
             return `
-                <div class="search-result-item search-result-card" onclick="window.playAudioStream('${audioSrc}', '${titleEscaped}', '${speakerEscaped}', '${item.id}')" style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background-color: rgba(13, 30, 49, 0.45); border: 1px solid rgba(255, 255, 255, 0.03); cursor: pointer; transition: all 0.2s;">
-                    <div style="width: 34px; height: 34px; background: ${badgeBg}; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: ${badgeColor}; border: 1px solid ${badgeBorder}; flex-shrink: 0;">
-                        <i class="fa-solid ${icon}" style="font-size: 13px;"></i>
+                <div class="search-result-item search-result-card" onclick="window.playLibraryAudioTrack('${item.id}', '${titleEscaped}', '${speakerEscaped}')" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; background-color: rgba(13, 30, 49, 0.45); border: 1px solid rgba(255, 255, 255, 0.03); cursor: pointer; transition: all 0.2s;">
+                    <div style="display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;">
+                        <div style="width: 34px; height: 34px; background: rgba(168, 85, 247, 0.12); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #a855f7; border: 1px solid rgba(168, 85, 247, 0.25); flex-shrink: 0;">
+                            <i class="fa-solid fa-microphone" style="font-size: 13px;"></i>
+                        </div>
+                        <div style="flex: 1; overflow: hidden; min-width: 0;">
+                            <span style="font-size: 13px; font-weight: 700; color: #ffffff; display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(item.title)}</span>
+                            <span style="font-size: 10px; color: #94a3b8; display: block; margin-top: 2px;">${escapeHtml(item.speaker)}</span>
+                        </div>
                     </div>
-                    <div style="flex: 1; overflow: hidden; min-width: 0;">
-                        <span style="font-size: 13px; font-weight: 700; color: #ffffff; display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(item.title)}</span>
-                        <span style="font-size: 10px; color: #94a3b8; display: block; margin-top: 2px;">${escapeHtml(item.speaker)}</span>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                        ${durationStr ? `<span style="font-size: 11px; font-weight: 700; color: #64748b; font-family: monospace;">${durationStr}</span>` : ''}
+                        <div style="font-size: 9.5px; font-weight: 700; color: #a855f7; background: rgba(168, 85, 247, 0.12); border: 1px solid rgba(168, 85, 247, 0.25); border-radius: 20px; padding: 3px 8px; text-transform: uppercase; letter-spacing: 0.5px;">Play</div>
                     </div>
-                    <div style="font-size: 9.5px; font-weight: 700; color: ${badgeColor}; background: ${badgeBg}; border: 1px solid ${badgeBorder}; border-radius: 20px; padding: 3px 8px; flex-shrink: 0; text-transform: uppercase; letter-spacing: 0.5px;">${badge}</div>
                 </div>
             `;
         } else if (mode === 'video') {

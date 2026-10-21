@@ -3,8 +3,8 @@ import path from 'path';
 import fs from 'fs';
 
 const projectDir = path.resolve('.');
-const SUPABASE_URL = 'https://qksslhnlyjwnieiilcsf.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrc3NsaG5seWp3bmllaWlsY3NmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA1MDU4MTEsImV4cCI6MjEwNjA4MTgxMX0.OSQP98iLjBkt4a3sNMFyMMpB67Kn2ySSv0_1OBfUtNM';
+const SUPABASE_URL = 'https://tllrbrrvhslwcqioguxy.supabase.co';
+const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbHJicnJ2aHNsd2NxaW9ndXh5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzODY0MzgsImV4cCI6MjA5Njk2MjQzOH0.qSPUCzF-sSEpDQhxrlR6oE0aHk9r9gbKI27B9NsCxCE';
 
 console.log('\n============================================================');
 echo('      DCLM OSUN II -- LIVE RADIO STUDIO LAUNCHER           ');
