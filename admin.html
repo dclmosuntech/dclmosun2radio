@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>DCLM OSUN II — Admin Console</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="/src/admin.css">
+</head>
+<body>
+    <!-- Unauthorized View: Template-Matched Split Wave Login / Register Gateway -->
+    <div id="admin-auth-gate" class="auth-stage" aria-live="polite">
+        <!-- Soft blurred architectural teal ambient backdrop matching template -->
+        <div class="auth-backdrop-layer" aria-hidden="true">
+            <svg viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" class="backdrop-svg">
+                <defs>
+                    <linearGradient id="bgTeal" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#135750"/>
+                        <stop offset="55%" stop-color="#1b6e65"/>
+                        <stop offset="100%" stop-color="#0d433e"/>
+                    </linearGradient>
+                    <radialGradient id="lampGlowBg1" cx="50%" cy="22%" r="45%">
+                        <stop offset="0%" stop-color="#58cfc1" stop-opacity="0.45"/>
+                        <stop offset="100%" stop-color="#155d56" stop-opacity="0"/>
+                    </radialGradient>
+                </defs>
+                <rect width="1200" height="800" fill="url(#bgTeal)"/>
+                <rect width="1200" height="800" fill="url(#lampGlowBg1)"/>
+                <!-- Architectural beams & blurred studio shapes -->
+                <rect x="0" y="90" width="1200" height="18" fill="#0d403b" opacity="0.45"/>
+                <rect x="140" y="108" width="22" height="692" fill="#0d403b" opacity="0.35"/>
+                <rect x="980" y="108" width="28" height="692" fill="#0b3833" opacity="0.4"/>
+                <path d="M260,0 L420,180 L760,180 L920,0 Z" fill="#2a8b80" opacity="0.22"/>
+                <ellipse cx="470" cy="240" rx="65" ry="26" fill="#0b3531" opacity="0.65"/>
+                <ellipse cx="760" cy="290" rx="52" ry="20" fill="#0b3531" opacity="0.6"/>
+                <rect x="180" y="540" width="760" height="260" rx="12" fill="#09302c" opacity="0.55"/>
+            </svg>
+        </div>
+
+        <main class="wave-login-card" role="main">
+            <!-- Left ~48% Panel: Teal Monochrome Atmospheric Studio / Sanctuary Scene -->
+            <div class="wave-card-visual" aria-hidden="true">
+                <svg viewBox="0 0 460 540" preserveAspectRatio="xMidYMid slice" class="visual-scene-svg">
+                    <defs>
+                        <linearGradient id="tealWash" x1="0" y1="0" x2="0.85" y2="1">
+                            <stop offset="0%" stop-color="#196961"/>
+                            <stop offset="48%" stop-color="#1f766d"/>
+                            <stop offset="100%" stop-color="#114d47"/>
+                        </linearGradient>
+                        <radialGradient id="ceilingLampA" cx="50%" cy="22%" r="48%">
+                            <stop offset="0%" stop-color="#7fe3d6" stop-opacity="0.65"/>
+                            <stop offset="45%" stop-color="#359c90" stop-opacity="0.28"/>
+                            <stop offset="100%" stop-color="#155d55" stop-opacity="0"/>
+                        </radialGradient>
+                        <radialGradient id="ceilingLampB" cx="72%" cy="56%" r="36%">
+                            <stop offset="0%" stop-color="#96efe3" stop-opacity="0.45"/>
+                            <stop offset="60%" stop-color="#2c8c81" stop-opacity="0.16"/>
+                            <stop offset="100%" stop-color="#13524b" stop-opacity="0"/>
+                        </radialGradient>
+                        <linearGradient id="floorShade" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#165d56" stop-opacity="0"/>
+                            <stop offset="100%" stop-color="#0a322e" stop-opacity="0.9"/>
+                        </linearGradient>
+                    </defs>
+
+                    <rect width="460" height="540" fill="url(#tealWash)"/>
+                    <rect width="460" height="540" fill="url(#ceilingLampA)"/>
+                    <rect width="460" height="540" fill="url(#ceilingLampB)"/>
+
+                    <!-- Architectural glass/studio framing lines & ceiling grid -->
+                    <g stroke="#50b2a6" stroke-opacity="0.18" fill="none">
+                        <line x1="0" y1="74" x2="460" y2="74" stroke-width="2"/>
+                        <line x1="0" y1="112" x2="460" y2="112" stroke-width="1.5"/>
+                        <line x1="0" y1="150" x2="460" y2="150" stroke-width="1.5"/>
+                        <line x1="0" y1="188" x2="460" y2="188" stroke-width="1"/>
+                        <line x1="168" y1="0" x2="168" y2="540" stroke-width="2"/>
+                        <line x1="258" y1="0" x2="258" y2="540" stroke-width="1.5"/>
+                        <line x1="348" y1="0" x2="348" y2="540" stroke-width="1"/>
+                    </g>
+
+                    <!-- Left shelving & studio rack silhouette -->
+                    <g fill="#0e453f" opacity="0.65">
+                        <rect x="0" y="96" width="128" height="444"/>
+                        <rect x="14" y="138" width="96" height="62" rx="3" fill="#176159"/>
+                        <rect x="14" y="216" width="96" height="72" rx="3" fill="#18665e"/>
+                        <rect x="14" y="304" width="96" height="76" rx="3" fill="#145851"/>
+                        <rect x="14" y="396" width="96" height="84" rx="3" fill="#104943"/>
+                    </g>
+                    <!-- Small rack gear details -->
+                    <g fill="#4db5a8" opacity="0.28">
+                        <rect x="24" y="156" width="24" height="34" rx="2"/>
+                        <rect x="54" y="164" width="20" height="26" rx="2"/>
+                        <rect x="26" y="242" width="18" height="38" rx="2"/>
+                        <rect x="50" y="232" width="28" height="48" rx="2"/>
+                        <rect x="24" y="328" width="52" height="42" rx="3"/>
+                    </g>
+
+                    <!-- Pendant lamps hanging softly across studio -->
+                    <line x1="292" y1="0" x2="292" y2="108" stroke="#0c3d38" stroke-width="2.5"/>
+                    <path d="M250,108 Q292,82 334,108 L342,118 L242,118 Z" fill="#0d3f3a" opacity="0.88"/>
+                    <ellipse cx="292" cy="118" rx="44" ry="7" fill="#9cf3e6" opacity="0.45"/>
+
+                    <line x1="256" y1="74" x2="256" y2="252" stroke="#0e433e" stroke-width="2"/>
+                    <path d="M234,252 Q256,232 278,252 L283,262 L229,262 Z" fill="#0e413b" opacity="0.82"/>
+                    <ellipse cx="256" cy="262" rx="24" ry="5" fill="#7fe3d6" opacity="0.4"/>
+
+                    <!-- Media control console counter + operators silhouette (matching template composition) -->
+                    <path d="M168,365 L190,340 Q199,330 208,342 L222,368 L220,492 L182,492 L176,415 Z" fill="#0b3a35" opacity="0.88"/>
+                    <circle cx="195" cy="322" r="15" fill="#0b3a35" opacity="0.9"/>
+
+                    <circle cx="332" cy="346" r="14" fill="#0b3934" opacity="0.88"/>
+                    <path d="M312,366 Q336,356 356,374 L374,405 L365,445 L306,445 Z" fill="#0c3e39" opacity="0.85"/>
+
+                    <!-- Broadcast desk -->
+                    <rect x="206" y="388" width="248" height="106" rx="4" fill="#0b3833" opacity="0.92"/>
+                    <rect x="218" y="396" width="220" height="8" fill="#2d8c82" opacity="0.28"/>
+
+                    <!-- Subtle church crest badge in bottom-left corner -->
+                    <g transform="translate(22, 488)" opacity="0.95">
+                        <rect width="172" height="30" rx="15" fill="#0d433e" fill-opacity="0.88" stroke="#6ee7d8" stroke-opacity="0.45"/>
+                        <circle cx="16" cy="15" r="7" fill="#2ee5c2" fill-opacity="0.35"/>
+                        <circle cx="16" cy="15" r="3" fill="#5efce0"/>
+                        <text x="31" y="19" fill="#e6fffa" font-family="Inter, sans-serif" font-size="10" font-weight="600" letter-spacing="0.9">DCLM OSUN II HQ</text>
+                    </g>
+
+                    <rect width="460" height="540" fill="url(#floorShade)"/>
+                </svg>
+            </div>
+
+            <!-- Signature Organic White S-Curve Wave Seam -->
+            <div class="wave-seam-overlay" aria-hidden="true">
+                <svg viewBox="0 0 200 540" preserveAspectRatio="none" class="wave-seam-svg">
+                    <path d="M 105 0 C 26 95, 22 185, 84 275 C 148 368, 152 442, 86 540 L 200 540 L 200 0 Z" fill="#ffffff"/>
+                </svg>
+            </div>
+
+            <!-- Right ~52% Crisp White Authentication Form Panel -->
+            <div class="wave-card-form">
+                <!-- Ambient Session Checking Spinner -->
+                <div id="auth-checking-banner" class="auth-checking-banner" style="display:none;">
+                    <i class="fa-solid fa-circle-notch fa-spin"></i> Verifying administrator clearance...
+                </div>
+
+                <!-- MODE A: ADMIN SIGN IN (Exact Template Structure) -->
+                <section id="admin-login-section" class="auth-mode-panel">
+                    <h1 class="wave-heading">Welcome</h1>
+                    <p class="wave-subheading">Log in to your account to continue</p>
+
+                    <form id="admin-login-form" class="wave-form" novalidate>
+                        <div class="pill-input-wrap">
+                            <i class="fa-solid fa-user pill-icon"></i>
+                            <input
+                                type="tel"
+                                id="admin-login-phone"
+                                placeholder="0803 123 4567"
+                                autocomplete="tel"
+                                required
+                                aria-label="Registered Admin Phone Number"
+                            >
+                        </div>
+
+                        <div class="pill-input-wrap">
+                            <i class="fa-solid fa-lock pill-icon"></i>
+                            <input
+                                type="password"
+                                id="admin-login-secret"
+                                placeholder="••••••••••••"
+                                autocomplete="current-password"
+                                required
+                                aria-label="Special Admin Security ID"
+                            >
+                            <button type="button" id="toggle-login-secret-btn" class="pill-eye-btn" title="Show/Hide Security ID" aria-label="Toggle Security ID visibility">
+                                <i class="fa-regular fa-eye"></i>
+                            </button>
+                        </div>
+
+                        <div class="wave-forgot-row">
+                            <button type="button" id="forgot-secret-btn" class="wave-forgot-link">Forgot your security ID?</button>
+                        </div>
+
+                        <div id="admin-login-error" class="wave-inline-alert" role="alert" style="display:none;"></div>
+
+                        <button type="submit" id="admin-login-submit" class="wave-cta-btn">Log In</button>
+                    </form>
+
+                    <p class="wave-switch-prompt">
+                        Don't have an account? <button type="button" id="show-admin-signup-btn" class="wave-inline-link">Sign up!</button>
+                    </p>
+
+                    <div class="wave-footer-icons" aria-label="Portal Navigation">
+                        <a href="/" class="wave-icon-link" title="Main Public Website">
+                            <i class="fa-solid fa-house"></i>
+                        </a>
+                        <a href="/?tab=live" class="wave-icon-link" title="Watch Live Stream">
+                            <i class="fa-solid fa-tv"></i>
+                        </a>
+                        <a href="/?tab=radio" class="wave-icon-link" title="DCLM Radio">
+                            <i class="fa-solid fa-tower-broadcast"></i>
+                        </a>
+                    </div>
+                </section>
+
+                <!-- MODE B: ADMIN REGISTRATION (Cleanly fits same split wave card) -->
+                <section id="admin-signup-section" class="auth-mode-panel" style="display:none;">
+                    <h1 class="wave-heading" style="font-size:25px;">Admin Sign Up</h1>
+                    <p class="wave-subheading" style="margin-bottom:16px;">Register with an official Admin Security ID</p>
+
+                    <form id="admin-signup-form" class="wave-form wave-form-compact" novalidate>
+                        <div class="wave-two-col">
+                            <div class="pill-input-wrap pill-sm">
+                                <i class="fa-solid fa-user pill-icon"></i>
+                                <input type="text" id="admin-reg-firstname" placeholder="First Name" required>
+                            </div>
+                            <div class="pill-input-wrap pill-sm">
+                                <input type="text" id="admin-reg-lastname" placeholder="Last Name" required>
+                            </div>
+                        </div>
+
+                        <div class="pill-input-wrap pill-sm">
+                            <i class="fa-solid fa-phone pill-icon"></i>
+                            <input type="tel" id="admin-reg-phone" placeholder="Phone (e.g. 08031234567)" required>
+                        </div>
+
+                        <div class="wave-two-col">
+                            <div class="pill-input-wrap pill-sm">
+                                <select id="admin-reg-region" required aria-label="Region">
+                                    <option value="" disabled selected>Select Region</option>
+                                    <option value="IFE REGION">IFE REGION</option>
+                                    <option value="ORIADE REGION">ORIADE REGION</option>
+                                    <option value="IFE SOUTH REGION">IFE SOUTH REGION</option>
+                                    <option value="IKIRE REGION">IKIRE REGION</option>
+                                    <option value="ISASA REGION">ISASA REGION</option>
+                                    <option value="ILESA REGION">ILESA REGION</option>
+                                </select>
+                            </div>
+                            <div class="pill-input-wrap pill-sm">
+                                <input type="text" id="admin-reg-group" placeholder="District / Group" required>
+                            </div>
+                        </div>
+
+                        <div class="pill-input-wrap pill-sm">
+                            <i class="fa-solid fa-key pill-icon"></i>
+                            <input type="password" id="admin-reg-code" placeholder="Special Admin Security ID" required>
+                        </div>
+
+                        <div id="admin-signup-error" class="wave-inline-alert" role="alert" style="display:none;"></div>
+
+                        <button type="submit" id="admin-signup-submit" class="wave-cta-btn" style="margin-top:4px;">Register Admin</button>
+                    </form>
+
+                    <p class="wave-switch-prompt" style="margin-top:14px;">
+                        Already authorized? <button type="button" id="show-admin-login-btn" class="wave-inline-link">Log in!</button>
+                    </p>
+                </section>
+            </div>
+        </main>
+    </div>
+
+    <!-- Recovery Helper Modal (Triggered by Forgot link) -->
+    <div id="forgot-secret-modal" class="mini-modal-backdrop" style="display:none;">
+        <div class="mini-modal-card">
+            <h3><i class="fa-solid fa-shield-halved"></i> Recover Admin Security ID</h3>
+            <p>Only authorized DCLM OSUN II State HQ officers have active Admin Security IDs linked to their phone number.</p>
+            <p class="mini-modal-note">Contact the State Media &amp; Tech Coordinator to verify your registered phone number or obtain a newly issued Admin Security Code.</p>
+            <button type="button" id="close-forgot-modal-btn" class="wave-cta-btn" style="height:36px; min-width:120px; font-size:12.5px;">Got it</button>
+        </div>
+    </div>
+
+    <!-- Authorized State: Standalone Admin Operations Console (Rendered/Visible ONLY after Supabase verification) -->
+    <div id="admin-console-root" style="display:none;"></div>
+
+    <script type="module" src="/src/admin.js"></script>
+</body>
+</html>

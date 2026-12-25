@@ -163,25 +163,6 @@ window.evaluateAppGatewayLock = function evaluateAppGatewayLock() {
     }
 }
 
-// Sign-up Toggle Handler Tabs Hook
-function setAuthRole(roleName) {
-    window.selectedSignupRole = roleName;
-    window._currentAuthRoleSelected = roleName;
-    const memberBtn = document.getElementById("role-member-btn");
-    const adminBtn = document.getElementById("role-admin-btn");
-    const secretField = document.getElementById("admin-secret-group");
-
-    if (roleName === 'admin') {
-        if (adminBtn) adminBtn.classList.add("active");
-        if (memberBtn) memberBtn.classList.remove("active");
-        if (secretField) secretField.classList.add("visible");
-    } else {
-        if (memberBtn) memberBtn.classList.add("active");
-        if (adminBtn) adminBtn.classList.remove("active");
-        if (secretField) secretField.classList.remove("visible");
-    }
-}
-
 // Profile Rendering Engine Functions
 function verifyUserAuthentication() {
     const nameLabel = document.getElementById("user-display-name");
@@ -190,7 +171,6 @@ function verifyUserAuthentication() {
     const accName = document.getElementById("account-user-name");
     const accStatus = document.getElementById("account-user-status");
     const accPic = document.getElementById("account-profile-pic");
-    const adminPanel = document.getElementById("admin-control-panel");
     const logoutBtn = document.getElementById("account-logout-btn");
     const signupBtn = document.getElementById("account-signup-btn");
 
@@ -200,22 +180,11 @@ function verifyUserAuthentication() {
         if (accName) accName.textContent = `${window.currentUserState.firstName} ${window.currentUserState.lastName}`;
         if (accPic) accPic.src = window.currentUserState.profileImage || "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
 
-        if (window.currentUserState.isAdmin) {
-            if (accountTabBtn && accountTabBtn.querySelector('span')) accountTabBtn.querySelector('span').textContent = "Admin Portal";
-            if (accStatus) {
-                accStatus.textContent = "System Administrator";
-                accStatus.style.backgroundColor = "rgba(248, 113, 113, 0.15)";
-                accStatus.style.color = "#f87171";
-            }
-            if (adminPanel) adminPanel.classList.add("authorized");
-        } else {
-            if (accountTabBtn && accountTabBtn.querySelector('span')) accountTabBtn.querySelector('span').textContent = "Account";
-            if (accStatus) {
-                accStatus.textContent = `Member • ${window.currentUserState.region}`;
-                accStatus.style.backgroundColor = "rgba(56, 239, 125, 0.15)";
-                accStatus.style.color = "#38ef7d";
-            }
-            if (adminPanel) adminPanel.classList.remove("authorized");
+        if (accountTabBtn && accountTabBtn.querySelector('span')) accountTabBtn.querySelector('span').textContent = "Account";
+        if (accStatus) {
+            accStatus.textContent = `Member • ${window.currentUserState.region}`;
+            accStatus.style.backgroundColor = "rgba(56, 239, 125, 0.15)";
+            accStatus.style.color = "#38ef7d";
         }
 
         if (logoutBtn) logoutBtn.style.display = "flex";
@@ -231,7 +200,6 @@ function verifyUserAuthentication() {
             accStatus.style.backgroundColor = "rgba(148, 163, 184, 0.15)";
             accStatus.style.color = "#94a3b8";
         }
-        if (adminPanel) adminPanel.classList.remove("authorized");
 
         if (logoutBtn) logoutBtn.style.display = "none";
         if (signupBtn) signupBtn.style.display = "flex";
@@ -3217,7 +3185,6 @@ window.refreshRecentlyPlayedUI = function() {
 };
 
 // Expose all functions globally
-window.setAuthRole = setAuthRole;
 window.switchTab = switchTab;
 window.handleGridClick = handleGridClick;
 window.playAudioStream = playAudioStream;
