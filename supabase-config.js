@@ -1532,6 +1532,15 @@ function updateAllPlayerLabels(title, speaker) {
     if (bTitle) bTitle.textContent = formattedTitle;
     if (bSpeaker) bSpeaker.textContent = formattedSpeaker;
 
+    if (window.syncNativeRadioNotification && window.isAudioPlaying) {
+        window.syncNativeRadioNotification({
+            activeSession: true,
+            isPlaying: true,
+            title: formattedTitle,
+            speaker: formattedSpeaker
+        });
+    }
+
     // 3. Sticky Bottom Audio Player Bar Labels & Live Banner
     const bBar = document.getElementById("global-audio-bar");
     if (bBar) bBar.style.display = "flex";

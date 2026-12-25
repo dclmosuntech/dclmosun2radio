@@ -746,6 +746,12 @@
                     <span>Contact Support Desk</span>
                     <i class="fa-solid fa-chevron-right arrow-icon"></i>
                 </div>
+                <div class="menu-item" id="account-notif-permission-item" onclick="window.toggleAppNotificationPermission?.()">
+                    <i class="fa-solid fa-bell menu-icon" style="color: #00d2ff;"></i>
+                    <span>Background Radio &amp; Lock-Screen Notifications</span>
+                    <span id="account-notif-status-pill" style="flex: 0 0 auto; white-space: nowrap; margin-left: auto; margin-right: 8px; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.75);">Checking...</span>
+                    <i class="fa-solid fa-chevron-right arrow-icon" style="margin-left: 0; flex-shrink: 0;"></i>
+                </div>
                 <a href="/downloads/DCLM-OSUN-II.apk" download="DCLM-OSUN-II.apk" class="menu-item web-apk-download-only" id="account-download-apk-link" style="text-decoration: none; color: inherit;">
                     <i class="fa-brands fa-android menu-icon" style="color: #38ef7d;"></i>
                     <span>Download Android App (v1.0 APK)</span>
@@ -2002,13 +2008,13 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261225_v20_apk_favicon"></script>
+    <script src="/app.js?v=20261225_v21_mobile_notif_bg"></script>
     
-    <script type="module" src="/supabase-config.js?v=20261225_v20_apk_favicon"></script>
+    <script type="module" src="/supabase-config.js?v=20261225_v21_mobile_notif_bg"></script>
     <script src="/kjv-bible.js"></script>
     <script src="/bible-reader.js"></script>
     <script src="/ghs-hymns.js"></script>
-    <script src="/hymns.js?v=20261225_v20_apk_favicon"></script>
+    <script src="/hymns.js?v=20261225_v21_mobile_notif_bg"></script>
     <script src="/doctrines.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
     <script src="/live-stream.js"></script>

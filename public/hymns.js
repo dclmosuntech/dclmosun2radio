@@ -326,24 +326,40 @@ function openHymnDetails(hymn) {
             statusText.textContent = "Playing Official DCLM Organ stream";
         }
         isHymnAudioPlaying = true;
+        window.isHymnAudioPlaying = true;
         if (playBtn && playBtn.querySelector("i")) {
             playBtn.querySelector("i").className = "fa-solid fa-pause";
         }
+        const hymnTitle = document.getElementById("hymn-details-title")?.textContent?.trim() || "DCLM Gospel Hymn";
+        window.syncNativeRadioNotification?.({
+            activeSession: true,
+            isPlaying: true,
+            title: hymnTitle,
+            speaker: "DCLM Gospel Hymns & Songs"
+        });
     };
     
     player.onpause = function() {
         statusText.textContent = "Audio Tune Paused";
         isHymnAudioPlaying = false;
+        window.isHymnAudioPlaying = false;
         if (playBtn && playBtn.querySelector("i")) {
             playBtn.querySelector("i").className = "fa-solid fa-play";
+        }
+        if (!window.isAudioPlaying) {
+            window.syncNativeRadioNotification?.({ activeSession: false, isPlaying: false });
         }
     };
     
     player.onended = function() {
         statusText.textContent = "Audio Tune Completed";
         isHymnAudioPlaying = false;
+        window.isHymnAudioPlaying = false;
         if (playBtn && playBtn.querySelector("i")) {
             playBtn.querySelector("i").className = "fa-solid fa-play";
+        }
+        if (!window.isAudioPlaying) {
+            window.syncNativeRadioNotification?.({ activeSession: false, isPlaying: false });
         }
     };
     
@@ -428,6 +444,7 @@ function stopHymnAudio() {
     const playBtn = document.getElementById("hymn-player-play-btn");
     // Clear flag before pause() so any aborted play() promise does not trigger fallback
     isHymnAudioPlaying = false;
+    window.isHymnAudioPlaying = false;
     if (player) {
         player.pause();
         try {
@@ -436,6 +453,9 @@ function stopHymnAudio() {
     }
     if (playBtn && playBtn.querySelector("i")) {
         playBtn.querySelector("i").className = "fa-solid fa-play";
+    }
+    if (!window.isAudioPlaying) {
+        window.syncNativeRadioNotification?.({ activeSession: false, isPlaying: false });
     }
     const statusText = document.getElementById("hymn-audio-status");
     if (statusText) {

@@ -140,6 +140,15 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    if (window.updateAccountNotificationPill) {
+        window.updateAccountNotificationPill();
+    }
+    if (window.Capacitor?.Plugins?.RadioBridge && localStorage.getItem("dclm_notif_auto_asked") !== "true") {
+        setTimeout(() => {
+            window.requestAppNotificationPermissionIfNeeded?.({ forceOnceOnBoot: true });
+        }, 900);
+    }
+
     // Check if redirecting from a logout action
     if (localStorage.getItem("dclm_logout_redirect") === "true") {
         localStorage.removeItem("dclm_logout_redirect");
@@ -1470,13 +1479,16 @@ function updateMediaSession(title, speaker) {
 }
 
 function closeAudioBar() {
+    window._closingAudioBar = true;
     const player = document.getElementById("global-radio-player");
     stopLiveAudioEngine();
     if (player) {
         player.pause();
     }
     document.getElementById("global-audio-bar").classList.remove("visible");
+    document.body.classList.remove("has-audio-bar");
     isAudioPlaying = false;
+    window.isAudioPlaying = false;
     document.getElementById("global-play-btn").className = "fa-solid fa-play play-btn";
     
     const playlistPlayBtn = document.getElementById("playlist-play-btn");
@@ -1495,6 +1507,8 @@ function closeAudioBar() {
 
     updateActivePlaylistTrackHighlight();
     if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+    window.syncNativeRadioNotification?.({ activeSession: false, isPlaying: false });
+    window._closingAudioBar = false;
 }
 
 function pauseGlobalRadioPlayback() {
@@ -1539,6 +1553,11 @@ function pauseGlobalRadioPlayback() {
     updateActivePlaylistTrackHighlight();
     if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
     if (window.leaveRadioPresence) window.leaveRadioPresence();
+
+    if (!window._closingAudioBar && !window.isHymnAudioPlaying) {
+        const barVisible = Boolean(document.getElementById("global-audio-bar")?.classList.contains("visible"));
+        window.syncNativeRadioNotification?.({ activeSession: barVisible, isPlaying: false });
+    }
 }
 window.pauseGlobalRadioForExternalAudio = pauseGlobalRadioPlayback;
 
@@ -2600,6 +2619,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Ensure bottom audio bar is visible when playing
             const audioBar = document.getElementById("global-audio-bar");
             if (audioBar) audioBar.classList.add("visible");
+            document.body.classList.add("has-audio-bar");
             
             // Sync bottom bar play icon
             const playBtnIcon = document.getElementById("global-play-btn");
@@ -2623,6 +2643,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
             // Sync presence count - joining active stream listener
             if (window.joinRadioPresence) window.joinRadioPresence();
+
+            window.requestAppNotificationPermissionIfNeeded?.();
+            window.syncNativeRadioNotification?.({ activeSession: true, isPlaying: true });
         });
 
         // Native pause event listener (synchronizes all UI pause states)
@@ -2630,6 +2653,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Only toggle pause state and reset buttons if the pause was manual (track has NOT naturally ended)
             if (!globalPlayer.ended) {
                 isAudioPlaying = false;
+                window.isAudioPlaying = false;
                 
                 // Sync bottom bar play icon
                 const playBtnIcon = document.getElementById("global-play-btn");
@@ -2653,6 +2677,11 @@ document.addEventListener("DOMContentLoaded", () => {
     
                 // Sync presence count - leaving listener count (paused)
                 if (window.leaveRadioPresence) window.leaveRadioPresence();
+
+                if (!window._closingAudioBar && !window.isHymnAudioPlaying) {
+                    const barVisible = Boolean(document.getElementById("global-audio-bar")?.classList.contains("visible"));
+                    window.syncNativeRadioNotification?.({ activeSession: barVisible, isPlaying: false });
+                }
             }
         });
 
@@ -2891,6 +2920,234 @@ window.toggleRadioAudio = function() {
         window.toggleSermonAudio();
     }
     setTimeout(window.syncRadioPlayButtonState, 150);
+};
+
+// ==========================================================================
+// NATIVE ANDROID BACKGROUND PLAYBACK, LOCK-SCREEN & NOTIFICATION BRIDGE
+// ==========================================================================
+function _getRadioBridge() {
+    return window.Capacitor?.Plugins?.RadioBridge || null;
+}
+
+window.updateAccountNotificationPill = async function() {
+    const pill = document.getElementById("account-notif-status-pill");
+    if (!pill) return;
+
+    const bridge = _getRadioBridge();
+    if (!bridge) {
+        if (typeof Notification !== "undefined") {
+            if (Notification.permission === "granted") {
+                pill.textContent = "Allowed";
+                pill.style.background = "rgba(56, 239, 125, 0.16)";
+                pill.style.color = "#38ef7d";
+            } else if (Notification.permission === "denied") {
+                pill.textContent = "Blocked";
+                pill.style.background = "rgba(239, 68, 68, 0.16)";
+                pill.style.color = "#f87171";
+            } else {
+                pill.textContent = "Tap to Enable";
+                pill.style.background = "rgba(0, 210, 255, 0.15)";
+                pill.style.color = "#00d2ff";
+            }
+        } else {
+            pill.textContent = "Android App";
+            pill.style.background = "rgba(255, 255, 255, 0.08)";
+            pill.style.color = "rgba(255, 255, 255, 0.72)";
+        }
+        return;
+    }
+
+    try {
+        const res = await bridge.getNotificationPermissionStatus();
+        if (res && res.granted) {
+            const dockEnabled = localStorage.getItem("dclm_lockscreen_controls") !== "false";
+            pill.textContent = dockEnabled ? "Allowed • On" : "Active • Dock Off";
+            pill.style.background = "rgba(56, 239, 125, 0.16)";
+            pill.style.color = "#38ef7d";
+        } else {
+            pill.textContent = "Tap to Allow";
+            pill.style.background = "rgba(245, 158, 11, 0.18)";
+            pill.style.color = "#fbbf24";
+        }
+    } catch (e) {
+        pill.textContent = "Tap to Check";
+    }
+};
+
+window.requestAppNotificationPermissionIfNeeded = async function({ forceOnceOnBoot = false } = {}) {
+    const bridge = _getRadioBridge();
+    if (!bridge) return false;
+    try {
+        const status = await bridge.getNotificationPermissionStatus();
+        if (status && status.granted) {
+            window.updateAccountNotificationPill?.();
+            return true;
+        }
+        if (forceOnceOnBoot && localStorage.getItem("dclm_notif_auto_asked") === "true") {
+            return false;
+        }
+        if (sessionStorage.getItem("dclm_notif_prompted_session") === "true") {
+            return false;
+        }
+        sessionStorage.setItem("dclm_notif_prompted_session", "true");
+        localStorage.setItem("dclm_notif_auto_asked", "true");
+        const req = await bridge.requestNotificationPermission();
+        window.updateAccountNotificationPill?.();
+        return Boolean(req && req.granted);
+    } catch (e) {
+        return false;
+    }
+};
+
+function _showNotifStatusToast(message) {
+    if (window.showToast) {
+        window.showToast(message);
+        return;
+    }
+    document.querySelectorAll(".radio-toast").forEach((t) => t.remove());
+    const toast = document.createElement("div");
+    toast.className = "radio-toast";
+    toast.innerHTML = `<i class="fa-solid fa-bell"></i> ${message}`;
+    document.body.appendChild(toast);
+    setTimeout(() => toast.classList.add("visible"), 30);
+    setTimeout(() => {
+        toast.classList.remove("visible");
+        setTimeout(() => toast.remove(), 350);
+    }, 3200);
+}
+
+window.toggleAppNotificationPermission = async function() {
+    const bridge = _getRadioBridge();
+    if (!bridge) {
+        if (typeof Notification !== "undefined" && Notification.requestPermission) {
+            try {
+                await Notification.requestPermission();
+            } catch (e) {}
+            window.updateAccountNotificationPill?.();
+        }
+        _showNotifStatusToast("Background lock-screen media controls work automatically in the DCLM Osun II Android App.");
+        return;
+    }
+
+    try {
+        const status = await bridge.getNotificationPermissionStatus();
+        if (!status || !status.granted) {
+            const req = await bridge.requestNotificationPermission();
+            window.updateAccountNotificationPill?.();
+            if (req && req.granted) {
+                localStorage.setItem("dclm_lockscreen_controls", "true");
+                window.updateAccountNotificationPill?.();
+                _showNotifStatusToast("Notifications enabled! Radio lock-screen & background controls are now active.");
+                if (window.isAudioPlaying) {
+                    window.syncNativeRadioNotification?.({ activeSession: true, isPlaying: true });
+                }
+            } else {
+                _showNotifStatusToast("Notification permission is off. Enable it in Android Settings > Apps > DCLM Osun II > Notifications.");
+            }
+            return;
+        }
+
+        const currentlyEnabled = localStorage.getItem("dclm_lockscreen_controls") !== "false";
+        const nextVal = !currentlyEnabled;
+        localStorage.setItem("dclm_lockscreen_controls", nextVal ? "true" : "false");
+        window.updateAccountNotificationPill?.();
+
+        if (!nextVal && !window.isAudioPlaying && !window.isHymnAudioPlaying) {
+            window.syncNativeRadioNotification?.({ activeSession: false, isPlaying: false });
+        } else if (nextVal && (window.isAudioPlaying || document.getElementById("global-audio-bar")?.classList.contains("visible"))) {
+            window.syncNativeRadioNotification?.({ activeSession: true, isPlaying: Boolean(window.isAudioPlaying) });
+        }
+
+        _showNotifStatusToast(nextVal
+            ? "Lock-screen Radio controls enabled (play/pause even when locked or backgrounded)."
+            : "Paused lock-screen dock disabled; background playback remains active while Radio is playing.");
+    } catch (e) {
+        console.warn("[Notification] Permission check warning:", e);
+    }
+};
+
+window.syncNativeRadioNotification = function({ activeSession = false, isPlaying = false, title = "", speaker = "" } = {}) {
+    const audioBar = document.getElementById("global-audio-bar");
+    document.body.classList.toggle("has-audio-bar", Boolean(audioBar && audioBar.classList.contains("visible")));
+
+    const resolvedTitle = (title ||
+        document.getElementById("current-track-title")?.textContent ||
+        document.getElementById("radio-player-title")?.textContent ||
+        "DCLM Osun II Live Radio").trim();
+    const resolvedSpeaker = (speaker ||
+        document.getElementById("current-track-speaker")?.textContent ||
+        document.getElementById("radio-player-speaker")?.textContent ||
+        "Deeper Life Bible Church").trim();
+
+    if ("mediaSession" in navigator) {
+        try {
+            navigator.mediaSession.playbackState = isPlaying ? "playing" : (activeSession ? "paused" : "none");
+            if (typeof MediaMetadata !== "undefined" && activeSession) {
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: resolvedTitle,
+                    artist: resolvedSpeaker,
+                    album: "DCLM Osun II Radio",
+                    artwork: [{ src: "/images/dclm-logo.png", sizes: "512x512", type: "image/png" }]
+                });
+            }
+        } catch (e) {}
+    }
+
+    const bridge = _getRadioBridge();
+    if (!bridge) return;
+
+    const dockAllowedWhenPaused = localStorage.getItem("dclm_lockscreen_controls") !== "false";
+    const effectiveActive = Boolean(isPlaying || (activeSession && dockAllowedWhenPaused));
+
+    bridge.syncPlayback({
+        activeSession: effectiveActive,
+        isPlaying: Boolean(isPlaying),
+        title: resolvedTitle,
+        speaker: resolvedSpeaker
+    }).catch(() => {});
+};
+
+window.handleNativeMediaCommand = function(action) {
+    const cmd = String(action || "toggle").toLowerCase();
+    const player = document.getElementById("global-radio-player");
+
+    if (cmd === "stop") {
+        if (window.stopHymnAudio) window.stopHymnAudio();
+        if (window.closeAudioBar) window.closeAudioBar();
+        return;
+    }
+
+    if (cmd === "pause") {
+        if (window.isHymnAudioPlaying && window.toggleHymnAudio) {
+            window.toggleHymnAudio();
+            return;
+        }
+        pauseGlobalRadioPlayback();
+        window.syncNativeRadioNotification?.({
+            activeSession: Boolean(document.getElementById("global-audio-bar")?.classList.contains("visible")),
+            isPlaying: false
+        });
+        return;
+    }
+
+    if (cmd === "play") {
+        if (!window.isAudioPlaying && (!player || player.paused)) {
+            if (window.toggleSermonAudio) {
+                window.toggleSermonAudio();
+            } else if (player && player.src) {
+                player.play().catch(() => {});
+            }
+        }
+        return;
+    }
+
+    if (window.isHymnAudioPlaying && window.toggleHymnAudio) {
+        window.toggleHymnAudio();
+        return;
+    }
+    if (window.toggleRadioAudio) {
+        window.toggleRadioAudio();
+    }
 };
 
 // Real-time live presence listener hook
