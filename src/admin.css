@@ -1605,10 +1605,21 @@ body.console-active {
     width: 82px;
     height: 82px;
     border-radius: 12px;
-    object-fit: cover;
+    object-fit: contain;
     background: #0a1628;
     border: 1px solid var(--border-soft);
     flex-shrink: 0;
+    transition: width 0.25s ease, height 0.25s ease;
+}
+
+.hq-banner-preview-thumb.is-landscape {
+    width: 156px;
+    height: 88px;
+}
+
+.hq-banner-preview-thumb.is-square {
+    width: 84px;
+    height: 84px;
 }
 
 .hq-banner-editor-controls {

@@ -681,30 +681,45 @@ function updateRadioFlyerBanner(explicitBannerUrl = null, explicitLive = null) {
     const shouldShowCustom = isLive && !isOnDemand && rawBanner.length > 0;
     const targetSrc = shouldShowCustom ? rawBanner : '/dclm logo.png';
 
-    if (!img.dataset.hasErrorFallback) {
-        img.dataset.hasErrorFallback = '1';
+    const applyDetectedFlyerGeometry = () => {
+        const w = img.naturalWidth || 0;
+        const h = img.naturalHeight || 0;
+        const wrapper = img.closest('.radio-flyer-wrapper');
+        if (!w || !h) return;
+
+        const ratio = w / h;
+        const isLandscape = ratio >= 1.18;
+        img.dataset.detectedShape = isLandscape ? 'landscape' : (ratio <= 0.85 ? 'portrait' : 'square');
+
+        if (wrapper) {
+            wrapper.classList.toggle('is-landscape', isLandscape);
+            wrapper.classList.toggle('is-square', !isLandscape);
+            wrapper.style.aspectRatio = isLandscape ? `${w} / ${h}` : (ratio >= 0.85 ? '1 / 1' : `${w} / ${h}`);
+        }
+
+        img.style.width = '100%';
+        img.style.height = '100%';
+        img.style.objectFit = 'contain';
+        img.style.maxHeight = isLandscape ? '320px' : '300px';
+    };
+
+    if (!img.dataset.hasShapeDetection) {
+        img.dataset.hasShapeDetection = '1';
+        img.addEventListener('load', applyDetectedFlyerGeometry);
         img.addEventListener('error', () => {
             if (!img.getAttribute('src')?.includes('dclm logo.png')) {
                 img.src = '/dclm logo.png';
-                img.style.objectFit = 'contain';
-                img.style.maxHeight = '';
             }
         });
     }
 
     if (img.getAttribute('src') !== targetSrc && img.src !== targetSrc) {
         img.src = targetSrc;
+    } else if (img.complete && img.naturalWidth > 0) {
+        applyDetectedFlyerGeometry();
     }
 
-    if (shouldShowCustom) {
-        img.alt = liveSettings?.title || 'Live Broadcast Banner';
-        img.style.objectFit = 'cover';
-        img.style.maxHeight = '260px';
-    } else {
-        img.alt = 'DCLM OSUN 2 Logo';
-        img.style.objectFit = 'contain';
-        img.style.maxHeight = '';
-    }
+    img.alt = shouldShowCustom ? (liveSettings?.title || 'Live Broadcast Banner') : 'DCLM OSUN 2 Logo';
 }
 window.updateRadioFlyerBanner = updateRadioFlyerBanner;
 

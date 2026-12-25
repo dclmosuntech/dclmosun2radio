@@ -110,13 +110,10 @@ function compressBannerImage(file) {
             const img = new Image();
             img.onload = () => {
                 const canvas = document.createElement('canvas');
-                const MAX_W = 1000;
-                let w = img.width;
-                let h = img.height;
-                if (w > MAX_W) {
-                    h = Math.round((h * MAX_W) / w);
-                    w = MAX_W;
-                }
+                const MAX_DIM = 1200;
+                const scale = Math.min(1, MAX_DIM / img.width, MAX_DIM / img.height);
+                const w = Math.max(1, Math.round(img.width * scale));
+                const h = Math.max(1, Math.round(img.height * scale));
                 canvas.width = w;
                 canvas.height = h;
                 canvas.getContext('2d').drawImage(img, 0, 0, w, h);
@@ -1302,9 +1299,29 @@ function renderAudioWorkspace(canvas, options = {}) {
             bannerPreviewEl.src = selectedBannerUrl || '/dclm logo.png';
         }
         if (bannerBadgeEl) {
-            bannerBadgeEl.textContent = statusLabel || (selectedBannerUrl ? 'Custom live flyer active' : 'Default 24/7 DCLM Logo');
+            bannerBadgeEl.dataset.baseStatus = statusLabel || (selectedBannerUrl ? 'Custom live flyer' : 'Default 24/7 DCLM Logo');
+            bannerBadgeEl.textContent = bannerBadgeEl.dataset.baseStatus;
         }
     };
+
+    if (bannerPreviewEl) {
+        const applyPreviewShape = () => {
+            const w = bannerPreviewEl.naturalWidth || 0;
+            const h = bannerPreviewEl.naturalHeight || 0;
+            if (!w || !h) return;
+            const ratio = w / h;
+            const isLandscape = ratio >= 1.18;
+            bannerPreviewEl.classList.toggle('is-landscape', isLandscape);
+            bannerPreviewEl.classList.toggle('is-square', !isLandscape);
+            if (bannerBadgeEl) {
+                const shapeTag = isLandscape ? `Landscape (${w}×${h})` : (ratio <= 0.85 ? `Portrait (${w}×${h})` : `Square (${w}×${h})`);
+                const base = bannerBadgeEl.dataset.baseStatus || (selectedBannerUrl ? 'Custom flyer' : 'Default 24/7 DCLM Logo');
+                bannerBadgeEl.textContent = `${base} — ${shapeTag}`;
+            }
+        };
+        bannerPreviewEl.addEventListener('load', applyPreviewShape);
+        if (bannerPreviewEl.complete && bannerPreviewEl.naturalWidth > 0) applyPreviewShape();
+    }
 
     bannerFileInputEl?.addEventListener('change', async (ev) => {
         const file = ev.target.files?.[0];
