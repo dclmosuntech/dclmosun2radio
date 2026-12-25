@@ -8,6 +8,7 @@
 import http from 'http';
 import { WebSocketServer } from 'ws';
 import { Mp3FrameParser, FrameBurstRing } from './mp3_framer.js';
+import { HlsAudioSegmenter } from './hls_muxer.js';
 
 const ICECAST_HOST = '127.0.0.1';
 const ICECAST_PORT = 8000;
@@ -25,6 +26,7 @@ const wsListeners = new Set();
 const mp3Parser = new Mp3FrameParser();
 const httpBurst = new FrameBurstRing(HTTP_BURST_BYTES);
 const wsBurst = new FrameBurstRing(WS_BURST_BYTES);
+const hlsSegmenter = new HlsAudioSegmenter({ targetSec: 1.4, maxRetained: 12, playlistWindow: 4 });
 
 let upstreamActive = false;
 let upstreamContentType = 'audio/mpeg';
@@ -46,6 +48,9 @@ function broadcastAudioBuffer(alignedChunk) {
     lastAudioAt = Date.now();
     httpBurst.push(alignedChunk);
     wsBurst.push(alignedChunk);
+    if (upstreamContentType.toLowerCase().includes('mpeg') || upstreamContentType.toLowerCase().includes('mp3')) {
+        hlsSegmenter.pushAlignedBuffer(alignedChunk);
+    }
 
     for (const res of httpListeners) {
         try {
@@ -126,7 +131,8 @@ function connectToIcecastUpstream() {
         mp3Parser.reset();
         httpBurst.clear();
         wsBurst.clear();
-        logStateOnce('online', `[StreamProxy] 🔴 Connected to Icecast /live (${upstreamContentType}). Low-latency relay active.`);
+        hlsSegmenter.reset();
+        logStateOnce('online', `[StreamProxy] 🔴 Connected to Icecast /live (${upstreamContentType}). Low-latency WS + HLS + HTTP relay active.`);
 
         const isMp3 = upstreamContentType.toLowerCase().includes('mpeg') || upstreamContentType.toLowerCase().includes('mp3');
         let rawBytesWithoutSync = 0;
@@ -159,6 +165,7 @@ function connectToIcecastUpstream() {
             upstreamActive = false;
             httpBurst.clear();
             wsBurst.clear();
+            hlsSegmenter.reset();
             logStateOnce('ended', `[StreamProxy] Upstream /live ${reason}. Closing current listeners & monitoring standby...`);
 
             for (const clientRes of httpListeners) {
@@ -218,6 +225,8 @@ const server = http.createServer((req, res) => {
             wsListeners: wsListeners.size,
             lastAudioAgeMs: lastAudioAt ? Date.now() - lastAudioAt : null,
             wsSupported: true,
+            hlsSupported: true,
+            hlsReady: hlsSegmenter.isReady(),
         });
         res.writeHead(200, {
             'Content-Type': 'application/json',
@@ -227,9 +236,50 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    if (reqPath === '/live.m3u8') {
+        const playlist = upstreamActive ? hlsSegmenter.getPlaylist() : null;
+        if (!playlist) {
+            res.writeHead(503, {
+                'Content-Type': 'text/plain',
+                'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+                'Retry-After': '1',
+            });
+            res.end(upstreamActive ? 'Preparing HLS audio segments...' : 'Live audio stream offline.');
+            return;
+        }
+        const m3u8Buf = Buffer.from(playlist, 'utf8');
+        res.writeHead(200, {
+            'Content-Type': 'application/vnd.apple.mpegurl',
+            'Content-Length': String(m3u8Buf.length),
+            'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+        });
+        res.end(req.method === 'HEAD' ? undefined : m3u8Buf);
+        return;
+    }
+
+    if (reqPath.startsWith('/hls/')) {
+        const segFile = reqPath.slice('/hls/'.length);
+        const segBuf = hlsSegmenter.getSegment(segFile);
+        if (!segBuf) {
+            res.writeHead(404, {
+                'Content-Type': 'text/plain',
+                'Cache-Control': 'no-cache, no-store, max-age=0',
+            });
+            res.end('HLS segment expired or not found.');
+            return;
+        }
+        res.writeHead(200, {
+            'Content-Type': 'video/mp2t',
+            'Content-Length': String(segBuf.length),
+            'Cache-Control': 'public, max-age=30',
+        });
+        res.end(req.method === 'HEAD' ? undefined : segBuf);
+        return;
+    }
+
     if (reqPath !== '/live' && reqPath !== '/live/' && reqPath !== '/stream') {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('Not found. Use /live or wss /ws-live for the audio stream.');
+        res.end('Not found. Use /live, /live.m3u8, or wss /ws-live for the audio stream.');
         return;
     }
 

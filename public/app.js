@@ -648,6 +648,22 @@ function deriveLiveWsUrl(httpUrl) {
     }
 }
 
+function deriveStudioHlsUrl(httpUrl) {
+    try {
+        if (!supportsStudioWsStream(httpUrl)) return '';
+        const parsedHttp = new URL(httpUrl);
+        return `${parsedHttp.protocol}//${parsedHttp.host}/live.m3u8`;
+    } catch (e) {
+        return '';
+    }
+}
+
+function isAppleIosDevice() {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+}
+
 function getPlayerBufferedAheadSec(player) {
     if (!player || !player.buffered || player.buffered.length === 0) return null;
     const nowTime = player.currentTime || 0;
@@ -735,6 +751,8 @@ function stopLiveAudioEngine() {
         engine.mseObjectUrl = null;
     }
 
+    destroyRadioHls();
+
     const player = document.getElementById("global-radio-player");
     if (player && player._liveLatencyMonitor) {
         clearInterval(player._liveLatencyMonitor);
@@ -805,6 +823,12 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
     const fallbackToHttp = (reason) => {
         if (fellBack || engine.destroyed || engine.mediaSource !== mediaSource) return;
         fellBack = true;
+        const hlsUrl = deriveStudioHlsUrl(cleanUrl);
+        if (hlsUrl && typeof Hls !== 'undefined' && Hls.isSupported()) {
+            console.warn(`[Live Engine] Switching seamlessly to HLS stream (${reason}):`, hlsUrl);
+            startStudioHlsLive(player, cleanUrl, hlsUrl);
+            return;
+        }
         console.warn(`[Live Engine] Switching seamlessly to HTTP progressive stream (${reason})`);
         startHttpProgressiveLive(player, cleanUrl);
     };
@@ -882,7 +906,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
                 if (!engine.hasReceivedAudio && !engine.destroyed) {
                     fallbackToHttp('WS initial frame timeout');
                 }
-            }, 5500);
+            }, 3200);
         }
 
         ws.onmessage = (event) => {
@@ -990,6 +1014,98 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
     }, 450);
 
     console.log(`[Live Engine] ⚡ Initialized WebSocket+MSE sub-second live stream: ${wsUrl}`);
+}
+
+function startStudioHlsLive(player, cleanUrl, hlsUrl) {
+    const engine = window._liveAudioEngine;
+    stopLiveAudioEngine();
+    destroyRadioHls();
+    engine.destroyed = false;
+    engine.active = true;
+    engine.mode = 'hls';
+    engine.httpUrl = cleanUrl;
+
+    delete player.pendingSeekTime;
+    player.playbackRate = 1.0;
+
+    const resetBtnOnBlock = (err) => {
+        console.warn("[Live Engine] HLS play waiting for interaction:", err);
+        isAudioPlaying = false;
+        window.isAudioPlaying = false;
+        const radioBtn = document.getElementById("radio-play-btn");
+        if (radioBtn) radioBtn.removeAttribute("data-loading");
+        if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+    };
+
+    const nativeAppleHls = Boolean(player.canPlayType('application/vnd.apple.mpegurl'));
+    const useNativeHls = isAppleIosDevice() && nativeAppleHls;
+
+    if (!useNativeHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
+        console.log("[Live Engine] Initializing adaptive HLS audio stream:", hlsUrl);
+        _radioHlsInstance = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            liveSyncDurationCount: 2,
+            liveMaxLatencyDurationCount: 5,
+            maxBufferLength: 8,
+            maxMaxBufferLength: 18,
+            manifestLoadingMaxRetry: 4,
+            manifestLoadingRetryDelay: 800,
+        });
+        _radioHlsInstance.loadSource(hlsUrl);
+        _radioHlsInstance.attachMedia(player);
+        _radioHlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (engine.destroyed || !window.isAudioPlaying) return;
+            player.play().then(() => {
+                isAudioPlaying = true;
+                window.isAudioPlaying = true;
+                const radioBtn = document.getElementById("radio-play-btn");
+                if (radioBtn) radioBtn.removeAttribute("data-loading");
+                if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+            }).catch(resetBtnOnBlock);
+        });
+        let fatalRecoveries = 0;
+        _radioHlsInstance.on(Hls.Events.ERROR, (_, data) => {
+            if (!data.fatal || engine.destroyed) return;
+            fatalRecoveries += 1;
+            if (fatalRecoveries > 3) {
+                console.warn("[Live Engine] HLS segments unavailable yet — falling back to progressive HTTP stream.");
+                destroyRadioHls();
+                startHttpProgressiveLive(player, cleanUrl);
+                return;
+            }
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                _radioHlsInstance.startLoad();
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                _radioHlsInstance.recoverMediaError();
+            }
+        });
+    } else if (nativeAppleHls) {
+        console.log("[Live Engine] Initializing native Safari/iOS HLS live audio stream:", hlsUrl);
+        const playHls = `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}_hls=${Date.now()}`;
+        const onNativeErr = () => {
+            player.removeEventListener('error', onNativeErr);
+            if (!engine.destroyed && engine.mode === 'hls') {
+                console.warn("[Live Engine] Native HLS reported error — falling back to HTTP progressive stream.");
+                startHttpProgressiveLive(player, cleanUrl);
+            }
+        };
+        player.addEventListener('error', onNativeErr, { once: true });
+        player.src = playHls;
+        player.load();
+        const p = player.play();
+        if (p !== undefined) {
+            p.then(() => {
+                isAudioPlaying = true;
+                window.isAudioPlaying = true;
+                const radioBtn = document.getElementById("radio-play-btn");
+                if (radioBtn) radioBtn.removeAttribute("data-loading");
+                if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+            }).catch(resetBtnOnBlock);
+        }
+    } else {
+        startHttpProgressiveLive(player, cleanUrl);
+    }
 }
 
 function playAudioStream(url, title, subtext, trackId = "", mode = null) {
@@ -1107,9 +1223,15 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
             window.isAudioPlaying = true;
             const canUseMse = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/mpeg');
             const wsUrl = supportsStudioWsStream(cleanUrl) ? deriveLiveWsUrl(cleanUrl) : '';
+            const studioHlsUrl = supportsStudioWsStream(cleanUrl) ? deriveStudioHlsUrl(cleanUrl) : '';
+            const appleDevice = isAppleIosDevice();
 
-            if (canUseMse && wsUrl) {
+            if (appleDevice && studioHlsUrl && player.canPlayType('application/vnd.apple.mpegurl')) {
+                startStudioHlsLive(player, cleanUrl, studioHlsUrl);
+            } else if (canUseMse && wsUrl) {
                 startWsMseLive(player, cleanUrl, wsUrl);
+            } else if (studioHlsUrl && ((typeof Hls !== 'undefined' && Hls.isSupported()) || player.canPlayType('application/vnd.apple.mpegurl'))) {
+                startStudioHlsLive(player, cleanUrl, studioHlsUrl);
             } else {
                 startHttpProgressiveLive(player, cleanUrl);
             }
@@ -2391,9 +2513,10 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (_liveStallWatchdogTimer) clearTimeout(_liveStallWatchdogTimer);
                 _liveStallWatchdogTimer = setTimeout(() => {
                     const stillLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.playbackMode === 'live';
-                    const usingWsMse = window._liveAudioEngine?.active && window._liveAudioEngine?.mode === 'ws-mse';
-                    if (window.isAudioPlaying && stillLive && globalPlayer.readyState < 3 && !usingWsMse) {
-                        console.warn("[Audio Engine] HTTP live audio stalled for >12s due to network starvation. Soft-reconnecting to stream edge...");
+                    const usingSelfRecoveringEngine = window._liveAudioEngine?.active &&
+                        (window._liveAudioEngine?.mode === 'ws-mse' || (window._liveAudioEngine?.mode === 'hls' && _radioHlsInstance));
+                    if (window.isAudioPlaying && stillLive && globalPlayer.readyState < 3 && !usingSelfRecoveringEngine) {
+                        console.warn("[Audio Engine] HTTP/native live audio stalled for >12s due to network starvation. Soft-reconnecting to stream edge...");
                         window._forceLiveReconnect = true;
                         window.syncPlayerWithGlobalBroadcast(true);
                     }
@@ -2485,15 +2608,14 @@ window.syncRadioPlayButtonState = function() {
     
     if (!player) return;
 
+    const isPaused = player.paused || !isAudioPlaying;
+
     if (detailPlayBtn && detailPlayBtn.getAttribute("data-loading") === "true") {
-        if (!player.paused && player.readyState >= 3) {
-            detailPlayBtn.removeAttribute("data-loading");
-        } else {
+        if (!isPaused && player.readyState < 3 && !player.ended && window.isAudioPlaying) {
             return;
         }
+        detailPlayBtn.removeAttribute("data-loading");
     }
-    
-    const isPaused = player.paused || !isAudioPlaying;
     
     if (detailPlayBtn) {
         detailPlayBtn.innerHTML = isPaused ? '<i class="fa-solid fa-play" style="margin-left: 3px;"></i>' : '<i class="fa-solid fa-pause"></i>';
