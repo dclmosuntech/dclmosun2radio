@@ -1,6 +1,8 @@
 import { spawn, execSync } from 'child_process';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
+import readline from 'readline';
 
 const projectDir = path.resolve('.');
 const SUPABASE_URL = 'https://tllrbrrvhslwcqioguxy.supabase.co';
@@ -42,41 +44,98 @@ try {
             fs.writeFileSync(buttrcPath, conf, 'utf8');
             echo('✔ [Audio Engine] Optimized BUTT encoder (64 kbps Mono) & CABLE Output device binding.');
         }
+    } else if (process.env.APPDATA) {
+        const defaultButtrc = [
+            '[main]',
+            'server = DCLM_Live',
+            'srv_ent = DCLM_Live',
+            'num_of_srv = 1',
+            'connect_at_startup = 1',
+            'force_reconnecting = 1',
+            'reconnect_delay = 1',
+            '',
+            '[audio]',
+            'device = 0',
+            'dev_remember = 1',
+            'dev_name = CABLE Output (VB-Audio Virtual  [MME]',
+            'samplerate = 44100',
+            'bitrate = 64',
+            'channel = 1',
+            'codec = mp3',
+            'buffer_ms = 50',
+            '',
+            '[DCLM_Live]',
+            'address = 127.0.0.1',
+            'port = 8000',
+            'password = hackme',
+            'type = 1',
+            'mount = /live',
+            'usr = source',
+            ''
+        ].join('\r\n');
+        fs.writeFileSync(buttrcPath, defaultButtrc, 'utf8');
+        echo('✔ [Audio Engine] Created starter BUTT configuration for DCLM_Live (127.0.0.1:8000/live).');
     }
 } catch (e) {
     // Non-fatal
 }
 
-// 1. Check & Start Icecast
+// 1. Check & Start Icecast (portable across any Windows user & install drive)
 try {
     const taskList = execSync('tasklist /FI "IMAGENAME eq icecast.exe"', { encoding: 'utf8' });
     if (taskList.includes('icecast.exe')) {
         echo('✔ [1/4] Icecast Streaming Server is already running.');
     } else {
-        echo('🚀 [1/4] Starting Icecast Streaming Server (Port 8000)...');
-        const icecastXml = path.join(projectDir, 'tools', 'icecast.xml');
-        spawn('cmd.exe', ['/c', 'start', '/min', 'Icecast Server', 'C:\\Program Files\\Icecast\\bin\\icecast.exe', '-c', icecastXml], {
-            detached: true,
-            stdio: 'ignore'
-        });
-        execSync('ping 127.0.0.1 -n 3 > NUL', { shell: 'cmd.exe' });
+        const icecastCandidates = [
+            'C:\\Program Files\\Icecast\\bin\\icecast.exe',
+            'C:\\Program Files (x86)\\Icecast\\bin\\icecast.exe'
+        ];
+        const icecastExe = icecastCandidates.find((p) => fs.existsSync(p));
+        if (icecastExe) {
+            echo('🚀 [1/4] Starting Icecast Streaming Server (Port 8000)...');
+            const templateXmlPath = path.join(projectDir, 'tools', 'icecast.xml');
+            let icecastXmlToUse = templateXmlPath;
+            try {
+                const rawXml = fs.readFileSync(templateXmlPath, 'utf8');
+                const safeTemp = os.tmpdir().replace(/\\/g, '/');
+                const safeRoot = path.dirname(path.dirname(icecastExe)).replace(/\\/g, '/');
+                const runtimeXml = rawXml
+                    .replace(/C:\/Users\/User\/AppData\/Local\/Temp/gi, safeTemp)
+                    .replace(/C:\/Program Files\/Icecast/gi, safeRoot);
+                const runtimeXmlPath = path.join(os.tmpdir(), 'dclm_icecast_runtime.xml');
+                fs.writeFileSync(runtimeXmlPath, runtimeXml, 'utf8');
+                icecastXmlToUse = runtimeXmlPath;
+            } catch (xmlErr) {}
+            spawn('cmd.exe', ['/c', 'start', '/min', 'Icecast Server', icecastExe, '-c', icecastXmlToUse], {
+                detached: true,
+                stdio: 'ignore'
+            });
+            execSync('ping 127.0.0.1 -n 3 > NUL', { shell: 'cmd.exe' });
+        } else {
+            echo('⚠️ [1/4] Icecast not found. Install Icecast Win64 (Port 8000) to broadcast from this PC.');
+        }
     }
 } catch (e) {
     echo('⚠️ [1/4] Icecast start check notice: ' + e.message);
 }
 
-// 2. Check & Start BUTT
+// 2. Check & Start BUTT (portable across any Windows username)
 try {
     const taskList = execSync('tasklist /FI "IMAGENAME eq butt.exe"', { encoding: 'utf8' });
     if (taskList.includes('butt.exe')) {
         echo('✔ [2/4] BUTT Broadcaster is already running.');
     } else {
         echo('🚀 [2/4] Starting BUTT Broadcaster...');
-        const buttPath = 'C:\\Users\\User\\AppData\\Local\\butt\\butt.exe';
-        if (fs.existsSync(buttPath)) {
+        const buttCandidates = [
+            path.join(process.env.LOCALAPPDATA || '', 'butt', 'butt.exe'),
+            'C:\\Program Files\\butt\\butt.exe',
+            'C:\\Program Files (x86)\\butt\\butt.exe'
+        ];
+        const buttPath = buttCandidates.find((p) => p && fs.existsSync(p));
+        if (buttPath) {
             spawn(buttPath, [], { detached: true, stdio: 'ignore' });
         } else {
-            echo('⚠️ BUTT executable not found at AppData path. Please start BUTT manually if needed.');
+            echo('⚠️ BUTT executable not found on this PC. Install BUTT and point it to 127.0.0.1:8000/live.');
         }
     }
 } catch (e) {
@@ -96,70 +155,171 @@ let activeTunnel = null;
 let capturedUrl = null;
 let isShuttingDown = false;
 let cloudflareFallbackTimer = null;
+let activeReadline = null;
+let interactivePromptShown = false;
 
-async function autoPublishToSupabase(fullStreamUrl) {
-    const fullWsUrl = fullStreamUrl.replace(/^http/i, 'ws').replace(/\/live\/?$/i, '/ws-live');
+const DEFAULT_PROGRAM_TITLE = 'DCLM OSUN II LIVE SANCTUARY BROADCAST';
+const DEFAULT_SPEAKER_NAME = 'PASTOR W.F. KUMUYI / SANCTUARY FEED';
+
+async function fetchExistingLiveAudio() {
     try {
-        echo('📡 Auto-publishing live stream + WebSocket URL to Supabase database...');
-
-        const r1 = await fetch(`${SUPABASE_URL}/rest/v1/app_settings`, {
-            method: 'POST',
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.live_audio&select=value`, {
             headers: {
                 'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${SUPABASE_KEY}`,
-                'Content-Type': 'application/json',
-                'Prefer': 'resolution=merge-duplicates'
-            },
-            body: JSON.stringify({
-                key: 'live_audio',
-                value: {
-                    title: 'DCLM OSUN II LIVE SANCTUARY BROADCAST',
-                    isLive: true,
-                    speaker: 'PASTOR W.F. KUMUYI / SANCTUARY FEED',
-                    audioUrl: fullStreamUrl,
-                    wsUrl: fullWsUrl,
-                    updatedBy: 'Radio Studio Auto-Launcher',
-                    lastUpdated: new Date().toISOString(),
-                    announcement: 'DCLM Osun II Live Sanctuary Feed'
-                },
-                last_updated: new Date().toISOString()
-            })
+                'Authorization': `Bearer ${SUPABASE_KEY}`
+            }
         });
+        if (!res.ok) return null;
+        const rows = await res.json();
+        return rows?.[0]?.value || null;
+    } catch (_) {
+        return null;
+    }
+}
 
-        const r2 = await fetch(`${SUPABASE_URL}/rest/v1/app_settings`, {
-            method: 'POST',
-            headers: {
-                'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${SUPABASE_KEY}`,
-                'Content-Type': 'application/json',
-                'Prefer': 'resolution=merge-duplicates'
-            },
-            body: JSON.stringify({
-                key: 'radio_broadcast',
-                value: {
-                    title: 'DCLM OSUN II LIVE SANCTUARY BROADCAST',
-                    speaker: 'PASTOR W.F. KUMUYI / SANCTUARY FEED',
-                    audioUrl: fullStreamUrl,
-                    wsUrl: fullWsUrl,
-                    duration: 999999,
-                    startedAt: Date.now(),
-                    activeTrackId: 'live'
-                },
-                last_updated: new Date().toISOString()
+async function upsertAppSetting(key, value) {
+    return fetch(`${SUPABASE_URL}/rest/v1/app_settings`, {
+        method: 'POST',
+        headers: {
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${SUPABASE_KEY}`,
+            'Content-Type': 'application/json',
+            'Prefer': 'resolution=merge-duplicates'
+        },
+        body: JSON.stringify({
+            key,
+            value,
+            last_updated: new Date().toISOString()
+        })
+    });
+}
+
+async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speaker) {
+    const finalTitle = (title || DEFAULT_PROGRAM_TITLE).trim();
+    const finalSpeaker = (speaker || DEFAULT_SPEAKER_NAME).trim();
+    const hostLabel = `Radio Studio (${os.hostname()})`;
+
+    try {
+        echo(`📡 Publishing LIVE stream as "${finalTitle}" (${finalSpeaker})...`);
+        const [r1, r2, r3] = await Promise.all([
+            upsertAppSetting('live_audio', {
+                title: finalTitle,
+                isLive: true,
+                speaker: finalSpeaker,
+                audioUrl: fullStreamUrl,
+                wsUrl: fullWsUrl,
+                updatedBy: hostLabel,
+                lastUpdated: new Date().toISOString(),
+                announcement: finalSpeaker
+            }),
+            upsertAppSetting('radio_broadcast', {
+                title: finalTitle,
+                speaker: finalSpeaker,
+                audioUrl: fullStreamUrl,
+                wsUrl: fullWsUrl,
+                duration: 999999,
+                startedAt: Date.now(),
+                activeTrackId: 'live'
+            }),
+            upsertAppSetting('studio_staging', {
+                ready: false,
+                audioUrl: fullStreamUrl,
+                wsUrl: fullWsUrl,
+                title: finalTitle,
+                speaker: finalSpeaker,
+                hostName: os.hostname(),
+                publishedAt: new Date().toISOString()
             })
-        });
+        ]);
 
         if (r1.ok && r2.ok) {
-            echo('✅ LIVE STREAM URL AUTOMATICALLY SYNCED TO ALL CONNECTED DEVICES!');
+            echo('✅ LIVE STREAM ACTIVE & SYNCED TO ALL LISTENER DEVICES!');
+            echo(`   Edit the title anytime in /admin -> Audio Studio without dropping listeners.\n`);
         } else {
             echo(`⚠️ Supabase sync status: live_audio=${r1.status}, radio_broadcast=${r2.status}`);
         }
     } catch (err) {
-        echo('⚠️ Auto-publish notice: ' + err.message);
+        echo('⚠️ Live publish notice: ' + err.message);
     }
 }
 
-function handleTunnelUrl(baseUrl) {
+async function stageStreamToSupabase(fullStreamUrl, fullWsUrl) {
+    try {
+        const existingLive = await fetchExistingLiveAudio();
+        const alreadyLive = Boolean(existingLive && existingLive.isLive === true);
+
+        if (alreadyLive) {
+            echo('🔄 Active broadcast detected — refreshing stream URL seamlessly while keeping current Program Title...');
+            await publishLiveAudioToSupabase(
+                fullStreamUrl,
+                fullWsUrl,
+                existingLive.title || DEFAULT_PROGRAM_TITLE,
+                existingLive.speaker || existingLive.announcement || DEFAULT_SPEAKER_NAME
+            );
+            return { alreadyLive: true };
+        }
+
+        const rStage = await upsertAppSetting('studio_staging', {
+            ready: true,
+            audioUrl: fullStreamUrl,
+            wsUrl: fullWsUrl,
+            suggestedTitle: existingLive?.title || DEFAULT_PROGRAM_TITLE,
+            suggestedSpeaker: existingLive?.speaker || existingLive?.announcement || DEFAULT_SPEAKER_NAME,
+            hostName: os.hostname(),
+            detectedAt: new Date().toISOString()
+        });
+
+        if (rStage.ok) {
+            echo('✅ STREAM STAGED TO ADMIN CONSOLE (/admin -> Audio Studio).');
+            echo('   Listeners remain on 24/7 playlist until an admin confirms the Program Title & clicks Go Live!');
+        } else {
+            echo(`⚠️ Studio staging sync status: ${rStage.status}`);
+        }
+        return { alreadyLive: false };
+    } catch (err) {
+        echo('⚠️ Staging sync notice: ' + err.message);
+        return { alreadyLive: false };
+    }
+}
+
+function promptTerminalGoLive(fullStreamUrl, fullWsUrl) {
+    if (!process.stdin.isTTY || interactivePromptShown || isShuttingDown) return;
+    interactivePromptShown = true;
+
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    activeReadline = rl;
+    rl.on('SIGINT', () => cleanShutdown());
+
+    echo('📝 CONFIRM PROGRAM TITLE BEFORE GOING LIVE:');
+    echo('   • Recommended: Open /admin -> Audio Studio on any browser to edit Title & click "Go Live".');
+    echo('   • Or type the Program Title right here and press Enter to go live immediately.');
+    rl.question('\nProgram Title (leave blank + Enter to confirm from /admin instead): ', (titleInput) => {
+        if (isShuttingDown) {
+            rl.close();
+            return;
+        }
+        const trimmedTitle = titleInput.trim();
+        if (!trimmedTitle) {
+            echo('\n✅ Left staged in /admin -> Audio Studio. Review/Edit the Program Title there and click Publish & Go Live!\n');
+            rl.close();
+            activeReadline = null;
+            return;
+        }
+        rl.question(`Speaker / Preacher [Enter = ${DEFAULT_SPEAKER_NAME}]: `, async (speakerInput) => {
+            rl.close();
+            activeReadline = null;
+            if (isShuttingDown) return;
+            await publishLiveAudioToSupabase(
+                fullStreamUrl,
+                fullWsUrl,
+                trimmedTitle,
+                speakerInput.trim() || DEFAULT_SPEAKER_NAME
+            );
+        });
+    });
+}
+
+async function handleTunnelUrl(baseUrl) {
     if (capturedUrl === baseUrl) return;
     capturedUrl = baseUrl;
     if (cloudflareFallbackTimer) {
@@ -183,11 +343,15 @@ function handleTunnelUrl(baseUrl) {
         echo(' ⚠️ Copy to clipboard notice: ' + clipErr.message);
     }
 
-    autoPublishToSupabase(fullStreamUrl);
+    const { alreadyLive } = await stageStreamToSupabase(fullStreamUrl, fullWsUrl);
 
     echo('\n============================================================');
     echo(' Leave this window open while streaming live!');
     echo('============================================================\n');
+
+    if (!alreadyLive) {
+        promptTerminalGoLive(fullStreamUrl, fullWsUrl);
+    }
 }
 
 function startSshTunnel() {
@@ -291,30 +455,42 @@ async function cleanShutdown() {
     if (isShuttingDown) return;
     isShuttingDown = true;
     if (cloudflareFallbackTimer) clearTimeout(cloudflareFallbackTimer);
+    try { if (activeReadline) activeReadline.close(); } catch (e) {}
 
     echo('\n🛑 Shutting down radio studio... Setting live status to OFFLINE in Supabase...');
     try {
-        await fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.live_audio`, {
-            method: 'PATCH',
-            headers: {
-                'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${SUPABASE_KEY}`,
-                'Content-Type': 'application/json',
-                'Prefer': 'return=minimal'
-            },
-            body: JSON.stringify({
-                value: { audioUrl: '', wsUrl: '', isLive: false, announcement: 'DCLM OSUN 2 HQ Audio Feed Offline.' },
-                last_updated: new Date().toISOString()
+        await Promise.allSettled([
+            fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.live_audio`, {
+                method: 'PATCH',
+                headers: {
+                    'apikey': SUPABASE_KEY,
+                    'Authorization': `Bearer ${SUPABASE_KEY}`,
+                    'Content-Type': 'application/json',
+                    'Prefer': 'return=minimal'
+                },
+                body: JSON.stringify({
+                    value: { audioUrl: '', wsUrl: '', isLive: false, announcement: 'DCLM OSUN 2 HQ Audio Feed Offline.' },
+                    last_updated: new Date().toISOString()
+                })
+            }),
+            upsertAppSetting('studio_staging', {
+                ready: false,
+                audioUrl: '',
+                wsUrl: '',
+                title: '',
+                speaker: '',
+                hostName: os.hostname(),
+                stoppedAt: new Date().toISOString()
+            }),
+            fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.radio_broadcast`, {
+                method: 'DELETE',
+                headers: {
+                    'apikey': SUPABASE_KEY,
+                    'Authorization': `Bearer ${SUPABASE_KEY}`
+                }
             })
-        });
-        await fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.radio_broadcast`, {
-            method: 'DELETE',
-            headers: {
-                'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${SUPABASE_KEY}`
-            }
-        });
-        echo('✅ Live status set to OFFLINE in Supabase.');
+        ]);
+        echo('✅ Live & staged studio status set to OFFLINE in Supabase.');
     } catch (e) {
         echo('Notice during cleanup: ' + e.message);
     }

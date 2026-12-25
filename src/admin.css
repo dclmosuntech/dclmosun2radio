@@ -743,12 +743,24 @@ body.console-active {
     align-items: center;
     gap: 6px;
     border: 1px solid transparent;
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hq-status-badge:hover {
+    transform: translateY(-1px);
 }
 
 .hq-status-badge.live {
     background: #fee2e2;
     color: #b91c1c;
     border-color: #fecaca;
+}
+
+.hq-status-badge.staged {
+    background: #fef3c7;
+    color: #92400e;
+    border-color: #fde68a;
 }
 
 .hq-status-badge.standby {
@@ -1479,6 +1491,100 @@ body.console-active {
     display: flex;
     flex-direction: column;
     gap: 7px;
+}
+
+.hq-staging-banner {
+    padding: 14px 18px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+    border: 1px solid #fcd34d;
+    color: #78350f;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+}
+
+.hq-staging-banner.live-active {
+    background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
+    border-color: #fecaca;
+    color: #7f1d1d;
+}
+
+.hq-staging-title {
+    font-size: 13px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.hq-staging-sub {
+    font-size: 12px;
+    margin-top: 3px;
+    opacity: 0.92;
+    word-break: break-word;
+}
+
+.hq-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.hq-label-row .hq-label {
+    margin-bottom: 0;
+}
+
+.hq-inline-edit-btn {
+    border: 1px solid var(--mint-border);
+    background: var(--mint-soft);
+    color: var(--teal-deep);
+    border-radius: 9999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.hq-inline-edit-btn:hover {
+    background: #d1fae5;
+    transform: translateY(-1px);
+}
+
+.hq-preset-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.hq-preset-chip {
+    border: 1px solid var(--border-soft);
+    background: #f8fafc;
+    color: var(--text-main);
+    border-radius: 9999px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.hq-preset-chip:hover {
+    background: var(--mint-soft);
+    border-color: var(--mint-border);
+    color: var(--teal-deep);
 }
 
 /* Responsive Dashboard Layout */

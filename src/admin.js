@@ -26,6 +26,7 @@ let searchQuery = '';
 const consoleState = {
     liveVideo: null,
     liveAudio: null,
+    studioStaging: null,
     tracks: [],
     bannersCount: 0,
     chatCount: 0,
@@ -300,6 +301,7 @@ async function refreshConsoleOverviewData() {
     const [
         videoRes,
         audioRes,
+        stagingRes,
         tracksRes,
         bannersCountRes,
         chatCountRes,
@@ -311,6 +313,7 @@ async function refreshConsoleOverviewData() {
     ] = await Promise.all([
         supabase.from('app_settings').select('*').eq('key', 'live_video').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle(),
+        supabase.from('app_settings').select('*').eq('key', 'studio_staging').maybeSingle(),
         supabase.from('radio_tracks').select('id, title, speaker, duration, created_at').order('created_at', { ascending: false }).limit(20),
         supabase.from('carousel_banners').select('id', { count: 'exact', head: true }),
         supabase.from('live_chat_messages').select('id', { count: 'exact', head: true }),
@@ -323,6 +326,7 @@ async function refreshConsoleOverviewData() {
 
     if (videoRes.data?.value) consoleState.liveVideo = videoRes.data.value;
     if (audioRes.data?.value) consoleState.liveAudio = audioRes.data.value;
+    if (stagingRes.data?.value) consoleState.studioStaging = stagingRes.data.value;
     consoleState.tracks = tracksRes.data || [];
     consoleState.bannersCount = bannersCountRes.count || 0;
     consoleState.chatCount = chatCountRes.count || 0;
@@ -348,14 +352,22 @@ function initAdminRealtimeSync() {
     supabase.channel('admin_console_settings_watch')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, (payload) => {
             if (!currentAdmin) return;
+            const changedKey = payload.new?.key || payload.old?.key;
             if (payload.new?.key === 'live_video') {
                 consoleState.liveVideo = payload.new.value;
             } else if (payload.new?.key === 'live_audio') {
                 consoleState.liveAudio = payload.new.value;
+            } else if (payload.new?.key === 'studio_staging') {
+                consoleState.studioStaging = payload.new.value;
             }
             updateTopbarStatus();
             if (currentTask === 'dashboard') {
                 renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
+            } else if (currentTask === 'audio' && ['studio_staging', 'live_audio'].includes(changedKey)) {
+                const activeId = document.activeElement?.id || '';
+                if (!['canvas-audio-title', 'canvas-audio-announcement', 'canvas-audio-url'].includes(activeId)) {
+                    renderAudioWorkspace(document.getElementById('admin-workspace-canvas'));
+                }
             }
         })
         .subscribe();
@@ -394,10 +406,20 @@ function updateTopbarStatus() {
 
     if (audioBadge) {
         const audioLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
-        audioBadge.className = `hq-status-badge ${audioLive ? 'live' : 'standby'}`;
-        audioBadge.innerHTML = audioLive
-            ? '<i class="fa-solid fa-circle fa-beat-fade" style="font-size:8px;"></i> LIVE AUDIO ON'
-            : '<i class="fa-solid fa-radio"></i> 24/7 AUTO';
+        const isStaged = !audioLive && Boolean(consoleState.studioStaging?.ready && consoleState.studioStaging?.audioUrl);
+        if (audioLive) {
+            audioBadge.className = 'hq-status-badge live';
+            audioBadge.title = 'Click to edit live broadcast title or manage stream';
+            audioBadge.innerHTML = '<i class="fa-solid fa-circle fa-beat-fade" style="font-size:8px;"></i> LIVE AUDIO ON';
+        } else if (isStaged) {
+            audioBadge.className = 'hq-status-badge staged';
+            audioBadge.title = 'Studio feed ready! Click to edit program title and go live';
+            audioBadge.innerHTML = '<i class="fa-solid fa-pen-to-square"></i> STAGED — EDIT TITLE';
+        } else {
+            audioBadge.className = 'hq-status-badge standby';
+            audioBadge.title = 'Open Audio Studio';
+            audioBadge.innerHTML = '<i class="fa-solid fa-radio"></i> 24/7 AUTO';
+        }
     }
 
     if (bellCount) {
@@ -564,6 +586,7 @@ function renderConsoleShell(root) {
     });
 
     document.getElementById('hq-logout-btn')?.addEventListener('click', logoutAdmin);
+    document.getElementById('hq-audio-status-badge')?.addEventListener('click', () => switchAdminTask('audio', { focusTitle: true }));
     document.getElementById('hq-settings-shortcut')?.addEventListener('click', () => switchAdminTask('audio'));
     document.getElementById('hq-notif-shortcut')?.addEventListener('click', () => switchAdminTask('support'));
 
@@ -590,7 +613,7 @@ function renderConsoleShell(root) {
 }
 
 // ── Workspace Router ──
-function switchAdminTask(task) {
+function switchAdminTask(task, options = {}) {
     currentTask = task;
     stopPreviewAudio();
 
@@ -603,7 +626,7 @@ function switchAdminTask(task) {
 
     if (task === 'dashboard') renderDashboardWorkspace(canvas);
     else if (task === 'video') renderVideoWorkspace(canvas);
-    else if (task === 'audio') renderAudioWorkspace(canvas);
+    else if (task === 'audio') renderAudioWorkspace(canvas, options);
     else if (task === 'offline') renderOfflineWorkspace(canvas);
     else if (task === 'chat') renderChatWorkspace(canvas);
     else if (task === 'carousel') renderCarouselWorkspace(canvas);
@@ -660,6 +683,7 @@ function renderDashboardWorkspace(canvas) {
     if (!canvas) return;
     const firstName = escapeHtml(currentAdmin?.firstName || 'Admin');
     const audioLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
+    const studioStaged = !audioLive && Boolean(consoleState.studioStaging?.ready && consoleState.studioStaging?.audioUrl);
     const videoLive = Boolean(consoleState.liveVideo?.videoUrl);
     const openTickets = consoleState.tickets.filter((t) => t.status === 'open');
     const pendingApps = consoleState.applications.filter((a) => a.status === 'pending');
@@ -705,10 +729,27 @@ function renderDashboardWorkspace(canvas) {
                     <i class="fa-solid fa-power-off"></i> Offline Controls
                 </button>
                 <button type="button" id="dash-cta-golive" class="btn-pill-teal">
-                    <i class="fa-solid fa-tower-broadcast"></i> Go Live Audio
+                    <i class="fa-solid ${studioStaged || audioLive ? 'fa-pen-to-square' : 'fa-tower-broadcast'}"></i>
+                    ${studioStaged ? 'Review Title & Go Live' : (audioLive ? 'Edit Live Title / Stream' : 'Go Live Audio')}
                 </button>
             </div>
         </div>
+
+        ${studioStaged ? `
+            <div class="hq-staging-banner">
+                <div>
+                    <div class="hq-staging-title">
+                        <i class="fa-solid fa-satellite-dish"></i> Studio Tunnel Ready on ${escapeHtml(consoleState.studioStaging?.hostName || 'Studio PC')} — Confirm Program Title Before Going Live
+                    </div>
+                    <div class="hq-staging-sub">
+                        Detected stream: <strong>${escapeHtml(consoleState.studioStaging?.audioUrl || '')}</strong> &bull; Listeners are still hearing the 24/7 playlist until you approve &amp; go live.
+                    </div>
+                </div>
+                <button type="button" id="dash-staged-edit-btn" class="btn-pill-teal">
+                    <i class="fa-solid fa-pen-to-square"></i> Edit Title &amp; Go Live
+                </button>
+            </div>
+        ` : ''}
 
         <div class="dash-layout-grid">
             <div class="dash-center-stack">
@@ -720,10 +761,10 @@ function renderDashboardWorkspace(canvas) {
                             <i class="fa-solid fa-ellipsis" style="color:#cbd5e1;"></i>
                         </div>
                         <div class="kpi-mid">
-                            <span class="kpi-val">${audioLive ? 'LIVE' : '24/7'}</span>
-                            <span class="kpi-badge ${audioLive ? 'live' : ''}">${audioLive ? 'On Air' : 'Auto'}</span>
+                            <span class="kpi-val">${audioLive ? 'LIVE' : (studioStaged ? 'READY' : '24/7')}</span>
+                            <span class="kpi-badge ${audioLive ? 'live' : ''}">${audioLive ? 'On Air' : (studioStaged ? 'Edit Title' : 'Auto')}</span>
                         </div>
-                        <div class="kpi-sub">${escapeHtml(consoleState.liveAudio?.speaker || (audioLive ? 'Sanctuary Pulpit' : 'Virtual Radio Playlist'))}</div>
+                        <div class="kpi-sub">${audioLive ? escapeHtml(consoleState.liveAudio?.title || consoleState.liveAudio?.speaker || 'Sanctuary Pulpit') : (studioStaged ? 'Staged from Studio PC — click to confirm title' : 'Virtual Radio Playlist')}</div>
                     </div>
 
                     <div class="kpi-card" data-jump="radio">
@@ -904,13 +945,14 @@ function renderDashboardWorkspace(canvas) {
                         <div class="teal-task-top">
                             <div>
                                 <div class="teal-task-title">Live Audio Broadcast</div>
-                                <div class="teal-task-desc">${audioLive ? escapeHtml(consoleState.liveAudio?.title || 'Sanctuary Live') : 'Currently playing 24/7 playlist'}</div>
+                                <div class="teal-task-desc">${audioLive ? escapeHtml(consoleState.liveAudio?.title || 'Sanctuary Live') : (studioStaged ? 'Staged — edit program title to go live' : 'Currently playing 24/7 playlist')}</div>
                             </div>
-                            <span class="teal-task-tag">${audioLive ? 'ON AIR' : 'AUTO'}</span>
+                            <span class="teal-task-tag">${audioLive ? 'ON AIR' : (studioStaged ? 'STAGED' : 'AUTO')}</span>
                         </div>
                         <div class="teal-task-bottom">
                             <span class="teal-task-meta"><i class="fa-solid fa-tower-broadcast"></i> Audio Studio</span>
                             <div class="teal-square-actions">
+                                ${(audioLive || studioStaged) ? `<button type="button" id="rail-edit-audio-title-btn" class="teal-sq-btn" title="Edit Broadcast Title"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
                                 ${audioLive ? `<button type="button" id="rail-kill-audio-btn" class="teal-sq-btn danger" title="End Live Audio"><i class="fa-solid fa-xmark"></i></button>` : ''}
                                 <button type="button" data-jump="audio" class="teal-sq-btn" title="Open Audio Studio"><i class="fa-solid fa-check"></i></button>
                             </div>
@@ -980,7 +1022,9 @@ function renderDashboardWorkspace(canvas) {
     });
 
     document.getElementById('dash-cta-offline')?.addEventListener('click', () => switchAdminTask('offline'));
-    document.getElementById('dash-cta-golive')?.addEventListener('click', () => switchAdminTask('audio'));
+    document.getElementById('dash-cta-golive')?.addEventListener('click', () => switchAdminTask('audio', { focusTitle: true }));
+    document.getElementById('dash-staged-edit-btn')?.addEventListener('click', () => switchAdminTask('audio', { focusTitle: true }));
+    document.getElementById('rail-edit-audio-title-btn')?.addEventListener('click', () => switchAdminTask('audio', { focusTitle: true }));
     document.getElementById('chart-goto-giving')?.addEventListener('click', () => switchAdminTask('giving'));
     document.getElementById('chart-goto-radio')?.addEventListener('click', () => switchAdminTask('radio'));
     document.getElementById('chart-goto-cells')?.addEventListener('click', () => switchAdminTask('cells'));
@@ -1090,38 +1134,116 @@ function renderVideoWorkspace(canvas) {
 }
 
 // ── 2. Live Audio Broadcast Workspace ──
-function renderAudioWorkspace(canvas) {
-    const currentUrl = escapeHtml(consoleState.liveAudio?.audioUrl || '');
-    const currentAnnounce = escapeHtml(consoleState.liveAudio?.announcement || '');
-    const currentTitle = escapeHtml(consoleState.liveAudio?.title || 'DCLM OSUN II LIVE SANCTUARY BROADCAST');
+function deriveWsUrlFromAudioUrl(audioUrl) {
+    const cleanUrl = (audioUrl || '').trim();
+    if (!cleanUrl) return '';
+    if (/^https?:\/\/.+\/live\/?$/i.test(cleanUrl)) {
+        return cleanUrl.replace(/^http/i, 'ws').replace(/\/live\/?$/i, '/ws-live');
+    }
+    if (consoleState.studioStaging?.audioUrl === cleanUrl && consoleState.studioStaging?.wsUrl) {
+        return consoleState.studioStaging.wsUrl;
+    }
+    if (consoleState.liveAudio?.audioUrl === cleanUrl && consoleState.liveAudio?.wsUrl) {
+        return consoleState.liveAudio.wsUrl;
+    }
+    return '';
+}
+
+function renderAudioWorkspace(canvas, options = {}) {
     const isLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
+    const staged = consoleState.studioStaging;
+    const isStagedReady = !isLive && Boolean(staged?.ready && staged?.audioUrl);
+
+    const rawUrl = isLive
+        ? (consoleState.liveAudio?.audioUrl || '')
+        : (isStagedReady ? (staged?.audioUrl || '') : (consoleState.liveAudio?.audioUrl || ''));
+    const rawTitle = isLive
+        ? (consoleState.liveAudio?.title || 'DCLM OSUN II LIVE SANCTUARY BROADCAST')
+        : (staged?.suggestedTitle && staged.suggestedTitle !== 'DCLM OSUN II LIVE SANCTUARY BROADCAST'
+            ? staged.suggestedTitle
+            : (consoleState.liveAudio?.title && consoleState.liveAudio.title !== 'DCLM OSUN II LIVE SANCTUARY BROADCAST'
+                ? consoleState.liveAudio.title
+                : 'Sunday Worship Service'));
+    const rawAnnounce = isLive
+        ? (consoleState.liveAudio?.speaker || consoleState.liveAudio?.announcement || 'Pastor W.F. Kumuyi')
+        : (staged?.suggestedSpeaker || consoleState.liveAudio?.speaker || consoleState.liveAudio?.announcement || 'Pastor W.F. Kumuyi');
+
+    const currentUrl = escapeHtml(rawUrl);
+    const currentAnnounce = escapeHtml(rawAnnounce);
+    const currentTitle = escapeHtml(rawTitle);
+    const presetTitles = [
+        'Sunday Worship Service',
+        'Monday Bible Study',
+        'Thursday Revival & Evangelism Service',
+        'GCK Special Crusade',
+        'Workers & Leaders Training'
+    ];
 
     canvas.innerHTML = `
         ${renderSubHeader(
             'Live Audio Broadcast Studio',
-            'Stream live service audio (WebSocket/Icecast/BUTT/Zeno/HLS) with sub-second live switching.',
-            `<span class="status-chip ${isLive ? 'red' : 'mint'}">${isLive ? 'LIVE STREAM ON AIR' : '24/7 PLAYLIST ACTIVE'}</span>`
+            'Review or edit the Program Title before going live, update titles seamlessly mid-stream, or connect any remote studio stream URL.',
+            `<span class="status-chip ${isLive ? 'red' : (isStagedReady ? 'amber' : 'mint')}">${isLive ? 'LIVE STREAM ON AIR' : (isStagedReady ? 'STAGED — EDIT TITLE TO GO LIVE' : '24/7 PLAYLIST ACTIVE')}</span>`
         )}
+        ${isStagedReady ? `
+            <div class="hq-staging-banner">
+                <div>
+                    <div class="hq-staging-title">
+                        <i class="fa-solid fa-satellite-dish"></i> Studio Tunnel Ready on ${escapeHtml(staged?.hostName || 'Studio PC')} (Standby — Not Yet Public)
+                    </div>
+                    <div class="hq-staging-sub">
+                        Stream detected &amp; pre-filled below. Verify or edit the <strong>Broadcast Service Title</strong>, then click <strong>Confirm &amp; Go Live (All Devices)</strong> when ready.
+                    </div>
+                </div>
+            </div>
+        ` : ''}
+        ${isLive ? `
+            <div class="hq-staging-banner live-active">
+                <div>
+                    <div class="hq-staging-title">
+                        <i class="fa-solid fa-circle fa-beat-fade" style="font-size:10px;"></i> ON AIR NOW: ${currentTitle}
+                    </div>
+                    <div class="hq-staging-sub">
+                        Speaker: <strong>${currentAnnounce}</strong> &bull; Edit the Program Title below and click <strong>Update Program Title Only</strong> without dropping listeners.
+                    </div>
+                </div>
+            </div>
+        ` : ''}
         <div class="hq-card">
             <form id="admin-audio-stream-form" class="hq-form">
                 <div>
                     <label class="hq-label" for="canvas-audio-url">Audio Stream URL</label>
-                    <input type="text" id="canvas-audio-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://your-tunnel.trycloudflare.com/live" required>
+                    <input type="text" id="canvas-audio-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://your-tunnel.trycloudflare.com/live or https://stream.zeno.fm/..." required>
                 </div>
                 <div class="hq-field-grid">
                     <div>
-                        <label class="hq-label" for="canvas-audio-title">Broadcast Service Title</label>
+                        <div class="hq-label-row">
+                            <label class="hq-label" for="canvas-audio-title">Broadcast Service Title</label>
+                            <button type="button" id="edit-audio-title-btn" class="hq-inline-edit-btn">
+                                <i class="fa-solid fa-pen"></i> Edit Title
+                            </button>
+                        </div>
                         <input type="text" id="canvas-audio-title" class="hq-input" value="${currentTitle}" placeholder="e.g. Sunday Worship Service">
+                        <div class="hq-preset-chips">
+                            ${presetTitles.map((preset) => `<button type="button" class="hq-preset-chip" data-preset-title="${escapeHtml(preset)}">${escapeHtml(preset)}</button>`).join('')}
+                        </div>
                     </div>
                     <div>
-                        <label class="hq-label" for="canvas-audio-announcement">Preacher / Speaker Name</label>
+                        <div class="hq-label-row">
+                            <label class="hq-label" for="canvas-audio-announcement">Preacher / Speaker Name</label>
+                        </div>
                         <input type="text" id="canvas-audio-announcement" class="hq-input" value="${currentAnnounce}" placeholder="e.g. Pastor W.F. Kumuyi">
                     </div>
                 </div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:4px;">
                     <button type="submit" class="btn-pill-teal">
-                        <i class="fa-solid fa-tower-broadcast"></i> Publish &amp; Go Live (All Devices)
+                        <i class="fa-solid fa-tower-broadcast"></i> ${isLive ? 'Re-Sync &amp; Publish Live Audio' : 'Confirm &amp; Go Live (All Devices)'}
                     </button>
+                    ${isLive ? `
+                        <button type="button" id="update-live-title-btn" class="btn-pill-mint">
+                            <i class="fa-solid fa-pen-to-square"></i> Update Program Title Only (Zero Drop)
+                        </button>
+                    ` : ''}
                     <button type="button" id="force-kill-audio-btn" class="btn-pill-danger">
                         <i class="fa-solid fa-power-off"></i> Force End &amp; Kill All Streams
                     </button>
@@ -1129,22 +1251,111 @@ function renderAudioWorkspace(canvas) {
             </form>
 
             <div class="hq-guide-box">
-                <div style="font-weight:700;"><i class="fa-solid fa-sliders"></i> Low-Latency vMix / BUTT Configuration</div>
-                <div><strong>1. Audio Routing:</strong> Set vMix Bus A to <b>VB-Audio Cable</b> and choose <b>CABLE Output</b> in BUTT Audio Device.</div>
-                <div><strong>2. Low Bandwidth:</strong> Choose <b>64 kbps Mono</b> (~8 KB/s) in BUTT so mobile 2G/3G listeners stream smoothly.</div>
-                <div><strong>3. Zero Delay:</strong> Set BUTT buffer size to <b>50ms</b> for instant frame-aligned delivery.</div>
+                <div style="font-weight:700;"><i class="fa-solid fa-sliders"></i> Multi-Device &amp; Studio Workflow</div>
+                <div><strong>1. Local Studio PC (START_RADIO_STUDIO.bat):</strong> Opens vMix/BUTT &amp; stages the Cloudflare tunnel here for title review before going live.</div>
+                <div><strong>2. Streaming from Another Admin Laptop/Phone:</strong> Either clone/run <code>START_RADIO_STUDIO.bat</code> on a second Windows broadcast laptop, OR paste any public Icecast/Zeno/Audio stream URL directly above from anywhere and publish.</div>
+                <div><strong>3. Zero-Drop Title Edits:</strong> Use <b>Edit Title</b> &amp; <b>Update Program Title Only</b> while live to correct or change the service name without disconnecting listeners.</div>
             </div>
         </div>
     `;
 
     bindBackToDashButtons(canvas);
+
+    const titleInputEl = document.getElementById('canvas-audio-title');
+    const focusTitleInput = () => {
+        if (!titleInputEl) return;
+        titleInputEl.focus();
+        titleInputEl.select();
+    };
+    if (options.focusTitle) {
+        setTimeout(focusTitleInput, 40);
+    }
+
+    document.getElementById('edit-audio-title-btn')?.addEventListener('click', focusTitleInput);
+    canvas.querySelectorAll('.hq-preset-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            if (titleInputEl) {
+                titleInputEl.value = chip.dataset.presetTitle || '';
+                titleInputEl.focus();
+            }
+        });
+    });
+
     document.getElementById('force-kill-audio-btn')?.addEventListener('click', setAudioStreamOffline);
+
+    document.getElementById('update-live-title-btn')?.addEventListener('click', async () => {
+        const btn = document.getElementById('update-live-title-btn');
+        const url = document.getElementById('canvas-audio-url').value.trim();
+        const title = document.getElementById('canvas-audio-title').value.trim();
+        const speaker = document.getElementById('canvas-audio-announcement').value.trim() || 'Osun State HQ Pulpit';
+        if (!title) {
+            alert('Please enter a Program Title.');
+            focusTitleInput();
+            return;
+        }
+        if (!url) {
+            alert('Stream URL is missing.');
+            return;
+        }
+
+        const wsUrl = deriveWsUrlFromAudioUrl(url);
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating Title...';
+        try {
+            const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
+            const payload = {
+                ...(consoleState.liveAudio || {}),
+                audioUrl: url,
+                wsUrl,
+                title,
+                speaker,
+                announcement: speaker,
+                isLive: true,
+                lastUpdated: new Date().toISOString(),
+                updatedBy: adminName
+            };
+            const [res1, res2] = await Promise.all([
+                supabase.from('app_settings').upsert({
+                    key: 'live_audio',
+                    value: payload,
+                    last_updated: new Date().toISOString(),
+                    updated_by: adminName
+                }),
+                supabase.from('app_settings').upsert({
+                    key: 'radio_broadcast',
+                    value: {
+                        activeTrackId: 'live',
+                        startedAt: Date.now(),
+                        title,
+                        speaker,
+                        audioUrl: url,
+                        wsUrl,
+                        duration: 999999
+                    },
+                    last_updated: new Date().toISOString()
+                })
+            ]);
+            if (res1.error) throw res1.error;
+            if (res2.error) throw res2.error;
+
+            consoleState.liveAudio = payload;
+            updateTopbarStatus();
+            alert(`Program Title updated to "${title}" seamlessly across all listeners!`);
+            renderAudioWorkspace(canvas);
+        } catch (err) {
+            alert('Title update failed: ' + err.message);
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-pen-to-square"></i> Update Program Title Only (Zero Drop)';
+        }
+    });
 
     document.getElementById('admin-audio-stream-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const url = document.getElementById('canvas-audio-url').value.trim();
-        const title = document.getElementById('canvas-audio-title').value.trim() || 'DCLM OSUN II LIVE BROADCAST';
+        const title = document.getElementById('canvas-audio-title').value.trim() || 'Sunday Worship Service';
         const speaker = document.getElementById('canvas-audio-announcement').value.trim() || 'Osun State HQ Pulpit';
+        const wsUrl = deriveWsUrlFromAudioUrl(url);
         const btn = e.target.querySelector("button[type='submit']");
 
         btn.disabled = true;
@@ -1154,6 +1365,7 @@ function renderAudioWorkspace(canvas) {
             const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
             const payload = {
                 audioUrl: url,
+                wsUrl,
                 title,
                 speaker,
                 announcement: speaker,
@@ -1178,21 +1390,37 @@ function renderAudioWorkspace(canvas) {
                     title,
                     speaker,
                     audioUrl: url,
+                    wsUrl,
                     duration: 999999
                 },
                 last_updated: new Date().toISOString()
             });
             if (err2) throw err2;
 
+            await supabase.from('app_settings').upsert({
+                key: 'studio_staging',
+                value: {
+                    ...(consoleState.studioStaging || {}),
+                    ready: false,
+                    audioUrl: url,
+                    wsUrl,
+                    title,
+                    speaker,
+                    publishedAt: new Date().toISOString()
+                },
+                last_updated: new Date().toISOString()
+            });
+
             consoleState.liveAudio = payload;
+            if (consoleState.studioStaging) consoleState.studioStaging.ready = false;
             updateTopbarStatus();
-            alert('Live Audio Broadcast is now active across all listener devices!');
+            alert(`Live Audio Broadcast ("${title}") is now active across all listener devices!`);
             switchAdminTask('audio');
         } catch (err) {
             alert('Publish failed: ' + err.message);
         } finally {
             btn.disabled = false;
-            btn.innerHTML = '<i class="fa-solid fa-tower-broadcast"></i> Publish & Go Live (All Devices)';
+            btn.innerHTML = '<i class="fa-solid fa-tower-broadcast"></i> Confirm & Go Live (All Devices)';
         }
     });
 }
@@ -1263,6 +1491,15 @@ async function setAudioStreamOffline() {
         });
         if (error) throw error;
 
+        await supabase.from('app_settings').upsert({
+            key: 'studio_staging',
+            value: {
+                ...(consoleState.studioStaging || {}),
+                ready: false,
+                stoppedAt: new Date().toISOString()
+            },
+            last_updated: new Date().toISOString()
+        });
         await supabase.from('app_settings').delete().eq('key', 'radio_broadcast');
 
         if (radioBroadcastChannel && isRadioChannelReady) {
@@ -1274,6 +1511,7 @@ async function setAudioStreamOffline() {
         }
 
         consoleState.liveAudio = payload;
+        if (consoleState.studioStaging) consoleState.studioStaging.ready = false;
         updateTopbarStatus();
         alert('Live audio ended across all listener devices.');
         if (currentTask === 'audio' || currentTask === 'dashboard') switchAdminTask(currentTask);
