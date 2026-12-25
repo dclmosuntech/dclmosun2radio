@@ -461,10 +461,8 @@ function logoutAdmin() {
 // ── Render Cohesive Light-Teal Console Shell ──
 function renderConsoleShell(root) {
     const fullName = escapeHtml(`${currentAdmin.firstName} ${currentAdmin.lastName}`);
-    const initials = escapeHtml(
-        `${(currentAdmin.firstName || 'A')[0]}${(currentAdmin.lastName || 'D')[0]}`.toUpperCase()
-    );
-    const avatar = escapeHtml(currentAdmin.profileImage || 'https://cdn-icons-png.flaticon.com/512/1144/1144760.png');
+    const defaultAvatar = 'https://cdn-icons-png.flaticon.com/512/1144/1144760.png';
+    const avatar = escapeHtml(currentAdmin.profileImage || defaultAvatar);
     const region = escapeHtml(currentAdmin.region || 'HQ');
 
     const navItems = [
@@ -485,7 +483,7 @@ function renderConsoleShell(root) {
         <div class="hq-app">
             <aside class="hq-sidebar" id="hq-sidebar-drawer" aria-label="Admin Console Navigation">
                 <button type="button" class="hq-logo-btn" id="hq-brand-home-btn" title="Return to Admin Dashboard">
-                    <div class="hq-logo-mark">D</div>
+                    <img src="/dclm logo.png" alt="DCLM Logo" class="hq-logo-img">
                     <div>
                         <div class="hq-logo-name">DCLM HQ</div>
                         <div class="hq-logo-sub">Admin Console</div>
@@ -503,7 +501,7 @@ function renderConsoleShell(root) {
 
                 <div class="hq-sidebar-footer">
                     <div class="hq-admin-badge-card">
-                        <div class="hq-initials-pill">${initials}</div>
+                        <img src="${avatar}" alt="${fullName}" class="hq-sidebar-avatar" onerror="this.onerror=null;this.src='${defaultAvatar}';">
                         <div class="hq-admin-meta">
                             <strong>${fullName}</strong>
                             <span>${region}</span>
@@ -537,7 +535,7 @@ function renderConsoleShell(root) {
                             <i class="fa-regular fa-bell"></i>
                             <span id="hq-notif-count" class="hq-notif-dot" style="display:none;">0</span>
                         </button>
-                        <img src="${avatar}" alt="${fullName}" class="hq-top-avatar">
+                        <img src="${avatar}" alt="${fullName}" class="hq-top-avatar" onerror="this.onerror=null;this.src='${defaultAvatar}';">
                     </div>
                 </header>
 

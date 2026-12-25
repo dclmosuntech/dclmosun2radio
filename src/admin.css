@@ -508,18 +508,14 @@ body.console-active {
     text-align: left;
 }
 
-.hq-logo-mark {
-    width: 38px;
-    height: 38px;
-    border-radius: 12px;
-    background: linear-gradient(135deg, #27d9b8, #196961);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #ffffff;
-    font-size: 16px;
-    font-weight: 800;
-    box-shadow: 0 6px 14px rgba(25, 105, 97, 0.22);
+.hq-logo-img {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    object-fit: contain;
+    background: var(--surface-bg);
+    padding: 3px;
+    border: 1px solid var(--border-soft);
     flex-shrink: 0;
 }
 
@@ -604,17 +600,13 @@ body.console-active {
     border: 1px solid var(--border-soft);
 }
 
-.hq-initials-pill {
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
-    background: var(--teal-primary);
-    color: #ffffff;
-    font-size: 12px;
-    font-weight: 700;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+.hq-sidebar-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1.5px solid var(--mint-border);
+    background: #ffffff;
     flex-shrink: 0;
 }
 
