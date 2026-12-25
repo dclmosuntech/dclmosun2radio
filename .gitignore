@@ -18,6 +18,7 @@ android/app/build
 android/build
 android/local.properties
 *.apk
+!public/downloads/DCLM-OSUN-II.apk
 
 # Editor directories and files
 .vscode/*

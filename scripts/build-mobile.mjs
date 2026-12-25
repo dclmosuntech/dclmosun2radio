@@ -32,9 +32,9 @@ async function buildMobileBundle() {
     },
   });
 
-  // Copy core public root assets (Bible, Hymns lyrics, Doctrines, JS modules, logo)
+  // Copy core public root assets (Bible, Hymns lyrics, Doctrines, JS modules, logo), excluding any .apk files
   for (const entry of readdirSync(publicDir, { withFileTypes: true })) {
-    if (entry.isFile()) {
+    if (entry.isFile() && !entry.name.toLowerCase().endsWith('.apk')) {
       copyFileSync(resolve(publicDir, entry.name), resolve(outDir, entry.name));
     }
   }

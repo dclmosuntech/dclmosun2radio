@@ -1,5 +1,5 @@
 import { execSync } from 'child_process';
-import { copyFileSync, existsSync, statSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, statSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -38,5 +38,8 @@ if (!existsSync(debugApk)) {
   throw new Error(`APK not found at ${debugApk}`);
 }
 copyFileSync(debugApk, outApk);
+const downloadsDir = resolve(rootDir, 'public', 'downloads');
+mkdirSync(downloadsDir, { recursive: true });
+copyFileSync(debugApk, resolve(downloadsDir, 'DCLM-OSUN-II.apk'));
 const sizeMB = (statSync(outApk).size / (1024 * 1024)).toFixed(2);
-console.log(`[APK Build] Created ${outApk} (${sizeMB} MB)`);
+console.log(`[APK Build] Created ${outApk} (${sizeMB} MB) and synced public/downloads/DCLM-OSUN-II.apk`);

@@ -133,6 +133,13 @@ document.addEventListener("DOMContentLoaded", () => {
     evaluateAppGatewayLock();
     startImageCarousel();
 
+    // Hide web APK download prompts when already running inside the native Android APK
+    if (window.Capacitor?.isNativePlatform?.()) {
+        document.querySelectorAll('.web-apk-download-only').forEach((el) => {
+            el.style.display = 'none';
+        });
+    }
+
     // Check if redirecting from a logout action
     if (localStorage.getItem("dclm_logout_redirect") === "true") {
         localStorage.removeItem("dclm_logout_redirect");
