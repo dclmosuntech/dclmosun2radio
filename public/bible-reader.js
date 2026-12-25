@@ -495,9 +495,22 @@ window.adjustBibleFontSize = adjustBibleFontSize;
 window.setTestamentFilter = setTestamentFilter;
 
 // Cross-Module Scripture redirection loader (used from doctrines/search)
-window.navigateToBibleVerse = function(bookName, chapterNum, verseNum = 1) {
+window.navigateToBibleVerse = async function(bookName, chapterNum, verseNum = 1) {
     const book = ALL_BIBLE_BOOKS.find(b => b.name.toLowerCase() === bookName.toLowerCase());
     if (!book) return;
+
+    if (window.switchTab) {
+        const bibleTab = document.querySelector(".bottom-nav a[onclick*='bible']");
+        window.switchTab(bibleTab, 'bible', true);
+    }
+
+    if (typeof KJV_BIBLE === 'undefined' && window.ensureOfflineScript) {
+        showBiblePanel("reading");
+        document.getElementById("reading-title").textContent = `${book.name} ${chapterNum} (KJV)`;
+        const canvas = document.getElementById("reading-text-canvas");
+        if (canvas) canvas.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Opening offline KJV Scripture...</span></div>`;
+        await window.ensureOfflineScript('/kjv-bible.js', () => typeof KJV_BIBLE !== 'undefined');
+    }
 
     bibleState.selectedBook = book.name;
     bibleState.totalChapters = book.chapters;
@@ -511,11 +524,6 @@ window.navigateToBibleVerse = function(bookName, chapterNum, verseNum = 1) {
     document.getElementById("verses-breadcrumb").textContent = `${book.name} ${chapterNum}`;
 
     const verses = getVerses(book.name, chapterNum);
-
-    if (window.switchTab) {
-        const bibleTab = document.querySelector(".bottom-nav a[onclick*='bible']");
-        window.switchTab(bibleTab, 'bible');
-    }
 
     if (verses && verses.length > 0) {
         openReadingView(verses, verseNum);

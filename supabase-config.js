@@ -822,6 +822,7 @@ function applyAudioSettingsUI(value) {
 setInterval(() => {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
+    if (document.hidden && !window.isAudioPlaying && player.paused) return;
 
     // Do NOT interrupt on-demand Library resource or Playlist track playback!
     const isOnDemand = window.currentPlaybackMode === 'library' || player.playbackMode === 'library' || window.currentPlaybackMode === 'playlist' || player.playbackMode === 'playlist';
@@ -865,7 +866,7 @@ setInterval(() => {
             }
         }
     }
-}, 2500);
+}, 4000);
 
 // ── Live Chat Sync & Posting ──
 
@@ -1179,10 +1180,12 @@ function initializePresenceSync() {
         }
     });
 
-    // Periodic sweep & UI sync every 2 seconds
+    // Periodic sweep & UI sync every 5 seconds when active/visible
     setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        if (!isRadioListeningActive && activeLiveListenersMap.size === 0) return;
         updateListenerCountUI();
-    }, 2000);
+    }, 5000);
 
     // Heartbeat every 15 seconds to keep active state alive across the network
     setInterval(() => {
@@ -1320,10 +1323,12 @@ function initializeVideoPresenceSync() {
         }
     });
 
-    // Periodic sweep & UI sync every 2 seconds
+    // Periodic sweep & UI sync every 5 seconds when active/visible
     setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        if (!isVideoWatchingActive && activeLiveVideoViewersMap.size === 0) return;
         updateVideoViewerCountUI();
-    }, 2000);
+    }, 5000);
 
     // Heartbeat every 15 seconds to keep active state alive
     setInterval(() => {

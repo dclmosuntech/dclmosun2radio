@@ -1,8 +1,14 @@
 package org.dclmosun2.app;
 
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -13,10 +19,46 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
+    private static final String PREFS_NAME = "dclm_app_prefs";
+    private static final String KEY_KEEP_ALIVE_MINIMIZED = "keep_alive_minimized";
+
+    public static boolean isKeepAliveMinimized(Context context) {
+        if (context == null) return true;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_KEEP_ALIVE_MINIMIZED, true);
+    }
+
+    public static void setKeepAliveMinimized(Context context, boolean enabled) {
+        if (context == null) return;
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_KEEP_ALIVE_MINIMIZED, enabled)
+            .apply();
+    }
+
+    private void keepWebViewActiveIfConfigured() {
+        if ((RadioPlaybackService.isCurrentlyPlaying() || isKeepAliveMinimized(this))
+            && getBridge() != null
+            && getBridge().getWebView() != null) {
+            getBridge().getWebView().resumeTimers();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(RadioBridgePlugin.class);
         super.onCreate(savedInstanceState);
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            WebView webView = getBridge().getWebView();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Keep Chromium renderer process alive at IMPORTANT priority when minimized
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            }
+            WebSettings settings = webView.getSettings();
+            settings.setDomStorageEnabled(true);
+            settings.setMediaPlaybackRequiresUserGesture(false);
+        }
 
         // Enforce dark status & navigation bars and pad root cleanly outside system bars/notches
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -49,7 +91,7 @@ public class MainActivity extends BridgeActivity {
                     getBridge().getWebView().goBack();
                     return;
                 }
-                if (RadioPlaybackService.isCurrentlyPlaying()) {
+                if (RadioPlaybackService.isCurrentlyPlaying() || isKeepAliveMinimized(MainActivity.this)) {
                     moveTaskToBack(true);
                     return;
                 }
@@ -62,16 +104,22 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        if (RadioPlaybackService.isCurrentlyPlaying() && getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().resumeTimers();
-        }
+        keepWebViewActiveIfConfigured();
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        keepWebViewActiveIfConfigured();
     }
 
     @Override
     public void onDestroy() {
-        try {
-            stopService(new android.content.Intent(this, RadioPlaybackService.class));
-        } catch (Exception ignored) {}
+        if (isFinishing() && !RadioPlaybackService.isCurrentlyPlaying()) {
+            try {
+                stopService(new Intent(this, RadioPlaybackService.class));
+            } catch (Exception ignored) {}
+        }
         super.onDestroy();
     }
 }

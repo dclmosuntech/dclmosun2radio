@@ -1,9 +1,14 @@
 package org.dclmosun2.app;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
+import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSObject;
@@ -11,6 +16,7 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -77,6 +83,76 @@ public class RadioBridgePlugin extends Plugin {
     private void notificationsPermCallback(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("granted", hasNotificationPermission());
+        call.resolve(ret);
+    }
+
+    private boolean isIgnoringBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return true;
+        }
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+    }
+
+    @PluginMethod
+    public void getBackgroundPermissionStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations());
+        ret.put("keepAliveEnabled", MainActivity.isKeepAliveMinimized(getContext()));
+        call.resolve(ret);
+    }
+
+    @SuppressLint("BatteryLife")
+    @PluginMethod
+    public void requestBackgroundPermission(PluginCall call) {
+        MainActivity.setKeepAliveMinimized(getContext(), true);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isIgnoringBatteryOptimizations()) {
+            JSObject ret = new JSObject();
+            ret.put("batteryOptimizationIgnored", true);
+            ret.put("keepAliveEnabled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Context ctx = getContext();
+        String pkg = ctx.getPackageName();
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + pkg));
+            startActivityForResult(call, intent, "batteryPermCallback");
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                startActivityForResult(call, fallback, "batteryPermCallback");
+            } catch (Exception ex) {
+                try {
+                    Intent appSettings = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    appSettings.setData(Uri.parse("package:" + pkg));
+                    startActivityForResult(call, appSettings, "batteryPermCallback");
+                } catch (Exception finalEx) {
+                    call.reject("Unable to open background battery optimization settings: " + finalEx.getMessage());
+                }
+            }
+        }
+    }
+
+    @ActivityCallback
+    private void batteryPermCallback(PluginCall call, ActivityResult result) {
+        JSObject ret = new JSObject();
+        ret.put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations());
+        ret.put("keepAliveEnabled", MainActivity.isKeepAliveMinimized(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setBackgroundKeepAlive(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        MainActivity.setKeepAliveMinimized(getContext(), enabled);
+        JSObject ret = new JSObject();
+        ret.put("batteryOptimizationIgnored", isIgnoringBatteryOptimizations());
+        ret.put("keepAliveEnabled", enabled);
         call.resolve(ret);
     }
 

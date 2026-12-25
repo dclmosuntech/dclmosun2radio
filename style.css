@@ -4227,3 +4227,70 @@ body.has-audio-bar .content-container {
         bottom: calc(74px + env(safe-area-inset-bottom, 0px));
     }
 }
+
+
+/* ==========================================================================
+   MOBILE GPU PERFORMANCE & SMOOTH SCROLLING OPTIMIZATIONS
+   ========================================================================== */
+.app-view:not(.active),
+.app-view:not(.active) * {
+    animation-play-state: paused !important;
+}
+
+.content-container {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+}
+
+.app-header,
+.bottom-nav,
+.hero-banner,
+.grid-card {
+    contain: layout style paint;
+}
+
+@media (max-width: 768px) {
+    /* Eliminate Chromium Skia multi-pass Gaussian blur re-rasterization on scroll */
+    .app-header,
+    .bottom-nav,
+    .audio-player-bar,
+    .grid-card,
+    .card-radio,
+    .card-live,
+    .card-library,
+    .card-doctrine,
+    .card-giving,
+    .card-hymns,
+    .modal-content,
+    .login-card,
+    .glass-card,
+    .radio-toast {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+    }
+
+    .app-header {
+        background-color: rgba(8, 19, 36, 0.96);
+    }
+
+    .bottom-nav {
+        background-color: rgba(4, 10, 24, 0.98);
+    }
+
+    .audio-player-bar {
+        background-color: rgba(9, 21, 39, 0.98);
+    }
+
+    .card-radio { background: rgba(14, 41, 70, 0.92); }
+    .card-live { background: rgba(48, 21, 29, 0.92); }
+    .card-library { background: rgba(15, 47, 45, 0.92); }
+    .card-doctrine { background: rgba(37, 23, 62, 0.92); }
+    .card-giving { background: rgba(49, 37, 13, 0.92); }
+    .card-hymns { background: rgba(50, 21, 41, 0.92); }
+
+    /* Pause decorative ambient SVG loops inside cards so touch scrolling stays locked at 60fps */
+    .grid-card svg *,
+    .grid-card .card-bg-svg * {
+        animation: none !important;
+    }
+}

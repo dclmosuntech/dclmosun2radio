@@ -143,10 +143,20 @@ document.addEventListener("DOMContentLoaded", () => {
     if (window.updateAccountNotificationPill) {
         window.updateAccountNotificationPill();
     }
-    if (window.Capacitor?.Plugins?.RadioBridge && localStorage.getItem("dclm_notif_auto_asked") !== "true") {
-        setTimeout(() => {
-            window.requestAppNotificationPermissionIfNeeded?.({ forceOnceOnBoot: true });
-        }, 900);
+    if (window.updateAccountBackgroundPill) {
+        window.updateAccountBackgroundPill();
+    }
+    if (window.Capacitor?.Plugins?.RadioBridge) {
+        if (localStorage.getItem("dclm_notif_auto_asked") !== "true") {
+            setTimeout(() => {
+                window.requestAppNotificationPermissionIfNeeded?.({ forceOnceOnBoot: true });
+            }, 900);
+        }
+        if (localStorage.getItem("dclm_bg_auto_asked") !== "true") {
+            setTimeout(() => {
+                window.requestAppBackgroundPermissionIfNeeded?.({ forceOnceOnBoot: true });
+            }, 2600);
+        }
     }
 
     // Check if redirecting from a logout action
@@ -1731,8 +1741,32 @@ function formatTimeStr(seconds) {
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
+// On-demand lazy loader for heavy offline JSON/JS databases (~5.2MB combined)
+const _offlineScriptCache = new Map();
+window.ensureOfflineScript = function(src, isReadyFn) {
+    if (typeof isReadyFn === 'function' && isReadyFn()) {
+        return Promise.resolve(true);
+    }
+    if (_offlineScriptCache.has(src)) {
+        return _offlineScriptCache.get(src);
+    }
+    const job = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.async = true;
+        s.onload = () => resolve(true);
+        s.onerror = (err) => {
+            _offlineScriptCache.delete(src);
+            reject(err);
+        };
+        document.body.appendChild(s);
+    }).catch(() => false);
+    _offlineScriptCache.set(src, job);
+    return job;
+};
+
 // Navigation Tab switching logic
-function switchTab(clickedElement, targetView) {
+function switchTab(clickedElement, targetView, skipInit = false) {
     // Intercept restricted views for Guests
     if (!window.currentUserState.isLoggedIn && (targetView === 'library' || targetView === 'playlist')) {
         window.showGatedAccessModal(targetView);
@@ -1747,17 +1781,51 @@ function switchTab(clickedElement, targetView) {
         document.getElementById("home-view").classList.add("active");
     } else if (targetView === 'account') {
         document.getElementById("account-view").classList.add("active");
+        window.updateAccountNotificationPill?.();
+        window.updateAccountBackgroundPill?.();
     } else if (targetView === 'live') {
         document.getElementById("live-view").classList.add("active");
     } else if (targetView === 'bible') {
         document.getElementById("bible-view").classList.add("active");
-        if (window.initBibleReader) window.initBibleReader();
+        if (!skipInit) {
+            if (typeof KJV_BIBLE === 'undefined') {
+                const booksBox = document.getElementById("books-list");
+                if (booksBox && !booksBox.children.length) {
+                    booksBox.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading KJV Bible offline library...</span></div>`;
+                }
+                window.ensureOfflineScript('/kjv-bible.js', () => typeof KJV_BIBLE !== 'undefined').then(() => {
+                    if (window.initBibleReader) window.initBibleReader();
+                });
+            } else if (window.initBibleReader) {
+                window.initBibleReader();
+            }
+        }
     } else if (targetView === 'hymns') {
         document.getElementById("hymns-view").classList.add("active");
-        if (window.initHymnsReader) window.initHymnsReader();
+        if (!window.GHS_HYMNS) {
+            const listBox = document.getElementById("hymns-list-container");
+            if (listBox && !listBox.children.length) {
+                listBox.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading 260 Gospel Hymns...</span></div>`;
+            }
+            window.ensureOfflineScript('/ghs-hymns.js', () => Boolean(window.GHS_HYMNS)).then(() => {
+                if (window.initHymnsReader) window.initHymnsReader();
+            });
+        } else if (window.initHymnsReader) {
+            window.initHymnsReader();
+        }
     } else if (targetView === 'doctrine') {
         document.getElementById("doctrine-view").classList.add("active");
-        if (window.initDoctrines) window.initDoctrines();
+        if (typeof DOCTRINES_DATABASE === 'undefined') {
+            const docBox = document.getElementById("doctrines-list-container");
+            if (docBox && !docBox.children.length) {
+                docBox.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading Bible Doctrines...</span></div>`;
+            }
+            window.ensureOfflineScript('/doctrines.js', () => typeof DOCTRINES_DATABASE !== 'undefined').then(() => {
+                if (window.initDoctrines) window.initDoctrines();
+            });
+        } else if (window.initDoctrines) {
+            window.initDoctrines();
+        }
     } else if (targetView === 'playlist') {
         document.getElementById("playlist-view").classList.add("active");
         if (window.renderFellowshipPlaylist) window.renderFellowshipPlaylist();
@@ -1774,6 +1842,13 @@ function switchTab(clickedElement, targetView) {
         const searchInput = document.getElementById("main-search-input");
         if (searchInput) searchInput.value = "";
         if (window.renderSearchSuggestions) window.renderSearchSuggestions();
+        if (!window.GHS_HYMNS) {
+            window.ensureOfflineScript('/ghs-hymns.js', () => Boolean(window.GHS_HYMNS)).then(() => {
+                const q = document.getElementById("main-search-input")?.value?.trim();
+                if (q && window.handleMainSearch) window.handleMainSearch(q);
+                else if (window.renderSearchSuggestions) window.renderSearchSuggestions();
+            });
+        }
     } else if (targetView === 'library') {
         document.getElementById("library-view").classList.add("active");
         const searchInput = document.getElementById("library-search-input");
@@ -2114,9 +2189,11 @@ window.preloadRadioAudioInBackground = function() {
             targetSpeaker = computed.track.speaker;
             targetId = computed.track.id.toString();
             targetOffset = computed.offset || 0;
-            preWarmTrackAudio(computed.track);
-            if (computed.nextTrack && computed.nextTrack.id !== computed.track.id) {
-                preWarmTrackAudio(computed.nextTrack);
+            // Only fetch full offline MP3 blobs once Radio/Playlist is active or playing to avoid choking boot bandwidth/CPU
+            const radioOrPlaylistVisible = document.getElementById("radio-view")?.classList.contains("active") ||
+                document.getElementById("playlist-view")?.classList.contains("active");
+            if (window.isAudioPlaying || radioOrPlaylistVisible) {
+                preWarmTrackAudio(computed.track);
             }
         }
     }
@@ -2129,12 +2206,13 @@ window.preloadRadioAudioInBackground = function() {
         const cSpeaker = document.getElementById("current-track-speaker");
         const pTitle = document.getElementById("playlist-track-title");
         const pSpeaker = document.getElementById("playlist-track-speaker");
-        if (rTitle) rTitle.textContent = targetTitle.toUpperCase();
-        if (rSpeaker) rSpeaker.textContent = targetSpeaker;
-        if (cTitle) cTitle.textContent = targetTitle.toUpperCase();
-        if (cSpeaker) cSpeaker.textContent = targetSpeaker;
-        if (pTitle) pTitle.textContent = targetTitle.toUpperCase();
-        if (pSpeaker) pSpeaker.textContent = targetSpeaker;
+        const upperTitle = targetTitle.toUpperCase();
+        if (rTitle && rTitle.textContent !== upperTitle) rTitle.textContent = upperTitle;
+        if (rSpeaker && rSpeaker.textContent !== targetSpeaker) rSpeaker.textContent = targetSpeaker;
+        if (cTitle && cTitle.textContent !== upperTitle) cTitle.textContent = upperTitle;
+        if (cSpeaker && cSpeaker.textContent !== targetSpeaker) cSpeaker.textContent = targetSpeaker;
+        if (pTitle && pTitle.textContent !== upperTitle) pTitle.textContent = upperTitle;
+        if (pSpeaker && pSpeaker.textContent !== targetSpeaker) pSpeaker.textContent = targetSpeaker;
     }
 
     // For live stream: pre-warm DNS/TLS connection without opening stale idle audio bytes
@@ -2145,29 +2223,28 @@ window.preloadRadioAudioInBackground = function() {
         return;
     }
     
-    // Preload 24/7 radio audio cleanly whenever paused and track changed or unset
+    // Preload metadata lazily when paused instead of eagerly buffering full tracks on launch
     if (targetUrl && !targetUrl.startsWith('data:')) {
         const trackChanged = player.currentPlayingTrackId !== targetId;
         if (!player.src || player.src === '' || player.src.endsWith('#') || trackChanged) {
             player.originalSrc = targetUrl;
             player.src = targetUrl;
-            player.preload = "auto";
+            player.preload = "metadata";
             player.currentPlayingTrackId = targetId;
             window.currentPlayingTrackId = targetId;
             player.pendingSeekTime = targetOffset > 0 ? targetOffset : undefined;
             player.load();
-            console.log("[DCLM Radio] 🚀 Background audio ready:", targetId, "offset:", Math.round(targetOffset));
         } else if (targetOffset > 0) {
             player.pendingSeekTime = targetOffset;
         }
     }
 };
 
-// Immediately preload audio on script load and on DOM ready
+// Defer non-critical background audio metadata setup until after initial Home paint settles
 if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", window.preloadRadioAudioInBackground);
+    document.addEventListener("DOMContentLoaded", () => setTimeout(window.preloadRadioAudioInBackground, 1200));
 } else {
-    setTimeout(window.preloadRadioAudioInBackground, 0);
+    setTimeout(window.preloadRadioAudioInBackground, 1200);
 }
 
 window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
@@ -2377,6 +2454,11 @@ window._radioLockstepWatchdogInterval = setInterval(() => {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
 
+    // Skip idle checks while backgrounded and not playing audio
+    if (document.hidden && !window.isAudioPlaying && player.paused) {
+        return;
+    }
+
     // If user is playing an on-demand Library or Playlist track, do NOT interrupt or force radio lockstep!
     if (window.currentPlaybackMode === 'library' || player.playbackMode === 'library' || window.currentPlaybackMode === 'playlist' || player.playbackMode === 'playlist') {
         return;
@@ -2443,14 +2525,16 @@ window._radioLockstepWatchdogInterval = setInterval(() => {
             if (player.playbackRate !== 1.0) player.playbackRate = 1.0;
         }
     } else {
-        // 2. Not playing: keep preloaded audio track & UI labels in lockstep
+        // 2. Not playing: keep track ID updated cleanly without polling full audio downloads
         if (player.currentPlayingTrackId !== expectedTrackId) {
-            if (window.preloadRadioAudioInBackground) {
+            const radioOrPlaylistVisible = document.getElementById("radio-view")?.classList.contains("active") ||
+                document.getElementById("playlist-view")?.classList.contains("active");
+            if (radioOrPlaylistVisible && window.preloadRadioAudioInBackground) {
                 window.preloadRadioAudioInBackground();
             }
         }
     }
-}, 1500);
+}, 3000);
 
 let _consecutiveAudioErrors = 0;
 let _lastAudioErrorTime = 0;
@@ -2459,38 +2543,48 @@ let _lastAudioErrorTime = 0;
 document.addEventListener("DOMContentLoaded", () => {
     const globalPlayer = document.getElementById("global-radio-player");
     if (globalPlayer) {
+        let _lastRenderedTimeStr = "";
+        let _lastSeekPctStr = "";
         // Time updating listener
         globalPlayer.addEventListener("timeupdate", () => {
             const isLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.currentPlayingTrackId === 'live';
             if (isLive) {
-                const playlistCur = document.getElementById("playlist-audio-time-current");
-                if (playlistCur) playlistCur.textContent = "LIVE";
-                
-                const radioCur = document.getElementById("radio-audio-time-current");
-                if (radioCur) radioCur.textContent = "LIVE";
-                
-                const playlistSeek = document.getElementById("playlist-audio-seeker-bar");
-                const radioSeek = document.getElementById("radio-audio-seeker-bar");
-                if (playlistSeek) playlistSeek.style.width = "100%";
-                if (radioSeek) radioSeek.style.width = "100%";
+                if (_lastRenderedTimeStr !== "LIVE") {
+                    _lastRenderedTimeStr = "LIVE";
+                    const playlistCur = document.getElementById("playlist-audio-time-current");
+                    if (playlistCur) playlistCur.textContent = "LIVE";
+                    const radioCur = document.getElementById("radio-audio-time-current");
+                    if (radioCur) radioCur.textContent = "LIVE";
+                }
+                if (_lastSeekPctStr !== "100%") {
+                    _lastSeekPctStr = "100%";
+                    const playlistSeek = document.getElementById("playlist-audio-seeker-bar");
+                    const radioSeek = document.getElementById("radio-audio-seeker-bar");
+                    if (playlistSeek) playlistSeek.style.width = "100%";
+                    if (radioSeek) radioSeek.style.width = "100%";
+                }
                 return;
             }
 
             const formatTime = formatTimeStr(globalPlayer.currentTime);
-            
-            const playlistCur = document.getElementById("playlist-audio-time-current");
-            if (playlistCur) playlistCur.textContent = formatTime;
-            
-            const radioCur = document.getElementById("radio-audio-time-current");
-            if (radioCur) radioCur.textContent = formatTime;
-            
-            const playlistSeek = document.getElementById("playlist-audio-seeker-bar");
-            const radioSeek = document.getElementById("radio-audio-seeker-bar");
-            
+            if (_lastRenderedTimeStr !== formatTime) {
+                _lastRenderedTimeStr = formatTime;
+                const playlistCur = document.getElementById("playlist-audio-time-current");
+                if (playlistCur) playlistCur.textContent = formatTime;
+                const radioCur = document.getElementById("radio-audio-time-current");
+                if (radioCur) radioCur.textContent = formatTime;
+            }
+
             if (globalPlayer.duration && !isNaN(globalPlayer.duration) && isFinite(globalPlayer.duration)) {
-                const percentage = (globalPlayer.currentTime / globalPlayer.duration) * 100;
-                if (playlistSeek) playlistSeek.style.width = `${percentage}%`;
-                if (radioSeek) radioSeek.style.width = `${percentage}%`;
+                const pctNum = Math.round(((globalPlayer.currentTime / globalPlayer.duration) * 100) * 10) / 10;
+                const pctStr = `${pctNum}%`;
+                if (_lastSeekPctStr !== pctStr) {
+                    _lastSeekPctStr = pctStr;
+                    const playlistSeek = document.getElementById("playlist-audio-seeker-bar");
+                    const radioSeek = document.getElementById("radio-audio-seeker-bar");
+                    if (playlistSeek) playlistSeek.style.width = pctStr;
+                    if (radioSeek) radioSeek.style.width = pctStr;
+                }
             }
         });
 
@@ -2971,6 +3065,94 @@ window.updateAccountNotificationPill = async function() {
         }
     } catch (e) {
         pill.textContent = "Tap to Check";
+    }
+};
+
+window.updateAccountBackgroundPill = async function() {
+    const pill = document.getElementById("account-bg-status-pill");
+    if (!pill) return;
+
+    const bridge = _getRadioBridge();
+    if (!bridge || !bridge.getBackgroundPermissionStatus) {
+        pill.textContent = "Android App";
+        pill.style.background = "rgba(255, 255, 255, 0.08)";
+        pill.style.color = "rgba(255, 255, 255, 0.72)";
+        return;
+    }
+
+    try {
+        const res = await bridge.getBackgroundPermissionStatus();
+        if (res && res.batteryOptimizationIgnored && res.keepAliveEnabled) {
+            pill.textContent = "Unrestricted • On";
+            pill.style.background = "rgba(56, 239, 125, 0.16)";
+            pill.style.color = "#38ef7d";
+        } else if (res && res.keepAliveEnabled) {
+            pill.textContent = "Tap to Allow";
+            pill.style.background = "rgba(245, 158, 11, 0.18)";
+            pill.style.color = "#fbbf24";
+        } else {
+            pill.textContent = "Off";
+            pill.style.background = "rgba(239, 68, 68, 0.16)";
+            pill.style.color = "#f87171";
+        }
+    } catch (e) {
+        pill.textContent = "Tap to Allow";
+    }
+};
+
+window.requestAppBackgroundPermissionIfNeeded = async function({ forceOnceOnBoot = false } = {}) {
+    const bridge = _getRadioBridge();
+    if (!bridge || !bridge.getBackgroundPermissionStatus) return false;
+    try {
+        const status = await bridge.getBackgroundPermissionStatus();
+        if (status && status.batteryOptimizationIgnored) {
+            window.updateAccountBackgroundPill?.();
+            return true;
+        }
+        if (forceOnceOnBoot && localStorage.getItem("dclm_bg_auto_asked") === "true") {
+            return false;
+        }
+        if (sessionStorage.getItem("dclm_bg_prompted_session") === "true") {
+            return false;
+        }
+        sessionStorage.setItem("dclm_bg_prompted_session", "true");
+        localStorage.setItem("dclm_bg_auto_asked", "true");
+        const req = await bridge.requestBackgroundPermission();
+        window.updateAccountBackgroundPill?.();
+        return Boolean(req && req.batteryOptimizationIgnored);
+    } catch (e) {
+        return false;
+    }
+};
+
+window.toggleAppBackgroundPermission = async function() {
+    const bridge = _getRadioBridge();
+    if (!bridge || !bridge.getBackgroundPermissionStatus) {
+        _showNotifStatusToast("Install the Android APK to allow unrestricted background running when minimized.");
+        return;
+    }
+
+    try {
+        const status = await bridge.getBackgroundPermissionStatus();
+        if (!status || !status.batteryOptimizationIgnored) {
+            const req = await bridge.requestBackgroundPermission();
+            window.updateAccountBackgroundPill?.();
+            if (req && req.batteryOptimizationIgnored) {
+                _showNotifStatusToast("Background permission granted! The app can stay running even when minimized.");
+            } else {
+                _showNotifStatusToast("Select 'Don\\'t optimize' / 'Unrestricted' so Android will not close the app when minimized.");
+            }
+            return;
+        }
+
+        const nextKeepAlive = !(status && status.keepAliveEnabled);
+        await bridge.setBackgroundKeepAlive({ enabled: nextKeepAlive });
+        window.updateAccountBackgroundPill?.();
+        _showNotifStatusToast(nextKeepAlive
+            ? "App background keep-alive enabled — minimizing will not close the app."
+            : "Minimize keep-alive paused when radio is off.");
+    } catch (e) {
+        console.warn("[Background] Permission check warning:", e);
     }
 };
 
