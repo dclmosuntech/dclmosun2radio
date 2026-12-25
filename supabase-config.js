@@ -670,6 +670,23 @@ window.handleUserLogin = async function (event) {
 window._liveVideoSettings = { videoUrl: '', announcement: '' };
 window._liveAudioSettings = { audioUrl: '', announcement: '' };
 
+function refreshLiveAudioSettingsFromServer(forceApply = false) {
+    return supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle().then(({ data }) => {
+        if (!data?.value) return;
+        const prev = window._liveAudioSettings || {};
+        const next = data.value;
+        const changed = forceApply ||
+            prev.lastUpdated !== next.lastUpdated ||
+            prev.audioUrl !== next.audioUrl ||
+            Boolean(prev.isLive) !== Boolean(next.isLive) ||
+            (prev.title || '') !== (next.title || '') ||
+            (prev.bannerUrl || '') !== (next.bannerUrl || '');
+        if (changed) {
+            applyAudioSettingsUI(next);
+        }
+    }).catch(() => {});
+}
+
 function initializeRealtimeSettingsSync() {
     
         // Fetch initial video
@@ -680,11 +697,7 @@ function initializeRealtimeSettingsSync() {
         });
         
         // Fetch initial audio
-        supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle().then(({ data }) => {
-            if (data?.value) {
-                applyAudioSettingsUI(data.value);
-            }
-        });
+        refreshLiveAudioSettingsFromServer(true);
         
         // Subscribe
         getFreshChannel('app_settings_sync')
@@ -697,6 +710,15 @@ function initializeRealtimeSettingsSync() {
                 }
             })
             .subscribe();
+
+        // Lightweight safety poll catches large inline banner/title updates even if a WAL/TOAST Realtime push drops on mobile
+        if (!window._liveAudioSyncInterval) {
+            window._liveAudioSyncInterval = setInterval(() => {
+                if (document.visibilityState !== 'hidden') {
+                    refreshLiveAudioSettingsFromServer(false);
+                }
+            }, 12000);
+        }
     
 }
 
@@ -1084,6 +1106,11 @@ function initializePresenceSync() {
                 console.log(`[Radio Sync] 🔴 Peer device paused/left broadcast: ${payload.deviceId}`);
             }
             updateListenerCountUI();
+        })
+        // Instant REST re-fetch signal when Admin edits live Title / Banner / Stream URL
+        .on('broadcast', { event: 'REFRESH_LIVE_AUDIO' }, () => {
+            console.log("[Radio Sync] 🔔 Admin broadcast update received — syncing live stream metadata & banner...");
+            refreshLiveAudioSettingsFromServer(true);
         })
         // Listen for Admin emergency force-end stream signal across all devices
         .on('broadcast', { event: 'FORCE_END_LIVE_STREAM' }, () => {

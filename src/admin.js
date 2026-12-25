@@ -1435,6 +1435,14 @@ function renderAudioWorkspace(canvas, options = {}) {
             if (res1.error) throw res1.error;
             if (res2.error) throw res2.error;
 
+            if (radioBroadcastChannel && isRadioChannelReady) {
+                await radioBroadcastChannel.send({
+                    type: 'broadcast',
+                    event: 'REFRESH_LIVE_AUDIO',
+                    payload: { timestamp: Date.now() }
+                });
+            }
+
             consoleState.liveAudio = payload;
             updateTopbarStatus();
             alert(`Live Title & Banner updated ("${title}") seamlessly across all listeners!`);
@@ -1513,6 +1521,13 @@ function renderAudioWorkspace(canvas, options = {}) {
 
             consoleState.liveAudio = payload;
             if (consoleState.studioStaging) consoleState.studioStaging.ready = false;
+            if (radioBroadcastChannel && isRadioChannelReady) {
+                await radioBroadcastChannel.send({
+                    type: 'broadcast',
+                    event: 'REFRESH_LIVE_AUDIO',
+                    payload: { timestamp: Date.now() }
+                });
+            }
             updateTopbarStatus();
             alert(`Live Audio Broadcast ("${title}") is now active across all listener devices!`);
             switchAdminTask('audio');
