@@ -97,9 +97,16 @@ window.getDirectMediaUrl = function(url) {
 };
 
 async function calculateClockSkew() {
+    if (window.Capacitor?.isNativePlatform?.()) return;
     try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
         const start = Date.now();
-        const response = await fetch(window.location.origin + '/?t=' + start, { method: 'HEAD' });
+        const response = await fetch(window.location.origin + '/?t=' + start, {
+            method: 'HEAD',
+            signal: ctrl ? ctrl.signal : undefined
+        });
+        if (abortTimer) clearTimeout(abortTimer);
         const dateHeader = response.headers.get('Date');
         if (dateHeader) {
             const serverTime = new Date(dateHeader).getTime();
@@ -107,11 +114,8 @@ async function calculateClockSkew() {
             const latency = (end - start) / 2;
             const adjustedServerTime = serverTime + latency;
             window.clockSkew = adjustedServerTime - end;
-            console.log("[Time Sync] Calculated client-to-server clock skew (ms):", window.clockSkew);
         }
-    } catch (err) {
-        console.warn("[Time Sync] Failed to calculate clock skew:", err);
-    }
+    } catch (err) {}
 }
 calculateClockSkew();
 
@@ -146,18 +150,17 @@ document.addEventListener("DOMContentLoaded", () => {
     if (window.updateAccountBackgroundPill) {
         window.updateAccountBackgroundPill();
     }
-    if (window.Capacitor?.Plugins?.RadioBridge) {
-        if (localStorage.getItem("dclm_notif_auto_asked") !== "true") {
-            setTimeout(() => {
-                window.requestAppNotificationPermissionIfNeeded?.({ forceOnceOnBoot: true });
-            }, 900);
+
+    // Idle pre-warm for small Hymn & Doctrine catalogs after Home stabilizes (never hijacking screen with Settings dialogs on boot)
+    const scheduleIdlePrewarm = window.requestIdleCallback || ((fn) => setTimeout(fn, 2500));
+    scheduleIdlePrewarm(() => {
+        if (!window.GHS_HYMNS && window.ensureOfflineScript) {
+            window.ensureOfflineScript('/ghs-hymns.js', () => Boolean(window.GHS_HYMNS));
         }
-        if (localStorage.getItem("dclm_bg_auto_asked") !== "true") {
-            setTimeout(() => {
-                window.requestAppBackgroundPermissionIfNeeded?.({ forceOnceOnBoot: true });
-            }, 2600);
+        if (typeof DOCTRINES_DATABASE === 'undefined' && window.ensureOfflineScript) {
+            window.ensureOfflineScript('/doctrines.js', () => typeof DOCTRINES_DATABASE !== 'undefined');
         }
-    }
+    });
 
     // Check if redirecting from a logout action
     if (localStorage.getItem("dclm_logout_redirect") === "true") {
@@ -211,9 +214,9 @@ function verifyUserAuthentication() {
 
     if (window.currentUserState.isLoggedIn) {
         if (nameLabel) nameLabel.textContent = window.currentUserState.firstName;
-        if (avatarPic) avatarPic.src = window.currentUserState.profileImage || "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+        if (avatarPic) avatarPic.src = window.currentUserState.profileImage || "/dclm logo.png";
         if (accName) accName.textContent = `${window.currentUserState.firstName} ${window.currentUserState.lastName}`;
-        if (accPic) accPic.src = window.currentUserState.profileImage || "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+        if (accPic) accPic.src = window.currentUserState.profileImage || "/dclm logo.png";
 
         if (accountTabBtn && accountTabBtn.querySelector('span')) accountTabBtn.querySelector('span').textContent = "Account";
         if (accStatus) {
@@ -226,9 +229,9 @@ function verifyUserAuthentication() {
         if (signupBtn) signupBtn.style.display = "none";
     } else {
         if (nameLabel) nameLabel.textContent = "Guest";
-        if (avatarPic) avatarPic.src = "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+        if (avatarPic) avatarPic.src = "/dclm logo.png";
         if (accName) accName.textContent = "Guest Account";
-        if (accPic) accPic.src = "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+        if (accPic) accPic.src = "/dclm logo.png";
         if (accountTabBtn && accountTabBtn.querySelector('span')) accountTabBtn.querySelector('span').textContent = "Account";
         if (accStatus) {
             accStatus.textContent = "Not Signed In";
@@ -1175,9 +1178,8 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
         }
     }, { once: true });
 
-    // Trigger immediate MediaSource startup and monitor latency + dead sockets every 450ms
+    // Attach MediaSource cleanly; start play() once actual audio frames are appended
     player.src = mseObjectUrl;
-    player.play().catch(() => {});
 
     engine.latencyTimer = setInterval(() => {
         if (engine.destroyed || !window.isAudioPlaying || player.paused) return;
@@ -1410,9 +1412,22 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
             const wsUrl = supportsStudioWsStream(cleanUrl) ? deriveLiveWsUrl(cleanUrl) : '';
             const studioHlsUrl = supportsStudioWsStream(cleanUrl) ? deriveStudioHlsUrl(cleanUrl) : '';
             const appleDevice = isAppleIosDevice();
+            const preferProgressiveOnMobile = Boolean(
+                window.Capacitor?.isNativePlatform?.() ||
+                /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '')
+            );
+
+            // Clear any prior live failover watchdog
+            if (window._liveFailoverCheckTimer) {
+                clearTimeout(window._liveFailoverCheckTimer);
+                window._liveFailoverCheckTimer = null;
+            }
 
             if (appleDevice && studioHlsUrl && player.canPlayType('application/vnd.apple.mpegurl')) {
                 startStudioHlsLive(player, cleanUrl, studioHlsUrl);
+            } else if (preferProgressiveOnMobile) {
+                // Direct progressive HTTP preserves single-tap gesture and uses native Android/mobile hardware decoder reliably
+                startHttpProgressiveLive(player, cleanUrl);
             } else if (canUseMse && wsUrl) {
                 startWsMseLive(player, cleanUrl, wsUrl);
             } else if (studioHlsUrl && ((typeof Hls !== 'undefined' && Hls.isSupported()) || player.canPlayType('application/vnd.apple.mpegurl'))) {
@@ -1420,6 +1435,21 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
             } else {
                 startHttpProgressiveLive(player, cleanUrl);
             }
+
+            // Failover guard: if live tunnel stalls offline >12s with 0 buffered audio, fall back cleanly to 24/7 radio
+            window._liveFailoverCheckTimer = setTimeout(() => {
+                window._liveFailoverCheckTimer = null;
+                if (!window.isAudioPlaying || window.currentPlaybackMode !== 'live') return;
+                const ahead = getPlayerBufferedAheadSec(player);
+                if ((player.paused || player.readyState < 2) && (ahead === null || ahead < 0.05)) {
+                    console.warn("[Live Engine] Live URL unresponsive after 12s — failing over to 24/7 Radio playlist.");
+                    window._liveUnreachableUntil = Date.now() + 45000;
+                    stopLiveAudioEngine();
+                    window.currentPlayingTrackId = null;
+                    player.currentPlayingTrackId = null;
+                    window.syncPlayerWithGlobalBroadcast?.(true);
+                }
+            }, 12000);
         } else {
             console.log("[Live Engine] Retaining active low-latency live audio stream.");
         }
@@ -1823,24 +1853,16 @@ function switchTab(clickedElement, targetView, skipInit = false) {
         document.getElementById("home-view").classList.add("active");
     } else if (targetView === 'account') {
         document.getElementById("account-view").classList.add("active");
+        window.ensureSupabaseScope?.('account');
         window.updateAccountNotificationPill?.();
         window.updateAccountBackgroundPill?.();
     } else if (targetView === 'live') {
         document.getElementById("live-view").classList.add("active");
+        window.ensureSupabaseScope?.('live');
     } else if (targetView === 'bible') {
         document.getElementById("bible-view").classList.add("active");
-        if (!skipInit) {
-            if (typeof KJV_BIBLE === 'undefined') {
-                const booksBox = document.getElementById("books-list");
-                if (booksBox && !booksBox.children.length) {
-                    booksBox.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading KJV Bible offline library...</span></div>`;
-                }
-                window.ensureOfflineScript('/kjv-bible.js', () => typeof KJV_BIBLE !== 'undefined').then(() => {
-                    if (window.initBibleReader) window.initBibleReader();
-                });
-            } else if (window.initBibleReader) {
-                window.initBibleReader();
-            }
+        if (!skipInit && window.initBibleReader) {
+            window.initBibleReader();
         }
     } else if (targetView === 'hymns') {
         document.getElementById("hymns-view").classList.add("active");
@@ -1881,6 +1903,7 @@ function switchTab(clickedElement, targetView, skipInit = false) {
         if (window.initRadioPlaylist) window.initRadioPlaylist();
     } else if (targetView === 'search') {
         document.getElementById("search-view").classList.add("active");
+        window.ensureSupabaseScope?.('library');
         const searchInput = document.getElementById("main-search-input");
         if (searchInput) searchInput.value = "";
         if (window.renderSearchSuggestions) window.renderSearchSuggestions();
@@ -1893,6 +1916,7 @@ function switchTab(clickedElement, targetView, skipInit = false) {
         }
     } else if (targetView === 'library') {
         document.getElementById("library-view").classList.add("active");
+        window.ensureSupabaseScope?.('library');
         const searchInput = document.getElementById("library-search-input");
         if (searchInput) searchInput.value = "";
         if (window.switchLibrarySubTab) window.switchLibrarySubTab('audio');
@@ -1905,6 +1929,7 @@ function switchTab(clickedElement, targetView, skipInit = false) {
             return;
         }
         document.getElementById("departments-view").classList.add("active");
+        window.ensureSupabaseScope?.('departments');
         if (window.refreshClientDepartments) window.refreshClientDepartments();
     } else {
         alert(`Opening placeholder frame frame panel screen: [${targetView.toUpperCase()}]`);
@@ -1992,6 +2017,7 @@ function handleGridClick(featureName) {
         document.querySelectorAll(".nav-item").forEach(item => item.classList.remove("active"));
         document.querySelectorAll(".app-view").forEach(view => view.classList.remove("active"));
         document.getElementById("live-view").classList.add("active");
+        window.ensureSupabaseScope?.('live');
 
         const videoUrl = window._liveVideoSettings?.videoUrl || "";
         if (window.initializeLiveVideoPlayer) {
@@ -2040,6 +2066,7 @@ function handleGridClick(featureName) {
         
         const deptsView = document.getElementById("departments-view");
         if (deptsView) deptsView.classList.add("active");
+        window.ensureSupabaseScope?.('departments');
         if (window.refreshClientDepartments) {
             window.refreshClientDepartments();
         }
@@ -2053,6 +2080,7 @@ function handleGridClick(featureName) {
         
         const cellLocatorEl = document.getElementById("cell-locator-view");
         if (cellLocatorEl) cellLocatorEl.classList.add("active");
+        window.ensureSupabaseScope?.('cells');
         if (window.refreshClientCells) {
             window.refreshClientCells();
         }
@@ -2295,9 +2323,10 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
 
-    // Check if an active Live Audio Stream is configured and active
+    // Check if an active Live Audio Stream is configured and reachable (failover pauses retries for 45s after stall)
     let liveUrl = (window._liveAudioSettings?.audioUrl || "").trim();
-    let isLiveAudioOnline = Boolean(liveUrl && window._liveAudioSettings?.isLive === true);
+    const liveTemporarilyUnreachable = Boolean(window._liveUnreachableUntil && Date.now() < window._liveUnreachableUntil);
+    let isLiveAudioOnline = Boolean(liveUrl && window._liveAudioSettings?.isLive === true && !liveTemporarilyUnreachable);
     
     let state = null;
     
@@ -2477,10 +2506,14 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
             const currObj = (window._currentRadioTracks || []).find(t => t.id?.toString() === state.trackId);
             if (currObj) preWarmTrackAudio(currObj);
         } else {
-            // Uncached uploaded binary track (e.g. Track 4): resolve from IndexedDB or Supabase cleanly
-            window.resolveTrackAudioUrl(state.trackId, rawUrl).then(resolved => {
-                if (resolved && window.currentPlayingTrackId === state.trackId && window.currentPlaybackMode === 'radio') {
-                    startOrResumeRadioSource(resolved, rawUrl || resolved);
+            // Uncached uploaded binary track (e.g. Track 4): race with 7s timeout and fall back to local /audio/radio_track_2.mp3
+            Promise.race([
+                window.resolveTrackAudioUrl(state.trackId, rawUrl),
+                new Promise((resolve) => setTimeout(() => resolve(""), 7000))
+            ]).then(resolved => {
+                if (window.currentPlayingTrackId === state.trackId && window.currentPlaybackMode === 'radio') {
+                    const playableUrl = resolved || "/audio/radio_track_2.mp3";
+                    startOrResumeRadioSource(playableUrl, rawUrl || playableUrl);
                 }
             });
         }
@@ -2849,6 +2882,10 @@ document.addEventListener("DOMContentLoaded", () => {
             if (_liveStallWatchdogTimer) {
                 clearTimeout(_liveStallWatchdogTimer);
                 _liveStallWatchdogTimer = null;
+            }
+            if (window._liveFailoverCheckTimer) {
+                clearTimeout(window._liveFailoverCheckTimer);
+                window._liveFailoverCheckTimer = null;
             }
         };
 
@@ -4110,7 +4147,7 @@ window.toggleAccountBasicDetails = function(show) {
         const region = document.getElementById("details-region");
         const group = document.getElementById("details-group");
 
-        if (pic) pic.src = state.profileImage || "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+        if (pic) pic.src = state.profileImage || "/dclm logo.png";
         if (role) {
             role.textContent = state.isAdmin ? "System Administrator" : "Church Member";
             role.style.backgroundColor = state.isAdmin ? "rgba(248, 113, 113, 0.15)" : "rgba(56, 239, 125, 0.15)";

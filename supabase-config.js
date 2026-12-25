@@ -58,12 +58,12 @@ window.currentUserState = window.currentUserState || {
     phone: "",
     region: "",
     group: "",
-    profileImage: "https://cdn-icons-png.flaticon.com/512/1144/1144760.png"
+    profileImage: "/dclm logo.png"
 };
 
 // ── Helper to compress profile images (Base64 under 200KB) ──
 function compressImage(file) {
-    const defaultAvatar = "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+    const defaultAvatar = "/dclm logo.png";
     if (!file) return Promise.resolve(defaultAvatar);
     return new Promise((resolve) => {
         let finished = false;
@@ -335,17 +335,36 @@ async function checkUserSession() {
 
     if (loggedInUid) {
         activeSessionUserId = loggedInUid;
-        // Start Home banners, live audio, and library/radio track syncs immediately without blocking on profile verification
         initializeBannersSync();
         initializeRealtimeSettingsSync();
         if (window.initRadioPlaylist) window.initRadioPlaylist();
-        if (window.refreshAdminMediaCatalog) window.refreshAdminMediaCatalog();
-        // Background verification (non-blocking, keeps user logged in even if offline/timeout)
         await loadUserProfile(loggedInUid);
     } else {
         fallbackAnonSession();
     }
 }
+
+const _syncedFeatureScopes = new Set();
+window.ensureSupabaseScope = function(scope) {
+    if (!scope || _syncedFeatureScopes.has(scope)) return;
+    _syncedFeatureScopes.add(scope);
+
+    if (scope === 'live') {
+        initializeLiveChatSyncBridge();
+        initializeLiveReactionsSyncBridge();
+        initializeVideoPresenceSync();
+    } else if (scope === 'library' || scope === 'search') {
+        initializeOutlinesSync();
+        if (window.refreshAdminMediaCatalog) window.refreshAdminMediaCatalog();
+    } else if (scope === 'departments') {
+        initializeWorkforceSyncBridges();
+    } else if (scope === 'cells') {
+        initializeCellsSyncBridges();
+    } else if (scope === 'account') {
+        initializeSupportSyncBridges();
+        initializeGivingSyncBridges();
+    }
+};
 
 function fallbackAnonSession() {
     activeSessionUserId = anonSessionId;
@@ -360,25 +379,15 @@ function fallbackAnonSession() {
     window.currentUserState.phone = "";
     window.currentUserState.region = "";
     window.currentUserState.group = "";
-    window.currentUserState.profileImage = "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+    window.currentUserState.profileImage = "/dclm logo.png";
 
     if (window.evaluateAppGatewayLock) window.evaluateAppGatewayLock();
     
-    // Run seeders & real-time syncs
-    initializeWorkforceDatabaseSeed();
-    initializeWorkforceSyncBridges();
-    initializeCellLocationsSeed();
-    initializeCellsSyncBridges();
-    initializeSupportSyncBridges();
-    initializeGivingSyncBridges();
+    // Critical Home + Radio boot syncs only (other channels/tables load on demand)
     initializeRealtimeSettingsSync();
-    initializeLiveChatSyncBridge();
-    initializeLiveReactionsSyncBridge();
     initializePresenceSync();
-    initializeVideoPresenceSync();
     initializeBannersSync();
     if (window.initRadioPlaylist) window.initRadioPlaylist();
-    if (window.refreshAdminMediaCatalog) window.refreshAdminMediaCatalog();
 }
 
 async function loadUserProfile(userId) {
@@ -410,18 +419,8 @@ async function loadUserProfile(userId) {
         // Do NOT log out user on network drop/timeout!
     }
     
-    // Run seeders & real-time syncs
-    initializeWorkforceDatabaseSeed();
-    initializeWorkforceSyncBridges();
-    initializeCellLocationsSeed();
-    initializeCellsSyncBridges();
-    initializeSupportSyncBridges();
-    initializeGivingSyncBridges();
     initializeRealtimeSettingsSync();
-    initializeLiveChatSyncBridge();
-    initializeLiveReactionsSyncBridge();
     initializePresenceSync();
-    initializeVideoPresenceSync();
     initializeBannersSync();
 }
 
@@ -438,7 +437,7 @@ window.logoutUser = function() {
     window.currentUserState.phone = "";
     window.currentUserState.region = "";
     window.currentUserState.group = "";
-    window.currentUserState.profileImage = "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+    window.currentUserState.profileImage = "/dclm logo.png";
     
     localStorage.setItem("dclm_logout_redirect", "true");
     window.location.reload();
@@ -454,7 +453,7 @@ function restoreProfileToState(profile, userId) {
     window.currentUserState.phone = profile.phone || "";
     window.currentUserState.region = profile.region || "";
     window.currentUserState.group = profile.group || "";
-    window.currentUserState.profileImage = profile.profileImage || "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+    window.currentUserState.profileImage = profile.profileImage || "/dclm logo.png";
 
     try {
         localStorage.setItem('dclm_cached_user_profile', JSON.stringify({
@@ -530,7 +529,7 @@ window.handleUserSignup = async function (event) {
             return;
         }
 
-        let avatarBase64 = "https://cdn-icons-png.flaticon.com/512/1144/1144760.png";
+        let avatarBase64 = "/dclm logo.png";
         if (avatarFile) {
             avatarBase64 = await compressImage(avatarFile);
         }
@@ -678,9 +677,26 @@ let _realtimeSettingsSyncStarted = false;
 window._liveVideoSettings = { videoUrl: '', announcement: '' };
 window._liveAudioSettings = { audioUrl: '', announcement: '' };
 
-function refreshLiveAudioSettingsFromServer(forceApply = false) {
-    return supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle().then(({ data }) => {
+let _liveAudioLastUpdatedSeen = null;
+async function refreshLiveAudioSettingsFromServer(forceApply = false) {
+    try {
+        if (!forceApply && _liveAudioLastUpdatedSeen !== null) {
+            const { data: metaRow } = await supabase
+                .from('app_settings')
+                .select('last_updated')
+                .eq('key', 'live_audio')
+                .maybeSingle();
+            if (!metaRow || metaRow.last_updated === _liveAudioLastUpdatedSeen) {
+                return;
+            }
+        }
+        const { data } = await supabase
+            .from('app_settings')
+            .select('value, last_updated')
+            .eq('key', 'live_audio')
+            .maybeSingle();
         if (!data?.value) return;
+        _liveAudioLastUpdatedSeen = data.last_updated || data.value?.lastUpdated || null;
         const prev = window._liveAudioSettings || {};
         const next = data.value;
         const changed = forceApply ||
@@ -692,7 +708,7 @@ function refreshLiveAudioSettingsFromServer(forceApply = false) {
         if (changed) {
             applyAudioSettingsUI(next);
         }
-    }).catch(() => {});
+    } catch (_) {}
 }
 
 function initializeRealtimeSettingsSync() {
@@ -1768,7 +1784,7 @@ function initializeOutlinesSync() {
             }).subscribe();
     
 }
-initializeOutlinesSync();
+// Outlines sync runs on demand via ensureSupabaseScope('library') to keep startup instant
 
 // ── Workforce Departments Core ──
 window._cachedDepartments = [];

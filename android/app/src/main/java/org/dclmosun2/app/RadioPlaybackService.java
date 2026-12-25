@@ -249,29 +249,8 @@ public class RadioPlaybackService extends Service {
                 wifiLock.acquire();
             }
         } catch (Exception ignored) {}
-
-        try {
-            if (audioManager != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (audioFocusRequest == null) {
-                        AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build();
-                        audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(attrs)
-                            .setAcceptsDelayedFocusGain(true)
-                            .setOnAudioFocusChangeListener(focusChange -> {
-                                if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                                    RadioBridgePlugin.dispatchMediaCommand("pause");
-                                }
-                            })
-                            .build();
-                    }
-                    audioManager.requestAudioFocus(audioFocusRequest);
-                }
-            }
-        } catch (Exception ignored) {}
+        // NOTE: Do NOT call audioManager.requestAudioFocus() here because WebView <audio>
+        // already acquires and owns Android AudioFocus; competing requests pause WebView playback.
     }
 
     private void releaseLocksOnly() {
@@ -291,11 +270,6 @@ public class RadioPlaybackService extends Service {
         sServiceActive = false;
         sCurrentlyPlaying = false;
         releaseLocksOnly();
-        try {
-            if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest);
-            }
-        } catch (Exception ignored) {}
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }

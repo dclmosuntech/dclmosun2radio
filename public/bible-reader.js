@@ -13,41 +13,76 @@ const bibleState = {
     testamentFilter: "all"
 };
 
-// ── Build a fast lookup index from KJV_BIBLE on first access ──
-// KJV_BIBLE = [{book, chapters:[{chapter, verses:[{verse,text}]}]}]
-let _bibleIndex = null; // { "Genesis": { "1": [{verse,text},...], ... }, ... }
+// Per-book on-demand cache (keeps only up to 3 active books in RAM)
+const _bibleBookCache = new Map();
+const _pendingBookFetches = new Map();
+const MAX_CACHED_BOOKS = 3;
 
-// Normalise a book name to a compact lowercase key for lookup
 function _normBook(name) {
     return String(name).replace(/\s+/g, '').toLowerCase();
 }
 
-function getBibleIndex() {
-    if (_bibleIndex) return _bibleIndex;
-    _bibleIndex = {};
-    if (typeof KJV_BIBLE === 'undefined') {
-        console.error("[Bible] KJV_BIBLE data not loaded! Make sure kjv-bible.js is included before bible-reader.js.");
-        return _bibleIndex;
+async function loadBookChapters(bookName) {
+    const key = _normBook(bookName);
+    if (_bibleBookCache.has(key)) {
+        const existing = _bibleBookCache.get(key);
+        _bibleBookCache.delete(key);
+        _bibleBookCache.set(key, existing);
+        return existing;
     }
-    for (const bookObj of KJV_BIBLE) {
-        const chapters = {};
-        for (const chapterObj of bookObj.chapters) {
-            // Reference existing verses arrays directly instead of allocating 62k+ clone objects
-            chapters[String(chapterObj.chapter)] = chapterObj.verses;
+    if (_pendingBookFetches.has(key)) {
+        return _pendingBookFetches.get(key);
+    }
+
+    // Fallback to global KJV_BIBLE if preloaded externally
+    if (typeof KJV_BIBLE !== 'undefined' && Array.isArray(KJV_BIBLE)) {
+        const found = KJV_BIBLE.find(b => _normBook(b.book) === key);
+        if (found) {
+            const map = {};
+            for (const ch of found.chapters) map[String(ch.chapter)] = ch.verses;
+            _bibleBookCache.set(key, map);
+            return map;
         }
-        _bibleIndex[bookObj.book] = chapters;
-        _bibleIndex[_normBook(bookObj.book)] = chapters;
     }
-    return _bibleIndex;
+
+    const req = fetch(`/bible/${key}.json`)
+        .then(res => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.json();
+        })
+        .then(chaptersArr => {
+            const map = {};
+            for (const ch of chaptersArr) {
+                map[String(ch.chapter)] = ch.verses;
+            }
+            _bibleBookCache.set(key, map);
+            while (_bibleBookCache.size > MAX_CACHED_BOOKS) {
+                const oldestKey = _bibleBookCache.keys().next().value;
+                _bibleBookCache.delete(oldestKey);
+            }
+            return map;
+        })
+        .catch(err => {
+            console.warn(`[Bible] Could not load book ${key}:`, err);
+            return null;
+        })
+        .finally(() => {
+            _pendingBookFetches.delete(key);
+        });
+
+    _pendingBookFetches.set(key, req);
+    return req;
 }
 
-// Instantly retrieve verses for a book+chapter from local data
+async function getVersesAsync(bookName, chapterNum) {
+    const map = await loadBookChapters(bookName);
+    return map ? (map[String(chapterNum)] || null) : null;
+}
+
 function getVerses(bookName, chapterNum) {
-    const index = getBibleIndex();
-    // Try exact match first, then normalised (handles spaces/no-spaces differences)
-    const chapterData = index[bookName] || index[_normBook(bookName)];
-    if (!chapterData) return null;
-    return chapterData[String(chapterNum)] || null;
+    const key = _normBook(bookName);
+    const map = _bibleBookCache.get(key);
+    return map ? (map[String(chapterNum)] || null) : null;
 }
 
 
@@ -124,8 +159,6 @@ const ALL_BIBLE_BOOKS = [
 // INIT
 // ==========================================================================
 function initBibleReader() {
-    // Pre-build the index the first time the Bible tab is opened
-    getBibleIndex();
     bibleState.testamentFilter = "all";
     updateTestamentSelectorStyles();
     renderBooksList(ALL_BIBLE_BOOKS);
@@ -234,6 +267,9 @@ function selectBook(bookName, chapterCount) {
     bibleState.selectedChapter = null;
     bibleState.selectedVerse = null;
 
+    // Prefetch only this selected book's JSON while user views chapter numbers
+    loadBookChapters(bookName);
+
     document.getElementById("tab-chapters").classList.remove("locked");
     document.getElementById("chapters-breadcrumb").textContent = bookName;
 
@@ -260,9 +296,10 @@ function selectBook(bookName, chapterCount) {
 }
 
 // ==========================================================================
-// SELECT CHAPTER → show Verses grid instantly from local data
+// SELECT CHAPTER → show Verses grid instantly from per-book cache
 // ==========================================================================
-function selectChapter(chapterNum) {
+async function selectChapter(chapterNum) {
+    const requestedBook = bibleState.selectedBook;
     bibleState.selectedChapter = chapterNum;
     bibleState.selectedVerse = null;
 
@@ -272,17 +309,22 @@ function selectChapter(chapterNum) {
 
     document.getElementById("tab-verses").classList.remove("locked");
     document.getElementById("verses-breadcrumb").textContent =
-        `${bibleState.selectedBook} ${chapterNum}`;
+        `${requestedBook} ${chapterNum}`;
 
     switchBibleTab("verses");
 
-    // All data is local — this is instant, no spinner needed
-    const verses = getVerses(bibleState.selectedBook, chapterNum);
+    let verses = getVerses(requestedBook, chapterNum);
+    if (!verses) {
+        const versesGrid = document.getElementById("verses-grid");
+        versesGrid.className = "bible-chapters-grid";
+        versesGrid.innerHTML = `<div class="bible-loading" style="grid-column:1/-1"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading ${requestedBook} ${chapterNum}...</span></div>`;
+        verses = await getVersesAsync(requestedBook, chapterNum);
+        if (bibleState.selectedBook !== requestedBook || bibleState.selectedChapter !== chapterNum) return;
+    }
 
     if (verses && verses.length > 0) {
         renderVersesGrid(verses);
     } else {
-        // Fallback: data missing for this chapter (shouldn't happen with full offline data)
         const versesGrid = document.getElementById("verses-grid");
         versesGrid.innerHTML = `
             <div class="bible-loading" style="grid-column:1/-1">
@@ -319,6 +361,25 @@ function renderVersesGrid(verses) {
     grid.appendChild(vFrag);
 }
 
+function renderVerseLinesIntoCanvas(canvas, verses, targetVerseNum = null) {
+    canvas.style.fontSize = bibleState.currentFontSize + "px";
+    canvas.innerHTML = "";
+    const targetNum = targetVerseNum != null ? (parseInt(targetVerseNum, 10) || targetVerseNum) : null;
+    const frag = document.createDocumentFragment();
+    verses.forEach(v => {
+        const vNum = parseInt(v.verse, 10) || v.verse;
+        const block = document.createElement("div");
+        block.className = "verse-line-block" + (targetNum !== null && Number(vNum) === Number(targetNum) ? " verse-target" : "");
+        block.id = `verse-${vNum}`;
+        block.innerHTML = `
+            <p class="verse-line-text"><span class="verse-line-num">${vNum}.</span> ${v.text.trim()}</p>
+            <hr class="verse-divider">
+        `;
+        frag.appendChild(block);
+    });
+    canvas.appendChild(frag);
+}
+
 // ==========================================================================
 // OPEN READING VIEW — instant, scroll to selected verse
 // ==========================================================================
@@ -332,28 +393,12 @@ function openReadingView(verses, targetVerseNum) {
     updateReadingNavButtons();
 
     const canvas = document.getElementById("reading-text-canvas");
-    canvas.style.fontSize = bibleState.currentFontSize + "px";
-    canvas.innerHTML = "";
-
-    const rFrag = document.createDocumentFragment();
-    verses.forEach(v => {
-        const vNum = parseInt(v.verse, 10) || v.verse;
-        const block = document.createElement("div");
-        block.className = "verse-line-block" + (Number(vNum) === Number(targetNum) ? " verse-target" : "");
-        block.id = `verse-${vNum}`;
-        block.innerHTML = `
-            <p class="verse-line-text"><span class="verse-line-num">${vNum}.</span> ${v.text.trim()}</p>
-            <hr class="verse-divider">
-        `;
-        rFrag.appendChild(block);
-    });
-    canvas.appendChild(rFrag);
+    renderVerseLinesIntoCanvas(canvas, verses, targetNum);
 
     showBiblePanel("reading");
 
-    // Scroll to selected verse after render
     setTimeout(() => {
-        const targetEl = document.getElementById(`verse-${targetVerseNum}`);
+        const targetEl = document.getElementById(`verse-${targetNum}`);
         const container = document.querySelector(".content-container");
         if (targetEl && container) {
             const containerRect = container.getBoundingClientRect();
@@ -365,7 +410,7 @@ function openReadingView(verses, targetVerseNum) {
 }
 
 // ==========================================================================
-// PREV / NEXT CHAPTER — instant from local data
+// PREV / NEXT CHAPTER — instant from per-book cache
 // ==========================================================================
 function updateReadingNavButtons() {
     const prevBtn = document.getElementById("reading-prev-btn");
@@ -386,26 +431,22 @@ window.goToNextChapter = function() {
     renderChapterFromLocal(bibleState.selectedChapter);
 };
 
-function renderChapterFromLocal(chapterNum) {
+async function renderChapterFromLocal(chapterNum) {
+    const requestedBook = bibleState.selectedBook;
     document.getElementById("reading-title").textContent =
-        `${bibleState.selectedBook} ${chapterNum} (KJV)`;
+        `${requestedBook} ${chapterNum} (KJV)`;
     updateReadingNavButtons();
 
-    const verses = getVerses(bibleState.selectedBook, chapterNum);
     const canvas = document.getElementById("reading-text-canvas");
+    let verses = getVerses(requestedBook, chapterNum);
+    if (!verses) {
+        canvas.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading ${requestedBook} ${chapterNum}...</span></div>`;
+        verses = await getVersesAsync(requestedBook, chapterNum);
+        if (bibleState.selectedBook !== requestedBook || bibleState.selectedChapter !== chapterNum) return;
+    }
 
     if (verses && verses.length > 0) {
-        canvas.innerHTML = "";
-        verses.forEach(v => {
-            const block = document.createElement("div");
-            block.className = "verse-line-block";
-            block.id = `verse-${v.verse}`;
-            block.innerHTML = `
-                <p class="verse-line-text"><span class="verse-line-num">${v.verse}.</span> ${v.text.trim()}</p>
-                <hr class="verse-divider">
-            `;
-            canvas.appendChild(block);
-        });
+        renderVerseLinesIntoCanvas(canvas, verses, null);
         const container = document.querySelector(".content-container");
         if (container) container.scrollTo({ top: 0, behavior: "instant" });
     } else {
@@ -510,14 +551,6 @@ window.navigateToBibleVerse = async function(bookName, chapterNum, verseNum = 1)
         window.switchTab(bibleTab, 'bible', true);
     }
 
-    if (typeof KJV_BIBLE === 'undefined' && window.ensureOfflineScript) {
-        showBiblePanel("reading");
-        document.getElementById("reading-title").textContent = `${book.name} ${chapterNum} (KJV)`;
-        const canvas = document.getElementById("reading-text-canvas");
-        if (canvas) canvas.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Opening offline KJV Scripture...</span></div>`;
-        await window.ensureOfflineScript('/kjv-bible.js', () => typeof KJV_BIBLE !== 'undefined');
-    }
-
     bibleState.selectedBook = book.name;
     bibleState.totalChapters = book.chapters;
     bibleState.selectedChapter = chapterNum;
@@ -525,11 +558,17 @@ window.navigateToBibleVerse = async function(bookName, chapterNum, verseNum = 1)
 
     document.getElementById("tab-chapters").classList.remove("locked");
     document.getElementById("tab-verses").classList.remove("locked");
-
     document.getElementById("chapters-breadcrumb").textContent = book.name;
     document.getElementById("verses-breadcrumb").textContent = `${book.name} ${chapterNum}`;
 
-    const verses = getVerses(book.name, chapterNum);
+    let verses = getVerses(book.name, chapterNum);
+    if (!verses) {
+        showBiblePanel("reading");
+        document.getElementById("reading-title").textContent = `${book.name} ${chapterNum} (KJV)`;
+        const canvas = document.getElementById("reading-text-canvas");
+        if (canvas) canvas.innerHTML = `<div class="bible-loading"><i class="fa-solid fa-spinner fa-spin"></i><span>Opening ${book.name} ${chapterNum}...</span></div>`;
+        verses = await getVersesAsync(book.name, chapterNum);
+    }
 
     if (verses && verses.length > 0) {
         openReadingView(verses, verseNum);

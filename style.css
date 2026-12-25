@@ -4345,3 +4345,19 @@ body.has-audio-bar .content-container {
         display: none !important;
     }
 }
+
+
+/* Instant touch responsiveness (eliminate 300ms legacy mobile tap delay) */
+button,
+a,
+.grid-card,
+.menu-item,
+.nav-item,
+.hymn-card-item,
+.bible-book-item,
+.bible-chapter-btn,
+.doctrine-card,
+.radio-track-item,
+.library-track-item {
+    touch-action: manipulation;
+}

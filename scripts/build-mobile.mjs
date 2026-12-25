@@ -1,5 +1,5 @@
 import { build } from 'vite';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import baseConfig from '../vite.config.js';
@@ -32,10 +32,19 @@ async function buildMobileBundle() {
     },
   });
 
-  // Copy core public root assets (Bible, Hymns lyrics, Doctrines, JS modules, logo), excluding any .apk files
+  // Copy core public root files excluding .apk and monolithic kjv-bible.js/bible.js (now split per-book)
+  const skipFiles = new Set(['kjv-bible.js', 'bible.js']);
   for (const entry of readdirSync(publicDir, { withFileTypes: true })) {
-    if (entry.isFile() && !entry.name.toLowerCase().endsWith('.apk')) {
+    if (entry.isFile() && !entry.name.toLowerCase().endsWith('.apk') && !skipFiles.has(entry.name)) {
       copyFileSync(resolve(publicDir, entry.name), resolve(outDir, entry.name));
+    }
+  }
+
+  // Copy split offline Bible JSONs (~15KB-279KB per book) and vendored CSS/JS/fonts for instant offline boot
+  for (const subDir of ['bible', 'vendor']) {
+    const srcDir = resolve(publicDir, subDir);
+    if (existsSync(srcDir)) {
+      cpSync(srcDir, resolve(outDir, subDir), { recursive: true });
     }
   }
 

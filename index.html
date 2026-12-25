@@ -7,8 +7,8 @@
     <link rel="icon" type="image/png" href="/dclm%20logo.png">
     <link rel="shortcut icon" type="image/png" href="/dclm%20logo.png">
     <link rel="apple-touch-icon" href="/dclm%20logo.png">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css">
+    <link rel="stylesheet" href="/style.css?v=20261226_v24_fast_radio">
 </head>
 <body>
 
@@ -1353,6 +1353,7 @@
                     const isLive = Boolean(window._liveAudioSettings?.audioUrl && window._liveAudioSettings?.audioUrl.trim().length > 0 && window._liveAudioSettings?.isLive === true);
                     window.currentPlaybackMode = isLive ? 'live' : 'radio';
                     if (player) player.playbackMode = window.currentPlaybackMode;
+                    window._liveUnreachableUntil = 0;
                     window._forceLiveReconnect = true;
                     window._forceRadioHardSync = true;
 
@@ -1411,7 +1412,7 @@
                         player.addEventListener("canplay", clearBtnLoadingToPlaying);
                         player.addEventListener("timeupdate", () => {
                             const radioBtn = document.getElementById("radio-play-btn");
-                            if (radioBtn && radioBtn.getAttribute("data-loading") === "true" && !player.paused && player.readyState >= 3) {
+                            if (radioBtn && radioBtn.getAttribute("data-loading") === "true" && !player.paused && player.readyState >= 2) {
                                 clearBtnLoadingToPlaying();
                             }
                         });
@@ -2003,13 +2004,13 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261225_v23_low_ram"></script>
+    <script src="/app.js?v=20261226_v24_fast_radio"></script>
     
-    <script type="module" src="/supabase-config.js?v=20261225_v23_low_ram"></script>
-    <script src="/bible-reader.js?v=20261225_v23_low_ram" defer></script>
-    <script src="/hymns.js?v=20261225_v23_low_ram" defer></script>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest" defer></script>
-    <script src="/live-stream.js?v=20261225_v23_low_ram" defer></script>
+    <script type="module" src="/supabase-config.js?v=20261226_v24_fast_radio"></script>
+    <script src="/bible-reader.js?v=20261226_v24_fast_radio" defer></script>
+    <script src="/hymns.js?v=20261226_v24_fast_radio" defer></script>
+    <script src="/vendor/hls.min.js" defer></script>
+    <script src="/live-stream.js?v=20261226_v24_fast_radio" defer></script>
 
     <!-- Phone Number Country Code Select and Dynamic Validation Engine -->
     <script>
