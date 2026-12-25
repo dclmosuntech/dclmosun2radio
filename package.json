@@ -6,15 +6,24 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:admin": "node scripts/build-admin.mjs",
+    "build:mobile": "node scripts/build-mobile.mjs",
+    "sync:android": "node scripts/build-mobile.mjs && npx cap sync android",
     "preview": "vite preview",
+    "preview:admin": "vite preview --outDir dist-admin --port 4174",
     "icecast": "node local_icecast_server.js",
     "deploy": "npm run build && npx vercel --prod",
-    "deploy:vercel": "npm run build && npx vercel --prod"
+    "deploy:vercel": "npm run build && npx vercel --prod",
+    "deploy:admin": "node scripts/deploy-admin.mjs",
+    "build:apk": "node scripts/build-apk.mjs"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/cli": "^9.2.1",
     "vite": "^8.0.12"
   },
   "dependencies": {
+    "@capacitor/core": "^9.2.1",
     "@supabase/supabase-js": "^2.108.1",
     "ws": "^8.21.0"
   }

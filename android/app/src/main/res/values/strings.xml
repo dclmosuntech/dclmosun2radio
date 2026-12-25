@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DCLM OSUN II</string>
+    <string name="title_activity_main">DCLM OSUN II</string>
+    <string name="package_name">org.dclmosun2.app</string>
+    <string name="custom_url_scheme">org.dclmosun2.app</string>
+</resources>

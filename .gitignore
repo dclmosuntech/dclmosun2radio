@@ -9,8 +9,15 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-admin
+dist-mobile
 dist-ssr
 *.local
+android/.gradle
+android/app/build
+android/build
+android/local.properties
+*.apk
 
 # Editor directories and files
 .vscode/*

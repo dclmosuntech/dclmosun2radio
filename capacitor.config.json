@@ -1,0 +1,18 @@
+{
+  "appId": "org.dclmosun2.app",
+  "appName": "DCLM OSUN II",
+  "webDir": "dist-mobile",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": [
+      "*.supabase.co",
+      "*.trycloudflare.com",
+      "deeperlifeghs.com.ng",
+      "dclmosun2.vercel.app"
+    ]
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#071324"
+  }
+}

@@ -30,19 +30,7 @@
   ],
   "rewrites": [
     {
-      "source": "/admin",
-      "destination": "/admin.html"
-    },
-    {
-      "source": "/admin/",
-      "destination": "/admin.html"
-    },
-    {
-      "source": "/admin/(.*)",
-      "destination": "/admin.html"
-    },
-    {
-      "source": "/((?!assets/|audio/|admin(?:/|$)|.*\\..*).*)",
+      "source": "/((?!assets/|audio/|.*\\..*).*)",
       "destination": "/index.html"
     }
   ]

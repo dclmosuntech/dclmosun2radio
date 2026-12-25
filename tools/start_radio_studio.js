@@ -238,7 +238,7 @@ async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speak
 
         if (r1.ok && r2.ok) {
             echo('✅ LIVE STREAM ACTIVE & SYNCED TO ALL LISTENER DEVICES!');
-            echo(`   Edit the title or banner anytime in /admin -> Audio Studio without dropping listeners.\n`);
+            echo(`   Edit the title or banner anytime in Admin Console (https://dclmosun2-admin.vercel.app -> Audio Studio) without dropping listeners.\n`);
         } else {
             echo(`⚠️ Supabase sync status: live_audio=${r1.status}, radio_broadcast=${r2.status}`);
         }
@@ -278,7 +278,7 @@ async function stageStreamToSupabase(fullStreamUrl, fullWsUrl) {
         });
 
         if (rStage.ok) {
-            echo('✅ STREAM STAGED TO ADMIN CONSOLE (/admin -> Audio Studio).');
+            echo('✅ STREAM STAGED TO ADMIN CONSOLE (https://dclmosun2-admin.vercel.app -> Audio Studio).');
             echo('   Listeners remain on 24/7 playlist until an admin confirms the Program Title & clicks Go Live!');
         } else {
             echo(`⚠️ Studio staging sync status: ${rStage.status}`);
@@ -299,16 +299,16 @@ function promptTerminalGoLive(fullStreamUrl, fullWsUrl) {
     rl.on('SIGINT', () => cleanShutdown());
 
     echo('📝 CONFIRM PROGRAM TITLE BEFORE GOING LIVE:');
-    echo('   • Recommended: Open /admin -> Audio Studio on any browser to edit Title & click "Go Live".');
+    echo('   • Recommended: Open https://dclmosun2-admin.vercel.app -> Audio Studio on any browser to edit Title & click "Go Live".');
     echo('   • Or type the Program Title right here and press Enter to go live immediately.');
-    rl.question('\nProgram Title (leave blank + Enter to confirm from /admin instead): ', (titleInput) => {
+    rl.question('\nProgram Title (leave blank + Enter to confirm from Admin Console instead): ', (titleInput) => {
         if (isShuttingDown) {
             rl.close();
             return;
         }
         const trimmedTitle = titleInput.trim();
         if (!trimmedTitle) {
-            echo('\n✅ Left staged in /admin -> Audio Studio. Review/Edit the Program Title there and click Publish & Go Live!\n');
+            echo('\n✅ Left staged in Admin Console (https://dclmosun2-admin.vercel.app -> Audio Studio). Review/Edit the Program Title there and click Publish & Go Live!\n');
             rl.close();
             activeReadline = null;
             return;
