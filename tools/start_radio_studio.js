@@ -13,6 +13,7 @@ echo('   DCLM OSUN II -- ULTRA-LOW LATENCY RADIO STUDIO LAUNCHER  ');
 console.log('============================================================\n');
 
 // Ensure BUTT broadcaster is configured for high-efficiency 64 kbps mono low-latency broadcast
+// and binds cleanly to CABLE Output instead of falling back to device = 0 (System Mic).
 try {
     const buttrcPath = path.join(process.env.APPDATA || '', 'buttrc');
     if (fs.existsSync(buttrcPath)) {
@@ -26,9 +27,20 @@ try {
             conf = conf.replace(/channel\s*=\s*2/g, 'channel = 1');
             changed = true;
         }
+        if (/^dev_name\s*=\s*CABLE Output \(VB-Audio Virtual Cable\)\s*$/m.test(conf)) {
+            conf = conf.replace(
+                /^dev_name\s*=\s*CABLE Output \(VB-Audio Virtual Cable\)\s*$/m,
+                'dev_name = CABLE Output (VB-Audio Virtual  [MME]'
+            );
+            changed = true;
+        }
+        if (/^dev_remember\s*=\s*0\s*$/m.test(conf)) {
+            conf = conf.replace(/^dev_remember\s*=\s*0\s*$/m, 'dev_remember = 1');
+            changed = true;
+        }
         if (changed) {
             fs.writeFileSync(buttrcPath, conf, 'utf8');
-            echo('✔ [Audio Engine] Optimized BUTT encoder to 64 kbps Mono for resilient low-latency streaming.');
+            echo('✔ [Audio Engine] Optimized BUTT encoder (64 kbps Mono) & CABLE Output device binding.');
         }
     }
 } catch (e) {
