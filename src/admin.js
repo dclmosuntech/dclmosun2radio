@@ -482,9 +482,8 @@ function renderConsoleShell(root) {
     ];
 
     root.innerHTML = `
-        <div class="hq-console-stage">
-            <div class="hq-app">
-                <aside class="hq-sidebar" id="hq-sidebar-drawer" aria-label="Admin Console Navigation">
+        <div class="hq-app">
+            <aside class="hq-sidebar" id="hq-sidebar-drawer" aria-label="Admin Console Navigation">
                 <button type="button" class="hq-logo-btn" id="hq-brand-home-btn" title="Return to Admin Dashboard">
                     <div class="hq-logo-mark">D</div>
                     <div>
@@ -547,7 +546,6 @@ function renderConsoleShell(root) {
                 </main>
             </div>
         </div>
-    </div>
     `;
 
     const sidebar = document.getElementById('hq-sidebar-drawer');
