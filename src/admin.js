@@ -1158,15 +1158,17 @@ function renderAudioWorkspace(canvas, options = {}) {
         ? (consoleState.liveAudio?.title || 'DCLM OSUN II LIVE SANCTUARY BROADCAST')
         : (staged?.suggestedTitle && staged.suggestedTitle !== 'DCLM OSUN II LIVE SANCTUARY BROADCAST'
             ? staged.suggestedTitle
-            : (consoleState.liveAudio?.title && consoleState.liveAudio.title !== 'DCLM OSUN II LIVE SANCTUARY BROADCAST'
-                ? consoleState.liveAudio.title
-                : 'Sunday Worship Service'));
+            : (consoleState.liveAudio?.title || consoleState.liveAudio?.lastTitle || 'Sunday Worship Service'));
+    const fallbackOfflineSpeaker = consoleState.liveAudio?.speaker || consoleState.liveAudio?.lastSpeaker ||
+        (consoleState.liveAudio?.announcement && !/offline/i.test(consoleState.liveAudio.announcement) ? consoleState.liveAudio.announcement : '');
     const rawAnnounce = isLive
         ? (consoleState.liveAudio?.speaker || consoleState.liveAudio?.announcement || 'Pastor W.F. Kumuyi')
-        : (staged?.suggestedSpeaker || consoleState.liveAudio?.speaker || consoleState.liveAudio?.announcement || 'Pastor W.F. Kumuyi');
+        : (staged?.suggestedSpeaker && !/offline/i.test(staged.suggestedSpeaker)
+            ? staged.suggestedSpeaker
+            : (fallbackOfflineSpeaker || 'Pastor W.F. Kumuyi'));
     const rawBanner = isLive
         ? (consoleState.liveAudio?.bannerUrl || '')
-        : (staged?.suggestedBannerUrl || consoleState.liveAudio?.bannerUrl || '');
+        : (staged?.suggestedBannerUrl || consoleState.liveAudio?.bannerUrl || consoleState.liveAudio?.lastBannerUrl || '');
 
     let selectedBannerUrl = (rawBanner || '').trim();
     const isDataBanner = selectedBannerUrl.startsWith('data:');
@@ -1594,6 +1596,9 @@ async function setAudioStreamOffline() {
             audioUrl: '',
             bannerUrl: '',
             isLive: false,
+            lastTitle: consoleState.liveAudio?.title || consoleState.liveAudio?.lastTitle || '',
+            lastSpeaker: consoleState.liveAudio?.speaker || consoleState.liveAudio?.lastSpeaker || '',
+            lastBannerUrl: consoleState.liveAudio?.bannerUrl || consoleState.liveAudio?.lastBannerUrl || '',
             announcement: 'DCLM OSUN 2 HQ Audio Feed Offline.',
             lastUpdated: new Date().toISOString(),
             updatedBy: adminName

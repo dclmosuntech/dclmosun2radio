@@ -264,13 +264,15 @@ async function stageStreamToSupabase(fullStreamUrl, fullWsUrl) {
             return { alreadyLive: true };
         }
 
+        const rawExistingSpeaker = existingLive?.speaker || existingLive?.lastSpeaker ||
+            (existingLive?.announcement && !/offline/i.test(existingLive.announcement) ? existingLive.announcement : '');
         const rStage = await upsertAppSetting('studio_staging', {
             ready: true,
             audioUrl: fullStreamUrl,
             wsUrl: fullWsUrl,
-            suggestedTitle: existingLive?.title || DEFAULT_PROGRAM_TITLE,
-            suggestedSpeaker: existingLive?.speaker || existingLive?.announcement || DEFAULT_SPEAKER_NAME,
-            suggestedBannerUrl: existingLive?.bannerUrl || '',
+            suggestedTitle: existingLive?.title || existingLive?.lastTitle || DEFAULT_PROGRAM_TITLE,
+            suggestedSpeaker: rawExistingSpeaker || DEFAULT_SPEAKER_NAME,
+            suggestedBannerUrl: existingLive?.bannerUrl || existingLive?.lastBannerUrl || '',
             hostName: os.hostname(),
             detectedAt: new Date().toISOString()
         });
@@ -465,6 +467,7 @@ async function cleanShutdown() {
 
     echo('\n🛑 Shutting down radio studio... Setting live status to OFFLINE in Supabase...');
     try {
+        const existingLive = await fetchExistingLiveAudio();
         await Promise.allSettled([
             fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.live_audio`, {
                 method: 'PATCH',
@@ -475,7 +478,16 @@ async function cleanShutdown() {
                     'Prefer': 'return=minimal'
                 },
                 body: JSON.stringify({
-                    value: { audioUrl: '', wsUrl: '', isLive: false, announcement: 'DCLM OSUN 2 HQ Audio Feed Offline.' },
+                    value: {
+                        audioUrl: '',
+                        wsUrl: '',
+                        bannerUrl: '',
+                        isLive: false,
+                        lastTitle: existingLive?.title || existingLive?.lastTitle || '',
+                        lastSpeaker: existingLive?.speaker || existingLive?.lastSpeaker || '',
+                        lastBannerUrl: existingLive?.bannerUrl || existingLive?.lastBannerUrl || '',
+                        announcement: 'DCLM OSUN 2 HQ Audio Feed Offline.'
+                    },
                     last_updated: new Date().toISOString()
                 })
             }),
