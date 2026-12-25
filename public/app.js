@@ -9,11 +9,20 @@ window.currentUserState = window.currentUserState || {
     profileImage: ""
 };
 
-// Synchronously hydrate cached radio tracks for 0ms initial load
+// Synchronously hydrate valid cached radio tracks for 0ms initial load (ignoring incomplete legacy caches)
 try {
-    const cachedTracks = localStorage.getItem('dclm_radio_metadata_cache') || localStorage.getItem('dclm_radio_tracks_cache');
-    if (cachedTracks) {
-        window._currentRadioTracks = JSON.parse(cachedTracks);
+    localStorage.removeItem('dclm_radio_tracks_cache');
+    const cachedTracksRaw = localStorage.getItem('dclm_radio_metadata_cache');
+    if (cachedTracksRaw) {
+        const parsedCache = JSON.parse(cachedTracksRaw);
+        const isStale = !Array.isArray(parsedCache) ||
+            parsedCache.length < 3 ||
+            parsedCache.some(t => (t.id == 2 && t.duration !== 660) || (t.id == 3 && t.duration !== 368));
+        if (isStale) {
+            localStorage.removeItem('dclm_radio_metadata_cache');
+        } else {
+            window._currentRadioTracks = parsedCache;
+        }
     }
 } catch(e) {}
 
@@ -1744,6 +1753,8 @@ function switchTab(clickedElement, targetView) {
         const searchInput = document.getElementById("library-search-input");
         if (searchInput) searchInput.value = "";
         if (window.switchLibrarySubTab) window.switchLibrarySubTab('audio');
+        if (window.initRadioPlaylist) window.initRadioPlaylist();
+        if (window.refreshAdminMediaCatalog) window.refreshAdminMediaCatalog();
     } else if (targetView === 'departments') {
         // Intercept restricted views for Guests
         if (!window.currentUserState.isLoggedIn) {
@@ -1936,23 +1947,23 @@ window._defaultRadioTracks = [
     { id: 4, title: "GBA MBA DELE", speaker: "ADULT CHOIR", duration: 180, audio_url: "", created_at: "2026-09-28T15:05:47.273708+00:00" }
 ];
 
-if (!window._currentRadioTracks || window._currentRadioTracks.length === 0) {
+if (!window._currentRadioTracks || window._currentRadioTracks.length < 3) {
     try {
         const _cached = localStorage.getItem('dclm_radio_metadata_cache');
         if (_cached) {
             const _parsed = JSON.parse(_cached);
-            if (Array.isArray(_parsed)) {
-                const isStale = _parsed.some(t => (t.id == 2 && t.duration !== 660) || (t.id == 3 && t.duration !== 368));
-                if (isStale) {
-                    console.log("[Radio Sync] Purging stale localStorage radio metadata cache.");
-                    localStorage.removeItem('dclm_radio_metadata_cache');
-                } else if (_parsed.length > 0) {
-                    window._currentRadioTracks = _parsed;
-                }
+            const isStale = !Array.isArray(_parsed) ||
+                _parsed.length < 3 ||
+                _parsed.some(t => (t.id == 2 && t.duration !== 660) || (t.id == 3 && t.duration !== 368));
+            if (isStale) {
+                console.log("[Radio Sync] Purging stale localStorage radio metadata cache.");
+                localStorage.removeItem('dclm_radio_metadata_cache');
+            } else {
+                window._currentRadioTracks = _parsed;
             }
         }
     } catch(e) {}
-    if (!window._currentRadioTracks || window._currentRadioTracks.length === 0) {
+    if (!window._currentRadioTracks || window._currentRadioTracks.length < 3) {
         window._currentRadioTracks = window._defaultRadioTracks;
     }
 }
@@ -3214,9 +3225,10 @@ window.renderLibraryTab = function() {
         
         if (mode === 'audio') {
             const speakerEscaped = escapedString(item.speaker || "DCLM Pulpit");
+            const audioHintEscaped = escapedString(item.audio_url || "");
             const durationStr = item.duration ? `${Math.floor(item.duration / 60)}:${(item.duration % 60).toString().padStart(2, '0')}` : '';
             return `
-                <div class="search-result-item search-result-card" onclick="window.playLibraryAudioTrack('${item.id}', '${titleEscaped}', '${speakerEscaped}')" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; background-color: rgba(13, 30, 49, 0.45); border: 1px solid rgba(255, 255, 255, 0.03); cursor: pointer; transition: all 0.2s;">
+                <div class="search-result-item search-result-card" onclick="window.playLibraryAudioTrack('${item.id}', '${titleEscaped}', '${speakerEscaped}', '${audioHintEscaped}')" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; background-color: rgba(13, 30, 49, 0.45); border: 1px solid rgba(255, 255, 255, 0.03); cursor: pointer; transition: all 0.2s;">
                     <div style="display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;">
                         <div style="width: 34px; height: 34px; background: rgba(168, 85, 247, 0.12); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #a855f7; border: 1px solid rgba(168, 85, 247, 0.25); flex-shrink: 0;">
                             <i class="fa-solid fa-microphone" style="font-size: 13px;"></i>
@@ -3477,17 +3489,12 @@ window.playAudioStream = playAudioStream;
 window.closeAudioBar = closeAudioBar;
 window.toggleSermonAudio = toggleSermonAudio;
 window.openGivingModal = () => {
-    if (!window.currentUserState.isLoggedIn) {
-        window.showGatedAccessModal('giving');
-        return;
-    }
-    document.getElementById("giving-modal").classList.add("active");
-    if (window.refreshClientGivingTimeline) {
-        window.refreshClientGivingTimeline();
-    }
+    const modal = document.getElementById("giving-modal");
+    if (modal) modal.classList.add("active");
 };
 window.closeGivingModal = () => {
-    document.getElementById("giving-modal").classList.remove("active");
+    const modal = document.getElementById("giving-modal");
+    if (modal) modal.classList.remove("active");
 };
 
 window.addGivingPreset = function(amt) {
@@ -3503,6 +3510,11 @@ window.addGivingPreset = function(amt) {
 };
 
 window.openSimulatedCheckout = function() {
+    const formScreen = document.getElementById("giving-form-screen");
+    const checkoutScreen = document.getElementById("giving-checkout-screen");
+    const successScreen = document.getElementById("giving-success-screen");
+    if (!formScreen || !checkoutScreen) return;
+
     const amountInput = document.getElementById("giving-amount-input");
     const amount = parseInt(amountInput ? amountInput.value : 0) || 0;
     if (amount < 100) {
@@ -3515,25 +3527,30 @@ window.openSimulatedCheckout = function() {
         chargeAmount.textContent = "₦" + amount.toLocaleString();
     }
 
-    document.getElementById("giving-form-screen").style.display = "none";
-    document.getElementById("giving-checkout-screen").style.display = "flex";
-    document.getElementById("giving-success-screen").style.display = "none";
+    formScreen.style.display = "none";
+    checkoutScreen.style.display = "flex";
+    if (successScreen) successScreen.style.display = "none";
     
     window.switchGivingPayTab('card');
 };
 
 window.backToGivingForm = function() {
-    document.getElementById("giving-form-screen").style.display = "flex";
-    document.getElementById("giving-checkout-screen").style.display = "none";
+    const formScreen = document.getElementById("giving-form-screen");
+    const checkoutScreen = document.getElementById("giving-checkout-screen");
+    if (formScreen) formScreen.style.display = "flex";
+    if (checkoutScreen) checkoutScreen.style.display = "none";
 };
 
 window.resetGivingModalFlow = function() {
     const amountInput = document.getElementById("giving-amount-input");
     if (amountInput) amountInput.value = "1000";
     
-    document.getElementById("giving-form-screen").style.display = "flex";
-    document.getElementById("giving-checkout-screen").style.display = "none";
-    document.getElementById("giving-success-screen").style.display = "none";
+    const formScreen = document.getElementById("giving-form-screen");
+    const checkoutScreen = document.getElementById("giving-checkout-screen");
+    const successScreen = document.getElementById("giving-success-screen");
+    if (formScreen) formScreen.style.display = "flex";
+    if (checkoutScreen) checkoutScreen.style.display = "none";
+    if (successScreen) successScreen.style.display = "none";
     
     window.closeGivingModal();
 };

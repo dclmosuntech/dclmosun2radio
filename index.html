@@ -1527,7 +1527,7 @@
                 </div>
 
                 <!-- Dynamic Library Items Container -->
-                <div class="hymns-panel active" style="overflow-y: auto; max-height: calc(100vh - 320px); padding-bottom: 80px;">
+                <div class="hymns-panel active" style="overflow-y: auto; max-height: calc(100vh - 240px); padding-bottom: 96px;">
                     <div id="library-results-container" style="display: flex; flex-direction: column; gap: 10px;">
                         <!-- Dynamic library resource cards will load here -->
                     </div>
@@ -1699,179 +1699,32 @@
     </nav>
 
     <div id="giving-modal" class="modal-overlay" style="z-index: 4000;">
-        <div class="modal-content" style="max-width: 440px; width: 90%; padding: 22px; border-radius: 24px; background-color: #0c1c2e; border: 1px solid rgba(56, 239, 125, 0.25); display: flex; flex-direction: column; gap: 14px; max-height: 85vh; overflow-y: auto;">
+        <div class="modal-content" style="max-width: 420px; width: 90%; padding: 26px 24px; border-radius: 24px; background: linear-gradient(160deg, #0f2238 0%, #091626 100%); border: 1px solid rgba(251, 191, 36, 0.25); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); display: flex; flex-direction: column; gap: 16px; max-height: 85vh; overflow-y: auto;">
             <div class="modal-header" style="margin-bottom: 0; display: flex; justify-content: space-between; align-items: center; border-bottom: none; padding-bottom: 0;">
-                <h2 style="font-size: 15px; font-weight: 800; color: #ffffff; display: flex; align-items: center; gap: 6px;">
-                    <i class="fa-solid fa-hand-holding-heart" style="color: #38ef7d;"></i> DCLM Giving Portal
+                <h2 style="font-size: 15px; font-weight: 800; color: #ffffff; display: flex; align-items: center; gap: 8px; margin: 0;">
+                    <i class="fa-solid fa-hand-holding-heart" style="color: #fbbf24;"></i> DCLM Giving Portal
                 </h2>
                 <i class="fa-solid fa-xmark close-modal" onclick="window.closeGivingModal()" style="font-size: 20px; cursor: pointer; opacity: 0.7;"></i>
             </div>
 
-            <!-- VIEW A: Form Input Screen -->
-            <div id="giving-form-screen" style="display: flex; flex-direction: column; gap: 10px;">
-                <p style="font-size: 11px; color: #94a3b8; margin: 0; text-align: left; line-height: 1.45;">Support Deeper Christian Life Ministry diocese operations, church developments, or sow evangelism crusade seeds.</p>
-                
-                <div class="form-group-live" style="margin-top: 4px; text-align: left;">
-                    <label style="font-size: 9.5px; font-weight: 700; color: #cbd5e1; text-transform: uppercase;">Contribution Category</label>
-                    <select id="giving-category-select" style="margin-top: 4px; width: 100%; height: 36px; background-color: #0b1827; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; color: #ffffff; padding: 0 10px; font-size: 12.5px; outline: none; cursor: pointer;">
-                        <option value="Tithe" selected>💸 Tithe Contribution (10%)</option>
-                        <option value="Sunday Offering">⛪ Sunday Offering</option>
-                        <option value="Crusade Seed">🌱 Special Crusade Seed</option>
-                        <option value="Project Fund">🏗️ Project Development Fund</option>
-                        <option value="Charity Seed">🤝 Charity & Welfare Seed</option>
-                    </select>
+            <div id="giving-coming-soon-screen" style="display: flex; flex-direction: column; align-items: center; text-align: center; padding: 18px 8px 8px 8px; gap: 14px;">
+                <div style="width: 72px; height: 72px; border-radius: 50%; background: radial-gradient(circle, rgba(251, 191, 36, 0.18) 0%, rgba(56, 239, 125, 0.08) 100%); border: 1.5px solid rgba(251, 191, 36, 0.35); display: flex; align-items: center; justify-content: center; box-shadow: 0 10px 28px rgba(251, 191, 36, 0.14);">
+                    <i class="fa-solid fa-hourglass-half" style="font-size: 28px; color: #fbbf24;"></i>
                 </div>
 
-                <div class="form-group-live" style="margin-top: 4px; text-align: left;">
-                    <label style="font-size: 9.5px; font-weight: 700; color: #cbd5e1; text-transform: uppercase;">Offering Amount (₦)</label>
-                    <div style="position: relative; display: flex; align-items: center; margin-top: 4px;">
-                        <span style="position: absolute; left: 12px; font-size: 13.5px; font-weight: 800; color: #38ef7d; z-index: 10;">₦</span>
-                        <input type="number" id="giving-amount-input" min="100" value="1000" placeholder="0" required style="padding-left: 26px; width: 100%; height: 38px; border-radius: 8px; background-color: #0b1827; border: 1px solid rgba(255,255,255,0.08); color: #ffffff; font-size: 14px; font-weight: 700; outline: none;">
-                    </div>
+                <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.32); color: #fbbf24; font-size: 10.5px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;">
+                    <i class="fa-solid fa-sparkles" style="font-size: 10px;"></i> Coming Soon
+                </span>
+
+                <div style="display: flex; flex-direction: column; gap: 6px;">
+                    <h3 style="font-size: 18px; font-weight: 800; color: #ffffff; margin: 0; line-height: 1.3;">Online Giving &amp; Tithe Portal Coming Soon</h3>
+                    <p style="font-size: 12.5px; color: #94a3b8; margin: 0; line-height: 1.55;">
+                        Our secure digital giving channel for Tithes, Offerings, and Special Seeds is currently being prepared and will launch soon.
+                    </p>
                 </div>
 
-                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 2px;">
-                    <button type="button" class="preset-btn" onclick="window.addGivingPreset(1000)" style="padding: 6px 0; background: rgba(56, 239, 125, 0.05); border: 1px solid rgba(56, 239, 125, 0.15); border-radius: 6px; color: #38ef7d; font-size: 10px; font-weight: 700; cursor: pointer;">+1,000</button>
-                    <button type="button" class="preset-btn" onclick="window.addGivingPreset(5000)" style="padding: 6px 0; background: rgba(56, 239, 125, 0.05); border: 1px solid rgba(56, 239, 125, 0.15); border-radius: 6px; color: #38ef7d; font-size: 10px; font-weight: 700; cursor: pointer;">+5,000</button>
-                    <button type="button" class="preset-btn" onclick="window.addGivingPreset(10000)" style="padding: 6px 0; background: rgba(56, 239, 125, 0.05); border: 1px solid rgba(56, 239, 125, 0.15); border-radius: 6px; color: #38ef7d; font-size: 10px; font-weight: 700; cursor: pointer;">+10,000</button>
-                    <button type="button" class="preset-btn" onclick="window.addGivingPreset(20000)" style="padding: 6px 0; background: rgba(56, 239, 125, 0.05); border: 1px solid rgba(56, 239, 125, 0.15); border-radius: 6px; color: #38ef7d; font-size: 10px; font-weight: 700; cursor: pointer;">+20,000</button>
-                </div>
-
-                <button type="button" class="notebook-export-btn" onclick="window.openSimulatedCheckout()" style="margin-top: 10px; justify-content: center; height: 38px; border-radius: 8px; font-size: 12px; display: flex; align-items: center; gap: 6px; background: linear-gradient(135deg, #38ef7d, #11998e); border: none; color: #ffffff; cursor: pointer; font-weight: 700; box-shadow: 0 4px 12px rgba(56,239,125,0.25);">
-                    <i class="fa-solid fa-lock"></i> Proceed to Secure Payment
-                </button>
-
-                <!-- Client Giving History Timeline -->
-                <div style="border-top: 1px solid rgba(255,255,255,0.06); padding-top: 12px; margin-top: 10px; display: flex; flex-direction: column; gap: 8px; text-align: left;">
-                    <h4 style="font-size: 11px; font-weight: 800; color: #38ef7d; text-transform: uppercase; margin: 0; display: flex; align-items: center; gap: 6px;">
-                        <i class="fa-solid fa-clock-rotate-left"></i> My Seed History
-                    </h4>
-                    <div id="giving-tickets-history" style="max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px;">
-                        <p style="font-size: 10px; color: #64748b; text-align: center; margin: 12px 0;">No contributions logged yet.</p>
-                    </div>
-                </div>
-            </div>
-
-            <!-- VIEW B: Simulated Paystack Checkout Screen -->
-            <div id="giving-checkout-screen" style="display: none; flex-direction: column; gap: 12px; text-align: left;">
-                <div style="background: rgba(13, 27, 42, 0.65); padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(56, 239, 125, 0.2); display: flex; justify-content: space-between; align-items: center;">
-                    <div>
-                        <span style="font-size: 8.5px; font-weight: 800; color: #94a3b8; text-transform: uppercase; display: block;">Simulated Gateway</span>
-                        <p style="font-size: 12px; font-weight: 800; color: #38ef7d; margin: 2px 0 0 0; display: flex; align-items: center; gap: 4px;">
-                            <i class="fa-solid fa-shield-halved"></i> Paystack Secure
-                        </p>
-                    </div>
-                    <div style="text-align: right;">
-                        <span style="font-size: 8.5px; font-weight: 800; color: #94a3b8; text-transform: uppercase; display: block;">Total Charge</span>
-                        <p id="checkout-charge-amount" style="font-size: 13.5px; font-weight: 800; color: #ffffff; margin: 2px 0 0 0;">₦1,000</p>
-                    </div>
-                </div>
-
-                <!-- Payment Channels Tab Selector -->
-                <div class="role-selector" style="background-color: rgba(9, 22, 38, 0.5); padding: 4px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.05); gap: 4px; display: flex; margin-top: 2px;">
-                    <button type="button" id="pay-tab-card-btn" class="role-tab active" onclick="window.switchGivingPayTab('card')" style="padding: 8px; font-size: 11px; font-weight: 700; border-radius: 6px; cursor: pointer; flex: 1;">
-                        <i class="fa-solid fa-credit-card"></i> Card
-                    </button>
-                    <button type="button" id="pay-tab-transfer-btn" class="role-tab" onclick="window.switchGivingPayTab('transfer')" style="padding: 8px; font-size: 11px; font-weight: 700; border-radius: 6px; cursor: pointer; flex: 1;">
-                        <i class="fa-solid fa-building-columns"></i> Transfer
-                    </button>
-                    <button type="button" id="pay-tab-ussd-btn" class="role-tab" onclick="window.switchGivingPayTab('ussd')" style="padding: 8px; font-size: 11px; font-weight: 700; border-radius: 6px; cursor: pointer; flex: 1;">
-                        <i class="fa-solid fa-mobile-screen"></i> USSD
-                    </button>
-                </div>
-
-                <!-- Channel Details Screens -->
-                <div id="giving-payment-subviews" style="background-color: rgba(9, 22, 38, 0.35); border: 1px solid rgba(255,255,255,0.04); border-radius: 12px; padding: 12px; min-height: 140px;">
-                    
-                    <!-- Channel 1: Credit/Debit Card Form -->
-                    <div id="pay-subview-card" style="display: flex; flex-direction: column; gap: 8px;">
-                        <div class="form-group-live" style="margin-top: 0;">
-                            <label style="font-size: 8.5px; font-weight: 700; color: #cbd5e1; text-transform: uppercase;">Card Number</label>
-                            <input type="text" id="pay-card-number" placeholder="4000 1234 5678 9010" value="" style="margin-top: 3px; width: 100%; height: 32px; font-size: 11.5px; padding: 0 8px;">
-                        </div>
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                            <div class="form-group-live" style="margin-top: 0;">
-                                <label style="font-size: 8.5px; font-weight: 700; color: #cbd5e1; text-transform: uppercase;">Expiry Date</label>
-                                <input type="text" id="pay-card-expiry" placeholder="MM/YY" value="" style="margin-top: 3px; width: 100%; height: 32px; font-size: 11.5px; padding: 0 8px;">
-                            </div>
-                            <div class="form-group-live" style="margin-top: 0;">
-                                <label style="font-size: 8.5px; font-weight: 700; color: #cbd5e1; text-transform: uppercase;">CVV Code</label>
-                                <input type="password" id="pay-card-cvv" placeholder="123" value="" maxlength="4" style="margin-top: 3px; width: 100%; height: 32px; font-size: 11.5px; padding: 0 8px;">
-                            </div>
-                        </div>
-                        <button type="button" class="notebook-export-btn" id="pay-card-submit-btn" onclick="window.submitSimulatedCardPayment()" style="justify-content: center; height: 34px; margin-top: 6px; font-size: 11px; background: linear-gradient(135deg, #38ef7d, #11998e); border: none; font-weight: 700;">
-                            <i class="fa-solid fa-lock"></i> Authorize Seed Offering
-                        </button>
-                    </div>
-
-                    <!-- Channel 2: Bank Transfer simulation -->
-                    <div id="pay-subview-transfer" style="display: none; flex-direction: column; gap: 8px;">
-                        <p style="font-size: 10.5px; color: #94a3b8; margin: 0; line-height: 1.4;">Transfer the total amount to the simulated Paystack accounts pool below:</p>
-                        
-                        <div style="background: rgba(13, 27, 42, 0.45); border: 1px solid rgba(255,255,255,0.03); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 4px;">
-                            <div style="display: flex; justify-content: space-between; font-size: 10px;">
-                                <span style="color: #64748b;">Bank Name:</span>
-                                <span style="color: #fff; font-weight: 700;">Wema Bank / Providus Bank</span>
-                            </div>
-                            <div style="display: flex; justify-content: space-between; font-size: 10px;">
-                                <span style="color: #64748b;">Account Number:</span>
-                                <span style="color: #38ef7d; font-weight: 800; font-family: monospace;">8273648102</span>
-                            </div>
-                            <div style="display: flex; justify-content: space-between; font-size: 10px;">
-                                <span style="color: #64748b;">Account Name:</span>
-                                <span style="color: #fff; font-weight: 700;">DCLM OSUN II Ministry Offerings</span>
-                            </div>
-                        </div>
-
-                        <button type="button" class="notebook-export-btn" onclick="window.submitSimulatedTransferPayment()" style="justify-content: center; height: 34px; margin-top: 4px; font-size: 11px; background: linear-gradient(135deg, #38ef7d, #11998e); border: none; font-weight: 700;">
-                            <i class="fa-solid fa-circle-check"></i> I have completed the bank transfer
-                        </button>
-                    </div>
-
-                    <!-- Channel 3: USSD simulation -->
-                    <div id="pay-subview-ussd" style="display: none; flex-direction: column; gap: 8px;">
-                        <div class="form-group-live" style="margin-top: 0;">
-                            <label style="font-size: 8.5px; font-weight: 700; color: #cbd5e1; text-transform: uppercase;">Select Bank</label>
-                            <select id="pay-ussd-bank-select" onchange="window.updateUssdDialString()" style="margin-top: 3px; width: 100%; height: 32px; background-color: #0b1827; border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; color: #ffffff; padding: 0 8px; font-size: 11.5px; outline: none; cursor: pointer;">
-                                <option value="GTBank" selected>Guaranty Trust Bank (GTB)</option>
-                                <option value="Zenith">Zenith Bank</option>
-                                <option value="Access">Access Bank</option>
-                                <option value="UBA">United Bank for Africa (UBA)</option>
-                            </select>
-                        </div>
-                        <div style="background: rgba(13, 27, 42, 0.45); border: 1px solid rgba(255,255,255,0.03); border-radius: 8px; padding: 8px 12px; text-align: center;">
-                            <p style="font-size: 9px; color: #64748b; margin: 0; text-transform: uppercase;">Dial USSD Code on registered line</p>
-                            <p id="pay-ussd-code-display" style="font-size: 15px; font-weight: 800; color: #38ef7d; margin: 4px 0 0 0; font-family: monospace; letter-spacing: 0.5px;">*737*22*1000#</p>
-                        </div>
-                        <button type="button" class="notebook-export-btn" onclick="window.submitSimulatedUssdPayment()" style="justify-content: center; height: 34px; margin-top: 4px; font-size: 11px; background: linear-gradient(135deg, #38ef7d, #11998e); border: none; font-weight: 700;">
-                            <i class="fa-solid fa-mobile-screen"></i> Verify USSD Code Dialed
-                        </button>
-                    </div>
-
-                    <!-- Loader simulation inside payment views -->
-                    <div id="giving-payment-loader" style="display: none; flex-direction: column; align-items: center; justify-content: center; min-height: 130px; text-align: center; gap: 10px;">
-                        <i class="fa-solid fa-circle-notch fa-spin" style="font-size: 28px; color: #38ef7d;"></i>
-                        <p id="giving-loader-text" style="font-size: 11.5px; color: #cbd5e1; margin: 0;">Authorizing secure simulated gateway session...</p>
-                    </div>
-                </div>
-
-                <button type="button" id="checkout-cancel-btn" class="admin-clear-chat-btn" onclick="window.backToGivingForm()" style="margin: 0; width: 100%; justify-content: center; height: 34px; border-radius: 8px; font-size: 11px; border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.02); color: #cbd5e1; cursor: pointer;">
-                    <i class="fa-solid fa-chevron-left"></i> Cancel simulated payment
-                </button>
-            </div>
-
-            <!-- VIEW C: Simulated Checkout Success Screen -->
-            <div id="giving-success-screen" style="display: none; flex-direction: column; align-items: center; justify-content: center; padding: 24px 10px; text-align: center; gap: 14px;">
-                <div style="width: 52px; height: 52px; background: rgba(56, 239, 125, 0.08); border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 1.5px solid rgba(56, 239, 125, 0.35);">
-                    <i class="fa-solid fa-circle-check" style="font-size: 26px; color: #38ef7d;"></i>
-                </div>
-                <div>
-                    <h3 style="font-size: 13.5px; font-weight: 800; color: #ffffff; margin-bottom: 2px;">Simulated Sowing Completed!</h3>
-                    <p id="success-giving-desc" style="font-size: 11px; color: #cbd5e1; line-height: 1.45; margin: 0 10px;">Your Tithe contribution of ₦1,000 was successfully processed and logged.</p>
-                    <p style="font-size: 9px; color: #64748b; margin-top: 6px; line-height: 1.3;">Reference: <span id="success-giving-reference" style="font-family: monospace; font-weight: 700; color: #cbd5e1;">TXN-DCLM-1839284792</span></p>
-                </div>
-                <button type="button" class="notebook-export-btn" onclick="window.resetGivingModalFlow()" style="margin-top: 4px; justify-content: center; height: 36px; border-radius: 8px; font-size: 11px; background: linear-gradient(135deg, #38ef7d, #11998e); border: none; color: #ffffff; cursor: pointer; font-weight: 700; width: 100%;">
-                    <i class="fa-solid fa-chevron-left"></i> Return to Portal
+                <button type="button" onclick="window.closeGivingModal()" style="margin-top: 6px; width: 100%; height: 42px; border-radius: 12px; border: none; background: linear-gradient(135deg, #fbbf24, #d97706); color: #091626; font-size: 13px; font-weight: 800; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: 0 6px 18px rgba(251, 191, 36, 0.25);">
+                    <i class="fa-solid fa-arrow-left"></i> Back to Home
                 </button>
             </div>
         </div>
@@ -2125,13 +1978,13 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261225_v18_hymn_radio_sync"></script>
+    <script src="/app.js?v=20261225_v19_library_giving"></script>
     
-    <script type="module" src="/supabase-config.js?v=20261225_v18_hymn_radio_sync"></script>
+    <script type="module" src="/supabase-config.js?v=20261225_v19_library_giving"></script>
     <script src="/kjv-bible.js"></script>
     <script src="/bible-reader.js"></script>
     <script src="/ghs-hymns.js"></script>
-    <script src="/hymns.js?v=20261225_v18_hymn_radio_sync"></script>
+    <script src="/hymns.js?v=20261225_v19_library_giving"></script>
     <script src="/doctrines.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
     <script src="/live-stream.js"></script>

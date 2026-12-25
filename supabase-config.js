@@ -335,9 +335,11 @@ async function checkUserSession() {
 
     if (loggedInUid) {
         activeSessionUserId = loggedInUid;
-        // Start Home banners & live audio syncs immediately without blocking on profile verification
+        // Start Home banners, live audio, and library/radio track syncs immediately without blocking on profile verification
         initializeBannersSync();
         initializeRealtimeSettingsSync();
+        if (window.initRadioPlaylist) window.initRadioPlaylist();
+        if (window.refreshAdminMediaCatalog) window.refreshAdminMediaCatalog();
         // Background verification (non-blocking, keeps user logged in even if offline/timeout)
         await loadUserProfile(loggedInUid);
     } else {
@@ -375,6 +377,8 @@ function fallbackAnonSession() {
     initializePresenceSync();
     initializeVideoPresenceSync();
     initializeBannersSync();
+    if (window.initRadioPlaylist) window.initRadioPlaylist();
+    if (window.refreshAdminMediaCatalog) window.refreshAdminMediaCatalog();
 }
 
 async function loadUserProfile(userId) {
@@ -1360,6 +1364,7 @@ if (!window._currentRadioTracks || window._currentRadioTracks.length === 0) {
 
 // Synchronously restore cached tracks metadata from localStorage on initial script evaluation (0ms boot)
 try {
+    localStorage.removeItem('dclm_radio_tracks_cache');
     const cachedTracksJson = localStorage.getItem('dclm_radio_metadata_cache');
     if (cachedTracksJson) {
         const cachedTracks = JSON.parse(cachedTracksJson);
@@ -1368,6 +1373,7 @@ try {
             if (isStale) {
                 console.log("[DCLM] Refreshing radio metadata cache with complete tracks.");
                 localStorage.removeItem('dclm_radio_metadata_cache');
+                window._currentRadioTracks = window._defaultRadioTracks;
             } else if (cachedTracks.length > 0) {
                 window._currentRadioTracks = cachedTracks;
                 console.log(`[DCLM] Boot: loaded ${cachedTracks.length} radio tracks metadata instantly from cache (0ms).`);
@@ -1467,6 +1473,7 @@ function mergeRadioMetadataWithKnownUrls(metaRows) {
     }));
 }
 
+let _radioPlaylistChannelsSubscribed = false;
 window.initRadioPlaylist = async function() {
     try {
         // Fast lightweight metadata query (<100ms) avoids pulling multi-MB inline audio payloads on initial boot
@@ -1477,6 +1484,9 @@ window.initRadioPlaylist = async function() {
         if (data && data.length > 0) {
             window.refreshRadioPlaylistUI(mergeRadioMetadataWithKnownUrls(data));
         }
+
+        if (_radioPlaylistChannelsSubscribed) return;
+        _radioPlaylistChannelsSubscribed = true;
         
         // Listen for tracks changes in real-time
         getFreshChannel('radio_tracks_sync')
@@ -1488,18 +1498,18 @@ window.initRadioPlaylist = async function() {
                 if (updated) window.refreshRadioPlaylistUI(mergeRadioMetadataWithKnownUrls(updated));
             }).subscribe();
 
-            // Listen to radio active playback setting row
-            supabase.from('app_settings').select('*').eq('key', 'radio_broadcast').maybeSingle().then(({ data }) => {
-                if (data?.value) {
-                    window._currentRadioPlaybackState = data.value;
+        // Listen to radio active playback setting row
+        supabase.from('app_settings').select('*').eq('key', 'radio_broadcast').maybeSingle().then(({ data }) => {
+            if (data?.value) {
+                window._currentRadioPlaybackState = data.value;
+            }
+        });
+        getFreshChannel('radio_playback_sync')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings', filter: "key=eq.radio_broadcast" }, payload => {
+                if (payload.new?.value) {
+                    window._currentRadioPlaybackState = payload.new.value;
                 }
-            });
-            getFreshChannel('radio_playback_sync')
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings', filter: "key=eq.radio_broadcast" }, payload => {
-                    if (payload.new?.value) {
-                        window._currentRadioPlaybackState = payload.new.value;
-                    }
-                }).subscribe();
+            }).subscribe();
         
     } catch (err) {
         console.error("[DCLM] Radio tracks failed:", err);
@@ -1707,6 +1717,7 @@ window.refreshAdminMediaCatalog = async function() {
             if (data) {
                 window._currentVideoTracks = data;
                 if (window.renderLibraryVideos) window.renderLibraryVideos();
+                if (window.renderLibraryTab && window._currentLibraryTabMode === 'video') window.renderLibraryTab();
             }
         
     } catch (err) {
@@ -1721,13 +1732,17 @@ function initializeOutlinesSync() {
         supabase.from('library_outlines').select('*').order('created_at', { ascending: false }).then(({ data }) => {
             if (data) {
                 window._currentLibraryOutlines = data;
+                if (window.renderLibraryTab && window._currentLibraryTabMode === 'outline') window.renderLibraryTab();
             }
         });
         
         getFreshChannel('outlines_sync')
             .on('postgres_changes', { event: '*', schema: 'public', table: 'library_outlines' }, async () => {
                 const { data } = await supabase.from('library_outlines').select('*').order('created_at', { ascending: false });
-                if (data) window._currentLibraryOutlines = data;
+                if (data) {
+                    window._currentLibraryOutlines = data;
+                    if (window.renderLibraryTab && window._currentLibraryTabMode === 'outline') window.renderLibraryTab();
+                }
             }).subscribe();
     
 }
