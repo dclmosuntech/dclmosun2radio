@@ -906,7 +906,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
                 if (!engine.hasReceivedAudio && !engine.destroyed) {
                     fallbackToHttp('WS initial frame timeout');
                 }
-            }, 3200);
+            }, 4500);
         }
 
         ws.onmessage = (event) => {
@@ -987,14 +987,11 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
                 flushMseQueue();
             });
             sb.addEventListener('error', () => fallbackToHttp('SourceBuffer error'));
-            flushMseQueue();
+            connectWs();
         } catch (err) {
             fallbackToHttp(err?.message || 'MSE audio/mpeg unsupported');
         }
     }, { once: true });
-
-    // Open WebSocket immediately in parallel with MediaSource setup for fastest startup on mobile
-    connectWs();
 
     // Trigger immediate MediaSource startup and monitor latency + dead sockets every 450ms
     player.src = mseObjectUrl;
@@ -1049,8 +1046,8 @@ function startStudioHlsLive(player, cleanUrl, hlsUrl) {
             liveMaxLatencyDurationCount: 5,
             maxBufferLength: 8,
             maxMaxBufferLength: 18,
-            manifestLoadingMaxRetry: 4,
-            manifestLoadingRetryDelay: 800,
+            manifestLoadingMaxRetry: 1,
+            manifestLoadingRetryDelay: 600,
         });
         _radioHlsInstance.loadSource(hlsUrl);
         _radioHlsInstance.attachMedia(player);
@@ -1068,8 +1065,9 @@ function startStudioHlsLive(player, cleanUrl, hlsUrl) {
         _radioHlsInstance.on(Hls.Events.ERROR, (_, data) => {
             if (!data.fatal || engine.destroyed) return;
             fatalRecoveries += 1;
-            if (fatalRecoveries > 3) {
-                console.warn("[Live Engine] HLS segments unavailable yet — falling back to progressive HTTP stream.");
+            const statusCode = data.response?.code || 0;
+            if (statusCode === 404 || fatalRecoveries > 1) {
+                console.warn(`[Live Engine] HLS unavailable (status=${statusCode}) — switching immediately to HTTP progressive stream.`);
                 destroyRadioHls();
                 startHttpProgressiveLive(player, cleanUrl);
                 return;
