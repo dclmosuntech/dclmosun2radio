@@ -232,6 +232,14 @@ function startImageCarousel() {
         }
     });
     
+    function syncCarouselDots(idx) {
+        const dotsWrap = document.getElementById("hero-carousel-dots");
+        if (!dotsWrap) return;
+        dotsWrap.querySelectorAll(".hero-dot").forEach((dot, i) => {
+            dot.classList.toggle("active", i === idx);
+        });
+    }
+
     function showSlide(index) {
         const activeSlides = container.querySelectorAll(".carousel-slide");
         if (activeSlides.length <= 1) return;
@@ -244,7 +252,20 @@ function startImageCarousel() {
         
         // Add active class to the target slide
         activeSlides[currentSlideIndex].classList.add("active");
+        syncCarouselDots(currentSlideIndex);
     }
+
+    const dotsWrap = document.getElementById("hero-carousel-dots");
+    if (dotsWrap) {
+        dotsWrap.querySelectorAll(".hero-dot").forEach((dot) => {
+            dot.onclick = () => {
+                const target = Number(dot.dataset.slideIdx || 0);
+                showSlide(target);
+                resetTimer();
+            };
+        });
+    }
+    syncCarouselDots(currentSlideIndex);
     
     function resetTimer() {
         if (carouselIntervalId) {
@@ -252,7 +273,7 @@ function startImageCarousel() {
         }
         carouselIntervalId = setInterval(() => {
             showSlide(currentSlideIndex + 1);
-        }, 10000); // 10-second transition interval
+        }, 6000); // 6-second transition interval
     }
     
     // Start initial auto-transition cycle

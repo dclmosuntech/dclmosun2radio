@@ -335,9 +335,12 @@ async function checkUserSession() {
 
     if (loggedInUid) {
         activeSessionUserId = loggedInUid;
+        // Start Home banners & live audio syncs immediately without blocking on profile verification
+        initializeBannersSync();
+        initializeRealtimeSettingsSync();
         // Background verification (non-blocking, keeps user logged in even if offline/timeout)
         await loadUserProfile(loggedInUid);
-    } else if (!cachedProfileRaw) {
+    } else {
         fallbackAnonSession();
     }
 }
@@ -667,6 +670,7 @@ window.handleUserLogin = async function (event) {
 
 
 // ── Realtime Settings Sync ──
+let _realtimeSettingsSyncStarted = false;
 window._liveVideoSettings = { videoUrl: '', announcement: '' };
 window._liveAudioSettings = { audioUrl: '', announcement: '' };
 
@@ -688,6 +692,8 @@ function refreshLiveAudioSettingsFromServer(forceApply = false) {
 }
 
 function initializeRealtimeSettingsSync() {
+        if (_realtimeSettingsSyncStarted) return;
+        _realtimeSettingsSyncStarted = true;
     
         // Fetch initial video
         supabase.from('app_settings').select('*').eq('key', 'live_video').maybeSingle().then(({ data }) => {
@@ -1111,6 +1117,11 @@ function initializePresenceSync() {
         .on('broadcast', { event: 'REFRESH_LIVE_AUDIO' }, () => {
             console.log("[Radio Sync] 🔔 Admin broadcast update received — syncing live stream metadata & banner...");
             refreshLiveAudioSettingsFromServer(true);
+        })
+        // Instant Home Banner Carousel sync when Admin adds/deletes promotional slides
+        .on('broadcast', { event: 'REFRESH_HOME_BANNERS' }, () => {
+            console.log("[Home Banners] 🔔 Admin banner update received — refreshing carousel slides...");
+            if (window.refreshBanners) window.refreshBanners(true);
         })
         // Listen for Admin emergency force-end stream signal across all devices
         .on('broadcast', { event: 'FORCE_END_LIVE_STREAM' }, () => {
@@ -2245,16 +2256,30 @@ window.setAuthScreenMode = function(mode) {
     }
 };
 
-window.refreshBanners = async function() {
+let _bannersSyncStarted = false;
+window._lastBannersSignature = null;
+
+window.refreshBanners = async function(forceRender = false) {
     let banners = [];
-    
-        const { data } = await supabase.from('carousel_banners').select('*').order('created_at', { ascending: true });
-        if (data) banners = data;
-    
-    
+    const { data, error } = await supabase
+        .from('carousel_banners')
+        .select('*')
+        .order('created_at', { ascending: false });
+    if (error) {
+        console.warn("[Home Banners] Fetch notice:", error.message);
+        return;
+    }
+    if (data) banners = data;
+
+    const sig = banners.map((b) => `${b.id}:${b.created_at || ''}`).join('|');
+    if (!forceRender && window._lastBannersSignature === sig) {
+        return;
+    }
+    window._lastBannersSignature = sig;
+
     const container = document.getElementById("carousel");
     if (!container) return;
-    
+
     if (banners.length === 0) {
         container.innerHTML = `
             <div class="carousel-slide active">
@@ -2268,18 +2293,58 @@ window.refreshBanners = async function() {
             </div>
         `).join('');
     }
-    
+
+    const heroSection = container.closest('.hero-banner');
+    if (heroSection) {
+        let dotsEl = document.getElementById('hero-carousel-dots');
+        if (!dotsEl) {
+            dotsEl = document.createElement('div');
+            dotsEl.id = 'hero-carousel-dots';
+            dotsEl.className = 'hero-carousel-dots';
+            heroSection.appendChild(dotsEl);
+        }
+        if (banners.length > 1) {
+            dotsEl.style.display = 'flex';
+            dotsEl.innerHTML = banners.map((_, idx) =>
+                `<button type="button" class="hero-dot ${idx === 0 ? 'active' : ''}" data-slide-idx="${idx}" aria-label="Slide ${idx + 1}"></button>`
+            ).join('');
+        } else {
+            dotsEl.style.display = 'none';
+            dotsEl.innerHTML = '';
+        }
+    }
+
     if (window.startImageCarousel) window.startImageCarousel();
 };
 
 function initializeBannersSync() {
-    window.refreshBanners();
-    
-        getFreshChannel('banners_sync')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'carousel_banners' }, () => {
-                window.refreshBanners();
-            }).subscribe();
-    
+    if (_bannersSyncStarted) return;
+    _bannersSyncStarted = true;
+
+    window.refreshBanners(true);
+
+    getFreshChannel('banners_sync')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'carousel_banners' }, () => {
+            window.refreshBanners(true);
+        }).subscribe();
+
+    // Lightweight metadata poll (~100 bytes) catches large uploaded TOAST banners on all open devices
+    if (!window._homeBannersPollInterval) {
+        window._homeBannersPollInterval = setInterval(async () => {
+            if (document.visibilityState === 'hidden') return;
+            try {
+                const { data } = await supabase
+                    .from('carousel_banners')
+                    .select('id, created_at')
+                    .order('created_at', { ascending: false });
+                if (!data) return;
+                const sig = data.map((b) => `${b.id}:${b.created_at || ''}`).join('|');
+                if (window._lastBannersSignature !== sig) {
+                    window.refreshBanners(true);
+                }
+            } catch (_) {}
+        }, 15000);
+    }
 }
 
 if (document.readyState === "complete" || document.readyState === "interactive") {

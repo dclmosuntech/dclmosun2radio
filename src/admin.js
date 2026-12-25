@@ -1772,6 +1772,13 @@ async function renderAdminBannersList() {
         btn.addEventListener('click', async () => {
             if (!confirm('Delete this banner slide?')) return;
             await supabase.from('carousel_banners').delete().eq('id', btn.dataset.id);
+            if (radioBroadcastChannel && isRadioChannelReady) {
+                await radioBroadcastChannel.send({
+                    type: 'broadcast',
+                    event: 'REFRESH_HOME_BANNERS',
+                    payload: { timestamp: Date.now() }
+                });
+            }
             renderAdminBannersList();
         });
     });
@@ -1790,9 +1797,16 @@ async function handleAddCarouselBanner(e) {
         const compressed = await compressBannerImage(file);
         const { error } = await supabase.from('carousel_banners').insert({ image_url: compressed });
         if (error) throw error;
+        if (radioBroadcastChannel && isRadioChannelReady) {
+            await radioBroadcastChannel.send({
+                type: 'broadcast',
+                event: 'REFRESH_HOME_BANNERS',
+                payload: { timestamp: Date.now() }
+            });
+        }
         e.target.reset();
         renderAdminBannersList();
-        alert('Banner slide added!');
+        alert('Banner slide added across all Home screens!');
     } catch (err) {
         alert('Failed to add banner: ' + err.message);
     } finally {
