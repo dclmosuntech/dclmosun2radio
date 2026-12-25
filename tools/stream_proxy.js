@@ -236,6 +236,7 @@ const server = http.createServer((req, res) => {
     if (req.method === 'HEAD') {
         res.writeHead(upstreamActive ? 200 : 503, {
             'Content-Type': upstreamContentType,
+            'Accept-Ranges': 'none',
             'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
         });
         res.end();
@@ -252,14 +253,16 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    // Content-Length + Accept-Ranges:none prevents Cloudflare Quick Tunnels from buffering infinite chunked streams while telling browsers not to seek.
     res.writeHead(200, {
         'Content-Type': upstreamContentType,
+        'Content-Length': '2147483647',
+        'Accept-Ranges': 'none',
         'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
         'Pragma': 'no-cache',
         'Expires': '0',
         'X-Accel-Buffering': 'no',
         'X-Content-Type-Options': 'nosniff',
-        'Connection': 'keep-alive',
         'bypass-tunnel-reminder': '1',
     });
     if (typeof res.flushHeaders === 'function') res.flushHeaders();

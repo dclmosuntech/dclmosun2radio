@@ -882,7 +882,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
                 if (!engine.hasReceivedAudio && !engine.destroyed) {
                     fallbackToHttp('WS initial frame timeout');
                 }
-            }, 3000);
+            }, 5500);
         }
 
         ws.onmessage = (event) => {
@@ -950,17 +950,27 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
                     const ahead = getPlayerBufferedAheadSec(player);
                     if (ahead !== null && ahead >= 0.30) {
                         startedPlayback = true;
-                        player.play().catch(() => {});
+                        player.play().catch((err) => {
+                            console.warn("[Live Engine] MSE play waiting for interaction:", err);
+                            isAudioPlaying = false;
+                            window.isAudioPlaying = false;
+                            const radioBtn = document.getElementById("radio-play-btn");
+                            if (radioBtn) radioBtn.removeAttribute("data-loading");
+                            if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+                        });
                     }
                 }
                 flushMseQueue();
             });
             sb.addEventListener('error', () => fallbackToHttp('SourceBuffer error'));
-            connectWs();
+            flushMseQueue();
         } catch (err) {
             fallbackToHttp(err?.message || 'MSE audio/mpeg unsupported');
         }
     }, { once: true });
+
+    // Open WebSocket immediately in parallel with MediaSource setup for fastest startup on mobile
+    connectWs();
 
     // Trigger immediate MediaSource startup and monitor latency + dead sockets every 450ms
     player.src = mseObjectUrl;
@@ -2376,18 +2386,25 @@ document.addEventListener("DOMContentLoaded", () => {
         const triggerLiveStallRecoveryIfNeeded = () => {
             const isLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.playbackMode === 'live';
             // In WS+MSE mode, the WebSocket engine reconnects seamlessly without resetting <audio>;
-            // only force hard reconnect if MSE buffer failed or HTTP mode stalled > 8s.
+            // only force hard reconnect if MSE buffer failed or HTTP mode stalled > 12s.
             if (isLive && window.isAudioPlaying) {
                 if (_liveStallWatchdogTimer) clearTimeout(_liveStallWatchdogTimer);
                 _liveStallWatchdogTimer = setTimeout(() => {
                     const stillLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.playbackMode === 'live';
                     const usingWsMse = window._liveAudioEngine?.active && window._liveAudioEngine?.mode === 'ws-mse';
                     if (window.isAudioPlaying && stillLive && globalPlayer.readyState < 3 && !usingWsMse) {
-                        console.warn("[Audio Engine] HTTP live audio stalled for >8s due to network starvation. Soft-reconnecting to stream edge...");
+                        console.warn("[Audio Engine] HTTP live audio stalled for >12s due to network starvation. Soft-reconnecting to stream edge...");
                         window._forceLiveReconnect = true;
                         window.syncPlayerWithGlobalBroadcast(true);
                     }
-                }, 8000);
+                }, 12000);
+            }
+        };
+
+        const clearLiveStallWatchdog = () => {
+            if (_liveStallWatchdogTimer) {
+                clearTimeout(_liveStallWatchdogTimer);
+                _liveStallWatchdogTimer = null;
             }
         };
 
@@ -2401,11 +2418,12 @@ document.addEventListener("DOMContentLoaded", () => {
             triggerLiveStallRecoveryIfNeeded();
         });
 
+        globalPlayer.addEventListener("canplay", () => {
+            clearLiveStallWatchdog();
+        });
+
         globalPlayer.addEventListener("playing", () => {
-            if (_liveStallWatchdogTimer) {
-                clearTimeout(_liveStallWatchdogTimer);
-                _liveStallWatchdogTimer = null;
-            }
+            clearLiveStallWatchdog();
             isAudioPlaying = true;
             window.isAudioPlaying = true;
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
@@ -2467,7 +2485,13 @@ window.syncRadioPlayButtonState = function() {
     
     if (!player) return;
 
-    if (detailPlayBtn && detailPlayBtn.getAttribute("data-loading") === "true") return;
+    if (detailPlayBtn && detailPlayBtn.getAttribute("data-loading") === "true") {
+        if (!player.paused && player.readyState >= 3) {
+            detailPlayBtn.removeAttribute("data-loading");
+        } else {
+            return;
+        }
+    }
     
     const isPaused = player.paused || !isAudioPlaying;
     

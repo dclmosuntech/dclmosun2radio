@@ -1360,7 +1360,8 @@
                             const globalBtn = document.getElementById("global-play-btn");
                             if (globalBtn) globalBtn.className = "fa-solid fa-circle-notch fa-spin play-btn";
                         });
-                        player.addEventListener("playing", () => {
+                        const clearBtnLoadingToPlaying = () => {
+                            if (player.paused) return;
                             const radioBtn = document.getElementById("radio-play-btn");
                             if (radioBtn) {
                                 radioBtn.removeAttribute("data-loading");
@@ -1369,6 +1370,15 @@
                             const globalBtn = document.getElementById("global-play-btn");
                             if (globalBtn) globalBtn.className = "fa-solid fa-pause play-btn";
                             updateRadioUIState();
+                        };
+
+                        player.addEventListener("playing", clearBtnLoadingToPlaying);
+                        player.addEventListener("canplay", clearBtnLoadingToPlaying);
+                        player.addEventListener("timeupdate", () => {
+                            const radioBtn = document.getElementById("radio-play-btn");
+                            if (radioBtn && radioBtn.getAttribute("data-loading") === "true" && !player.paused && player.readyState >= 3) {
+                                clearBtnLoadingToPlaying();
+                            }
                         });
                         player.addEventListener("error", () => {
                             const radioBtn = document.getElementById("radio-play-btn");
@@ -2105,9 +2115,9 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261225_v10_lowlatency"></script>
+    <script src="/app.js?v=20261225_v11_cfhttp_fix"></script>
     
-    <script type="module" src="/supabase-config.js?v=20261225_v10_lowlatency"></script>
+    <script type="module" src="/supabase-config.js?v=20261225_v11_cfhttp_fix"></script>
     <script src="/kjv-bible.js"></script>
     <script src="/bible-reader.js"></script>
     <script src="/ghs-hymns.js"></script>
