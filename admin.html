@@ -12,35 +12,35 @@
     <link rel="stylesheet" href="/src/admin.css">
 </head>
 <body>
+    <!-- Persistent Blurred Architectural Teal Backdrop Shared by Login & Console Cards -->
+    <div class="auth-backdrop-layer" aria-hidden="true">
+        <svg viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" class="backdrop-svg">
+            <defs>
+                <linearGradient id="bgTeal" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#135750"/>
+                    <stop offset="55%" stop-color="#1b6e65"/>
+                    <stop offset="100%" stop-color="#0d433e"/>
+                </linearGradient>
+                <radialGradient id="lampGlowBg1" cx="50%" cy="22%" r="45%">
+                    <stop offset="0%" stop-color="#58cfc1" stop-opacity="0.45"/>
+                    <stop offset="100%" stop-color="#155d56" stop-opacity="0"/>
+                </radialGradient>
+            </defs>
+            <rect width="1200" height="800" fill="url(#bgTeal)"/>
+            <rect width="1200" height="800" fill="url(#lampGlowBg1)"/>
+            <!-- Architectural beams & blurred studio shapes -->
+            <rect x="0" y="90" width="1200" height="18" fill="#0d403b" opacity="0.45"/>
+            <rect x="140" y="108" width="22" height="692" fill="#0d403b" opacity="0.35"/>
+            <rect x="980" y="108" width="28" height="692" fill="#0b3833" opacity="0.4"/>
+            <path d="M260,0 L420,180 L760,180 L920,0 Z" fill="#2a8b80" opacity="0.22"/>
+            <ellipse cx="470" cy="240" rx="65" ry="26" fill="#0b3531" opacity="0.65"/>
+            <ellipse cx="760" cy="290" rx="52" ry="20" fill="#0b3531" opacity="0.6"/>
+            <rect x="180" y="540" width="760" height="260" rx="12" fill="#09302c" opacity="0.55"/>
+        </svg>
+    </div>
+
     <!-- Unauthorized View: Template-Matched Split Wave Login / Register Gateway -->
     <div id="admin-auth-gate" class="auth-stage" aria-live="polite">
-        <!-- Soft blurred architectural teal ambient backdrop matching template -->
-        <div class="auth-backdrop-layer" aria-hidden="true">
-            <svg viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" class="backdrop-svg">
-                <defs>
-                    <linearGradient id="bgTeal" x1="0" y1="0" x2="1" y2="1">
-                        <stop offset="0%" stop-color="#135750"/>
-                        <stop offset="55%" stop-color="#1b6e65"/>
-                        <stop offset="100%" stop-color="#0d433e"/>
-                    </linearGradient>
-                    <radialGradient id="lampGlowBg1" cx="50%" cy="22%" r="45%">
-                        <stop offset="0%" stop-color="#58cfc1" stop-opacity="0.45"/>
-                        <stop offset="100%" stop-color="#155d56" stop-opacity="0"/>
-                    </radialGradient>
-                </defs>
-                <rect width="1200" height="800" fill="url(#bgTeal)"/>
-                <rect width="1200" height="800" fill="url(#lampGlowBg1)"/>
-                <!-- Architectural beams & blurred studio shapes -->
-                <rect x="0" y="90" width="1200" height="18" fill="#0d403b" opacity="0.45"/>
-                <rect x="140" y="108" width="22" height="692" fill="#0d403b" opacity="0.35"/>
-                <rect x="980" y="108" width="28" height="692" fill="#0b3833" opacity="0.4"/>
-                <path d="M260,0 L420,180 L760,180 L920,0 Z" fill="#2a8b80" opacity="0.22"/>
-                <ellipse cx="470" cy="240" rx="65" ry="26" fill="#0b3531" opacity="0.65"/>
-                <ellipse cx="760" cy="290" rx="52" ry="20" fill="#0b3531" opacity="0.6"/>
-                <rect x="180" y="540" width="760" height="260" rx="12" fill="#09302c" opacity="0.55"/>
-            </svg>
-        </div>
-
         <main class="wave-login-card" role="main">
             <!-- Left ~48% Panel: Teal Monochrome Atmospheric Studio / Sanctuary Scene -->
             <div class="wave-card-visual" aria-hidden="true">

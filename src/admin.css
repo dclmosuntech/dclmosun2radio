@@ -37,10 +37,6 @@ html, body {
     -webkit-font-smoothing: antialiased;
 }
 
-body.console-active {
-    background-color: var(--surface-bg);
-}
-
 /* ── PART 1: AUTHENTICATION GATE (TEMPLATE MATCH) ── */
 .auth-stage {
     position: relative;
@@ -471,14 +467,33 @@ body.console-active {
     }
 }
 
-/* ── PART 2: COHESIVE LIGHT-TEAL HQ CONSOLE (TEMPLATE MATCHED) ── */
-.hq-app {
+/* ── PART 2: COHESIVE LIGHT-TEAL HQ CONSOLE CARD (OVERLAID ON TEAL BACKDROP) ── */
+.hq-console-stage {
+    position: relative;
+    z-index: 2;
     min-height: 100vh;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 28px;
+}
+
+.hq-app {
+    width: 100%;
+    max-width: 1300px;
+    height: calc(100vh - 48px);
+    min-height: 600px;
+    max-height: 920px;
     background: var(--surface-bg);
     color: var(--text-main);
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: 0 28px 65px rgba(4, 24, 22, 0.45), 0 4px 18px rgba(0, 0, 0, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.16);
     display: grid;
     grid-template-columns: 230px 1fr;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: 1fr;
 }
 
 /* Sidebar */
@@ -490,9 +505,8 @@ body.console-active {
     display: flex;
     flex-direction: column;
     gap: 16px;
-    position: sticky;
-    top: 0;
-    height: 100vh;
+    position: relative;
+    height: 100%;
     overflow-y: auto;
     z-index: 30;
 }
@@ -669,6 +683,9 @@ body.console-active {
     display: flex;
     flex-direction: column;
     min-width: 0;
+    height: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
 }
 
 .hq-topbar {
@@ -1500,9 +1517,41 @@ body.console-active {
     }
 }
 
+@media (max-height: 660px) {
+    .hq-console-stage {
+        padding: 14px 18px;
+        align-items: stretch;
+    }
+
+    .hq-app {
+        height: auto;
+        min-height: calc(100vh - 28px);
+        max-height: none;
+    }
+
+    .hq-main-col {
+        height: auto;
+        overflow-y: visible;
+    }
+}
+
 @media (max-width: 860px) {
+    .hq-console-stage {
+        padding: 12px;
+        align-items: stretch;
+    }
+
     .hq-app {
         grid-template-columns: 1fr;
+        height: auto;
+        min-height: calc(100vh - 24px);
+        max-height: none;
+        border-radius: 16px;
+    }
+
+    .hq-main-col {
+        height: auto;
+        overflow-y: visible;
     }
 
     .hq-sidebar {
@@ -1510,6 +1559,7 @@ body.console-active {
         left: -260px;
         top: 0;
         bottom: 0;
+        height: 100vh;
         width: 245px;
         transition: left 0.22s ease;
         box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
