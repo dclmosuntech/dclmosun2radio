@@ -1167,10 +1167,18 @@ function renderAudioWorkspace(canvas, options = {}) {
     const rawAnnounce = isLive
         ? (consoleState.liveAudio?.speaker || consoleState.liveAudio?.announcement || 'Pastor W.F. Kumuyi')
         : (staged?.suggestedSpeaker || consoleState.liveAudio?.speaker || consoleState.liveAudio?.announcement || 'Pastor W.F. Kumuyi');
+    const rawBanner = isLive
+        ? (consoleState.liveAudio?.bannerUrl || '')
+        : (staged?.suggestedBannerUrl || consoleState.liveAudio?.bannerUrl || '');
+
+    let selectedBannerUrl = (rawBanner || '').trim();
+    const isDataBanner = selectedBannerUrl.startsWith('data:');
 
     const currentUrl = escapeHtml(rawUrl);
     const currentAnnounce = escapeHtml(rawAnnounce);
     const currentTitle = escapeHtml(rawTitle);
+    const previewBannerSrc = escapeHtml(selectedBannerUrl || '/dclm logo.png');
+    const urlInputBanner = isDataBanner ? '' : escapeHtml(selectedBannerUrl);
     const presetTitles = [
         'Sunday Worship Service',
         'Monday Bible Study',
@@ -1235,13 +1243,36 @@ function renderAudioWorkspace(canvas, options = {}) {
                         <input type="text" id="canvas-audio-announcement" class="hq-input" value="${currentAnnounce}" placeholder="e.g. Pastor W.F. Kumuyi">
                     </div>
                 </div>
+                <div class="hq-banner-editor">
+                    <div class="hq-label-row" style="margin-bottom:10px;">
+                        <label class="hq-label" for="canvas-audio-banner-file">Live Broadcast Flyer / Banner Image <span style="font-weight:500;color:#64748b;">(Shown only while live; 24/7 radio keeps default DCLM logo)</span></label>
+                        <button type="button" id="reset-audio-banner-btn" class="hq-inline-edit-btn">
+                            <i class="fa-solid fa-rotate-left"></i> Use Default Logo
+                        </button>
+                    </div>
+                    <div class="hq-banner-editor-grid">
+                        <img id="canvas-audio-banner-preview" src="${previewBannerSrc}" alt="Live Broadcast Flyer Preview" class="hq-banner-preview-thumb" onerror="this.onerror=null;this.src='/dclm logo.png';">
+                        <div class="hq-banner-editor-controls">
+                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                <label for="canvas-audio-banner-file" class="hq-inline-edit-btn" style="padding:6px 12px;cursor:pointer;">
+                                    <i class="fa-solid fa-image"></i> Upload Flyer / Program Image
+                                </label>
+                                <input type="file" id="canvas-audio-banner-file" accept="image/*" style="display:none;">
+                                <span id="canvas-audio-banner-badge" style="font-size:11.5px;color:#0f766e;font-weight:600;">
+                                    ${selectedBannerUrl ? (isDataBanner ? 'Custom flyer uploaded' : 'Custom flyer URL active') : 'Default 24/7 DCLM Logo'}
+                                </span>
+                            </div>
+                            <input type="text" id="canvas-audio-banner-url" class="hq-input" value="${urlInputBanner}" placeholder="${isDataBanner ? 'Uploaded flyer active (paste URL to replace or click Use Default Logo)' : 'Optional: paste an image URL or upload a flyer above'}">
+                        </div>
+                    </div>
+                </div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:4px;">
                     <button type="submit" class="btn-pill-teal">
                         <i class="fa-solid fa-tower-broadcast"></i> ${isLive ? 'Re-Sync &amp; Publish Live Audio' : 'Confirm &amp; Go Live (All Devices)'}
                     </button>
                     ${isLive ? `
                         <button type="button" id="update-live-title-btn" class="btn-pill-mint">
-                            <i class="fa-solid fa-pen-to-square"></i> Update Program Title Only (Zero Drop)
+                            <i class="fa-solid fa-pen-to-square"></i> Update Title &amp; Banner Only (Zero Drop)
                         </button>
                     ` : ''}
                     <button type="button" id="force-kill-audio-btn" class="btn-pill-danger">
@@ -1252,14 +1283,61 @@ function renderAudioWorkspace(canvas, options = {}) {
 
             <div class="hq-guide-box">
                 <div style="font-weight:700;"><i class="fa-solid fa-sliders"></i> Multi-Device &amp; Studio Workflow</div>
-                <div><strong>1. Local Studio PC (START_RADIO_STUDIO.bat):</strong> Opens vMix/BUTT &amp; stages the Cloudflare tunnel here for title review before going live.</div>
+                <div><strong>1. Local Studio PC (START_RADIO_STUDIO.bat):</strong> Opens vMix/BUTT &amp; stages the Cloudflare tunnel here for title &amp; banner review before going live.</div>
                 <div><strong>2. Streaming from Another Admin Laptop/Phone:</strong> Either clone/run <code>START_RADIO_STUDIO.bat</code> on a second Windows broadcast laptop, OR paste any public Icecast/Zeno/Audio stream URL directly above from anywhere and publish.</div>
-                <div><strong>3. Zero-Drop Title Edits:</strong> Use <b>Edit Title</b> &amp; <b>Update Program Title Only</b> while live to correct or change the service name without disconnecting listeners.</div>
+                <div><strong>3. Zero-Drop Title &amp; Banner Edits:</strong> Use <b>Edit Title</b>, <b>Upload Flyer</b>, and <b>Update Title &amp; Banner Only</b> while live to swap program artwork/titles without disconnecting listeners.</div>
             </div>
         </div>
     `;
 
     bindBackToDashButtons(canvas);
+
+    const bannerPreviewEl = document.getElementById('canvas-audio-banner-preview');
+    const bannerBadgeEl = document.getElementById('canvas-audio-banner-badge');
+    const bannerUrlInputEl = document.getElementById('canvas-audio-banner-url');
+    const bannerFileInputEl = document.getElementById('canvas-audio-banner-file');
+
+    const syncBannerPreviewUi = (statusLabel) => {
+        if (bannerPreviewEl) {
+            bannerPreviewEl.src = selectedBannerUrl || '/dclm logo.png';
+        }
+        if (bannerBadgeEl) {
+            bannerBadgeEl.textContent = statusLabel || (selectedBannerUrl ? 'Custom live flyer active' : 'Default 24/7 DCLM Logo');
+        }
+    };
+
+    bannerFileInputEl?.addEventListener('change', async (ev) => {
+        const file = ev.target.files?.[0];
+        if (!file) return;
+        syncBannerPreviewUi('Compressing flyer image...');
+        try {
+            selectedBannerUrl = await compressBannerImage(file);
+            if (bannerUrlInputEl) {
+                bannerUrlInputEl.value = '';
+                bannerUrlInputEl.placeholder = 'Uploaded flyer ready (paste URL to replace or click Use Default Logo)';
+            }
+            syncBannerPreviewUi('Custom flyer uploaded');
+        } catch (err) {
+            alert('Could not process selected image: ' + err.message);
+            syncBannerPreviewUi();
+        }
+    });
+
+    bannerUrlInputEl?.addEventListener('input', (ev) => {
+        const typed = ev.target.value.trim();
+        selectedBannerUrl = typed;
+        syncBannerPreviewUi(typed ? 'Custom flyer URL set' : 'Default 24/7 DCLM Logo');
+    });
+
+    document.getElementById('reset-audio-banner-btn')?.addEventListener('click', () => {
+        selectedBannerUrl = '';
+        if (bannerFileInputEl) bannerFileInputEl.value = '';
+        if (bannerUrlInputEl) {
+            bannerUrlInputEl.value = '';
+            bannerUrlInputEl.placeholder = 'Optional: paste an image URL or upload a flyer above';
+        }
+        syncBannerPreviewUi('Default 24/7 DCLM Logo');
+    });
 
     const titleInputEl = document.getElementById('canvas-audio-title');
     const focusTitleInput = () => {
@@ -1300,7 +1378,7 @@ function renderAudioWorkspace(canvas, options = {}) {
 
         const wsUrl = deriveWsUrlFromAudioUrl(url);
         btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating Title...';
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating Title & Banner...';
         try {
             const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
             const payload = {
@@ -1309,6 +1387,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                 wsUrl,
                 title,
                 speaker,
+                bannerUrl: selectedBannerUrl,
                 announcement: speaker,
                 isLive: true,
                 lastUpdated: new Date().toISOString(),
@@ -1328,6 +1407,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                         startedAt: Date.now(),
                         title,
                         speaker,
+                        bannerUrl: selectedBannerUrl,
                         audioUrl: url,
                         wsUrl,
                         duration: 999999
@@ -1340,13 +1420,13 @@ function renderAudioWorkspace(canvas, options = {}) {
 
             consoleState.liveAudio = payload;
             updateTopbarStatus();
-            alert(`Program Title updated to "${title}" seamlessly across all listeners!`);
+            alert(`Live Title & Banner updated ("${title}") seamlessly across all listeners!`);
             renderAudioWorkspace(canvas);
         } catch (err) {
-            alert('Title update failed: ' + err.message);
+            alert('Update failed: ' + err.message);
         } finally {
             btn.disabled = false;
-            btn.innerHTML = '<i class="fa-solid fa-pen-to-square"></i> Update Program Title Only (Zero Drop)';
+            btn.innerHTML = '<i class="fa-solid fa-pen-to-square"></i> Update Title & Banner Only (Zero Drop)';
         }
     });
 
@@ -1368,6 +1448,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                 wsUrl,
                 title,
                 speaker,
+                bannerUrl: selectedBannerUrl,
                 announcement: speaker,
                 isLive: true,
                 lastUpdated: new Date().toISOString(),
@@ -1389,6 +1470,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                     startedAt: Date.now(),
                     title,
                     speaker,
+                    bannerUrl: selectedBannerUrl,
                     audioUrl: url,
                     wsUrl,
                     duration: 999999
@@ -1406,6 +1488,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                     wsUrl,
                     title,
                     speaker,
+                    bannerUrl: selectedBannerUrl,
                     publishedAt: new Date().toISOString()
                 },
                 last_updated: new Date().toISOString()
@@ -1477,6 +1560,7 @@ async function setAudioStreamOffline() {
         const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
         const payload = {
             audioUrl: '',
+            bannerUrl: '',
             isLive: false,
             announcement: 'DCLM OSUN 2 HQ Audio Feed Offline.',
             lastUpdated: new Date().toISOString(),

@@ -14,11 +14,11 @@ const ICECAST_HOST = '127.0.0.1';
 const ICECAST_PORT = 8000;
 const PROXY_PORT = 8001;
 
-// Tuned at 64 kbps (8 KB/s): 12 KB = ~1.5s HTTP startup cushion; 3 KB = ~0.38s WebSocket ultra-low-latency cushion
-const HTTP_BURST_BYTES = 12288;
-const WS_BURST_BYTES = 3072;
-const MAX_HTTP_BACKLOG = 2097152; // 2 MB tolerance before reaping dead HTTP socket
-const MAX_WS_BACKLOG = 524288;    // 512 KB tolerance before cycling stalled WS client
+// Tuned at 64 kbps (8 KB/s): 6 KB = ~0.75s HTTP startup cushion; 2 KB = ~0.25s WebSocket sub-second startup
+const HTTP_BURST_BYTES = 6144;
+const WS_BURST_BYTES = 2048;
+const MAX_HTTP_BACKLOG = 131072; // 128 KB (~16s) tolerance before dropping stalled HTTP socket
+const MAX_WS_BACKLOG = 65536;    // 64 KB (~8s) tolerance before cycling stalled WS client
 
 const httpListeners = new Set();
 const wsListeners = new Set();
@@ -26,7 +26,7 @@ const wsListeners = new Set();
 const mp3Parser = new Mp3FrameParser();
 const httpBurst = new FrameBurstRing(HTTP_BURST_BYTES);
 const wsBurst = new FrameBurstRing(WS_BURST_BYTES);
-const hlsSegmenter = new HlsAudioSegmenter({ targetSec: 1.4, maxRetained: 12, playlistWindow: 4 });
+const hlsSegmenter = new HlsAudioSegmenter({ targetSec: 0.75, maxRetained: 16, playlistWindow: 3 });
 
 let upstreamActive = false;
 let upstreamContentType = 'audio/mpeg';

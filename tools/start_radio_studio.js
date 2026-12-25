@@ -194,9 +194,10 @@ async function upsertAppSetting(key, value) {
     });
 }
 
-async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speaker) {
+async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speaker, bannerUrl = '') {
     const finalTitle = (title || DEFAULT_PROGRAM_TITLE).trim();
     const finalSpeaker = (speaker || DEFAULT_SPEAKER_NAME).trim();
+    const finalBanner = (bannerUrl || '').trim();
     const hostLabel = `Radio Studio (${os.hostname()})`;
 
     try {
@@ -206,6 +207,7 @@ async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speak
                 title: finalTitle,
                 isLive: true,
                 speaker: finalSpeaker,
+                bannerUrl: finalBanner,
                 audioUrl: fullStreamUrl,
                 wsUrl: fullWsUrl,
                 updatedBy: hostLabel,
@@ -215,6 +217,7 @@ async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speak
             upsertAppSetting('radio_broadcast', {
                 title: finalTitle,
                 speaker: finalSpeaker,
+                bannerUrl: finalBanner,
                 audioUrl: fullStreamUrl,
                 wsUrl: fullWsUrl,
                 duration: 999999,
@@ -227,6 +230,7 @@ async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speak
                 wsUrl: fullWsUrl,
                 title: finalTitle,
                 speaker: finalSpeaker,
+                bannerUrl: finalBanner,
                 hostName: os.hostname(),
                 publishedAt: new Date().toISOString()
             })
@@ -234,7 +238,7 @@ async function publishLiveAudioToSupabase(fullStreamUrl, fullWsUrl, title, speak
 
         if (r1.ok && r2.ok) {
             echo('✅ LIVE STREAM ACTIVE & SYNCED TO ALL LISTENER DEVICES!');
-            echo(`   Edit the title anytime in /admin -> Audio Studio without dropping listeners.\n`);
+            echo(`   Edit the title or banner anytime in /admin -> Audio Studio without dropping listeners.\n`);
         } else {
             echo(`⚠️ Supabase sync status: live_audio=${r1.status}, radio_broadcast=${r2.status}`);
         }
@@ -254,7 +258,8 @@ async function stageStreamToSupabase(fullStreamUrl, fullWsUrl) {
                 fullStreamUrl,
                 fullWsUrl,
                 existingLive.title || DEFAULT_PROGRAM_TITLE,
-                existingLive.speaker || existingLive.announcement || DEFAULT_SPEAKER_NAME
+                existingLive.speaker || existingLive.announcement || DEFAULT_SPEAKER_NAME,
+                existingLive.bannerUrl || ''
             );
             return { alreadyLive: true };
         }
@@ -265,6 +270,7 @@ async function stageStreamToSupabase(fullStreamUrl, fullWsUrl) {
             wsUrl: fullWsUrl,
             suggestedTitle: existingLive?.title || DEFAULT_PROGRAM_TITLE,
             suggestedSpeaker: existingLive?.speaker || existingLive?.announcement || DEFAULT_SPEAKER_NAME,
+            suggestedBannerUrl: existingLive?.bannerUrl || '',
             hostName: os.hostname(),
             detectedAt: new Date().toISOString()
         });

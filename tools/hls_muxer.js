@@ -158,9 +158,9 @@ function buildAudioPesPackets(audioPayload, pts90k, pcrCounterRef, includePcr) {
 
 export class HlsAudioSegmenter {
     constructor(options = {}) {
-        this.targetSec = options.targetSec || 1.5;
-        this.maxRetained = options.maxRetained || 10;
-        this.playlistWindow = options.playlistWindow || 4;
+        this.targetSec = options.targetSec || 0.75;
+        this.maxRetained = options.maxRetained || 16;
+        this.playlistWindow = options.playlistWindow || 3;
         this.sessionId = Math.random().toString(36).slice(2, 8);
 
         this.reset();
@@ -255,7 +255,7 @@ export class HlsAudioSegmenter {
         const visible = this.segments.slice(-this.playlistWindow);
         if (visible.length === 0) return null;
 
-        const targetDuration = Math.max(2, Math.ceil(Math.max(...visible.map((s) => s.durationSec))));
+        const targetDuration = Math.max(1, Math.ceil(Math.max(...visible.map((s) => s.durationSec))));
         const lines = [
             '#EXTM3U',
             '#EXT-X-VERSION:3',

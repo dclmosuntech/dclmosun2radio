@@ -664,6 +664,50 @@ function isAppleIosDevice() {
     return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
 }
 
+function updateRadioFlyerBanner(explicitBannerUrl = null, explicitLive = null) {
+    const img = document.getElementById("radio-flyer-img");
+    if (!img) return;
+
+    const liveSettings = window._liveAudioSettings;
+    const isLive = explicitLive !== null
+        ? Boolean(explicitLive)
+        : Boolean(liveSettings?.audioUrl && liveSettings?.audioUrl.trim().length > 0 && liveSettings?.isLive === true);
+
+    const isOnDemand = window.currentPlaybackMode === 'library' || window.currentPlaybackMode === 'playlist';
+    const rawBanner = explicitBannerUrl !== null
+        ? (explicitBannerUrl || '').trim()
+        : ((liveSettings?.bannerUrl || '').trim());
+
+    const shouldShowCustom = isLive && !isOnDemand && rawBanner.length > 0;
+    const targetSrc = shouldShowCustom ? rawBanner : '/dclm logo.png';
+
+    if (!img.dataset.hasErrorFallback) {
+        img.dataset.hasErrorFallback = '1';
+        img.addEventListener('error', () => {
+            if (!img.getAttribute('src')?.includes('dclm logo.png')) {
+                img.src = '/dclm logo.png';
+                img.style.objectFit = 'contain';
+                img.style.maxHeight = '';
+            }
+        });
+    }
+
+    if (img.getAttribute('src') !== targetSrc && img.src !== targetSrc) {
+        img.src = targetSrc;
+    }
+
+    if (shouldShowCustom) {
+        img.alt = liveSettings?.title || 'Live Broadcast Banner';
+        img.style.objectFit = 'cover';
+        img.style.maxHeight = '260px';
+    } else {
+        img.alt = 'DCLM OSUN 2 Logo';
+        img.style.objectFit = 'contain';
+        img.style.maxHeight = '';
+    }
+}
+window.updateRadioFlyerBanner = updateRadioFlyerBanner;
+
 function getPlayerBufferedAheadSec(player) {
     if (!player || !player.buffered || player.buffered.length === 0) return null;
     const nowTime = player.currentTime || 0;
@@ -682,22 +726,47 @@ function applyLiveAdaptiveRateLock(player, isWsMse) {
     const ahead = getPlayerBufferedAheadSec(player);
     if (ahead === null) return;
 
-    // Gentle psychoacoustic speed steering keeps buffer cushion at ~1.0-2.0s with zero clicks or hard skips
-    if (isWsMse) {
-        if (ahead > 4.8) {
-            player.playbackRate = 1.07;
-        } else if (ahead > 2.4) {
-            player.playbackRate = 1.035;
-        } else if (ahead < 0.45 && player.readyState < 4) {
-            player.playbackRate = 0.96;
+    const engine = window._liveAudioEngine;
+    const canSnapSeek = isWsMse || (engine?.mode === 'hls' && !_radioHlsInstance);
+
+    if (canSnapSeek) {
+        // Hard live-edge lock: if phone drifted > 4s behind after backgrounding/blip, jump straight to 0.9s behind live edge
+        if (ahead > 4.0 && player.buffered && player.buffered.length > 0) {
+            try {
+                const bufEnd = player.buffered.end(player.buffered.length - 1);
+                player.currentTime = Math.max(0, bufEnd - 0.95);
+                player.playbackRate = 1.0;
+                return;
+            } catch (e) {}
+        }
+        if (ahead > 2.0) {
+            player.playbackRate = 1.06;
+        } else if (ahead > 1.3) {
+            player.playbackRate = 1.025;
+        } else if (ahead < 0.35 && player.readyState < 4) {
+            player.playbackRate = 0.97;
         } else if (player.playbackRate !== 1.0) {
             player.playbackRate = 1.0;
         }
     } else {
-        if (ahead > 5.0) {
-            player.playbackRate = 1.055;
-        } else if (ahead > 2.6) {
-            player.playbackRate = 1.025;
+        // Progressive HTTP /live lag protection: accelerate catchup at 1.10x or soft-reset if queued > 6.5s behind live
+        if (ahead > 6.5) {
+            player._httpLagTicks = (player._httpLagTicks || 0) + 1;
+            if (player._httpLagTicks >= 4 && engine?.httpUrl) {
+                player._httpLagTicks = 0;
+                console.warn(`[Live Engine] Progressive HTTP lagged ${ahead.toFixed(1)}s behind live — snapping to live edge...`);
+                window._forceLiveReconnect = true;
+                startHttpProgressiveLive(player, engine.httpUrl);
+                return;
+            }
+        } else {
+            player._httpLagTicks = 0;
+        }
+
+        if (ahead > 3.2) {
+            player.playbackRate = 1.10;
+        } else if (ahead > 1.8) {
+            player.playbackRate = 1.04;
         } else if (ahead < 0.35 && player.readyState < 4) {
             player.playbackRate = 0.97;
         } else if (player.playbackRate !== 1.0) {
@@ -928,7 +997,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
 
             if (!startedPlayback && window.isAudioPlaying) {
                 const ahead = getPlayerBufferedAheadSec(player);
-                if (ahead !== null && ahead >= 0.30) {
+                if (ahead !== null && ahead >= 0.20) {
                     startedPlayback = true;
                     player.play().catch(err => {
                         console.warn("[Live Engine] MSE play waiting for interaction:", err);
@@ -972,7 +1041,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
             sb.addEventListener('updateend', () => {
                 if (!startedPlayback && window.isAudioPlaying) {
                     const ahead = getPlayerBufferedAheadSec(player);
-                    if (ahead !== null && ahead >= 0.30) {
+                    if (ahead !== null && ahead >= 0.20) {
                         startedPlayback = true;
                         player.play().catch((err) => {
                             console.warn("[Live Engine] MSE play waiting for interaction:", err);
@@ -1038,16 +1107,17 @@ function startStudioHlsLive(player, cleanUrl, hlsUrl) {
     const useNativeHls = isAppleIosDevice() && nativeAppleHls;
 
     if (!useNativeHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
-        console.log("[Live Engine] Initializing adaptive HLS audio stream:", hlsUrl);
+        console.log("[Live Engine] Initializing ultra-low-latency HLS audio stream:", hlsUrl);
         _radioHlsInstance = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
-            liveSyncDurationCount: 2,
-            liveMaxLatencyDurationCount: 5,
-            maxBufferLength: 8,
-            maxMaxBufferLength: 18,
-            manifestLoadingMaxRetry: 1,
-            manifestLoadingRetryDelay: 600,
+            liveSyncDurationCount: 1,
+            liveMaxLatencyDurationCount: 3,
+            maxLiveSyncPlaybackRate: 1.15,
+            maxBufferLength: 4,
+            maxMaxBufferLength: 8,
+            manifestLoadingMaxRetry: 2,
+            manifestLoadingRetryDelay: 500,
         });
         _radioHlsInstance.loadSource(hlsUrl);
         _radioHlsInstance.attachMedia(player);
@@ -1091,6 +1161,10 @@ function startStudioHlsLive(player, cleanUrl, hlsUrl) {
         player.addEventListener('error', onNativeErr, { once: true });
         player.src = playHls;
         player.load();
+        player._liveLatencyMonitor = setInterval(() => {
+            if (!window.isAudioPlaying || player.paused || player.playbackMode !== 'live') return;
+            applyLiveAdaptiveRateLock(player, false);
+        }, 700);
         const p = player.play();
         if (p !== undefined) {
             p.then(() => {
@@ -1281,6 +1355,7 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
     const radioSpeaker = document.getElementById("radio-player-speaker");
     if (radioTitle) radioTitle.textContent = title.toUpperCase();
     if (radioSpeaker) radioSpeaker.textContent = subtext;
+    updateRadioFlyerBanner();
 
     if (audioBar) audioBar.classList.add("visible");
     isAudioPlaying = true;
@@ -2091,6 +2166,7 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
     const currentSpeaker = document.getElementById("current-track-speaker");
     if (currentTitle) currentTitle.textContent = formattedTitle;
     if (currentSpeaker) currentSpeaker.textContent = formattedSpeaker;
+    updateRadioFlyerBanner();
 
     const shouldPlay = isAudioPlaying || forcePlay;
     

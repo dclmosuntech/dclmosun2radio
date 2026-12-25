@@ -726,7 +726,10 @@ function applyAudioSettingsUI(value) {
     window._liveAudioSettings = value || { audioUrl: '', isLive: false };
     const isLive = Boolean(value?.audioUrl && value?.audioUrl.trim().length > 0 && value?.isLive === true);
     
-    // Update live banner in radio UI
+    // Update live banner & flyer image in radio UI
+    if (window.updateRadioFlyerBanner) {
+        window.updateRadioFlyerBanner(isLive ? (value?.bannerUrl || '') : '', isLive);
+    }
     const liveStatusBanner = document.getElementById("radio-live-status-banner");
     if (liveStatusBanner) {
         if (isLive) {
@@ -1481,9 +1484,10 @@ function updateAllPlayerLabels(title, speaker) {
     if (bTitle) bTitle.textContent = formattedTitle;
     if (bSpeaker) bSpeaker.textContent = formattedSpeaker;
 
-    // 3. Ensure sticky bottom player bar is displayed
+    // 3. Sticky Bottom Audio Player Bar Labels & Live Banner
     const bBar = document.getElementById("global-audio-bar");
     if (bBar) bBar.style.display = "flex";
+    if (window.updateRadioFlyerBanner) window.updateRadioFlyerBanner();
 }
 
 // ── Global Radio Player Functions ──
