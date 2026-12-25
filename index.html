@@ -1233,7 +1233,8 @@
                             (function() {
                                 const _defaultTracks = [
                                     { id: 2, title: "THINGS ARE NOT THE SAME ANYMORE", speaker: "DLSO CHOIR", duration: 660, audio_url: "/audio/radio_track_2.mp3", created_at: "2026-06-14T11:51:12.705472+00:00" },
-                                    { id: 3, title: "THATS ENOUGH", speaker: "DLCF CHOIR", duration: 368, audio_url: "/audio/radio_track_3.mp3", created_at: "2026-08-29T15:19:45.13627+00:00" }
+                                    { id: 3, title: "THATS ENOUGH", speaker: "DLCF CHOIR", duration: 368, audio_url: "/audio/radio_track_3.mp3", created_at: "2026-08-29T15:19:45.13627+00:00" },
+                                    { id: 4, title: "GBA MBA DELE", speaker: "ADULT CHOIR", duration: 180, audio_url: "", created_at: "2026-09-28T15:05:47.273708+00:00" }
                                 ];
                                 let _tracks = _defaultTracks;
                                 try {
@@ -1241,7 +1242,7 @@
                                     if (_raw) {
                                         const _parsed = JSON.parse(_raw);
                                         if (Array.isArray(_parsed) && _parsed.length > 0) {
-                                            const isStale = _parsed.some(t => (t.id == 2 && t.duration !== 660) || (t.id == 3 && t.duration !== 368));
+                                            const isStale = _parsed.some(t => (t.id == 2 && t.duration !== 660) || (t.id == 3 && t.duration !== 368)) || _parsed.length < 3;
                                             if (!isStale) _tracks = _parsed;
                                             else localStorage.removeItem('dclm_radio_metadata_cache');
                                         }
@@ -1312,7 +1313,7 @@
                         </button>
 
                         <!-- Big Circular Play Button -->
-                        <button id="radio-play-btn" onclick="window.toggleRadioAudio()" style="width: 66px; height: 66px; border-radius: 50%; background: linear-gradient(135deg, #a855f7, #6b21a8); border: none; color: #ffffff; font-size: 24px; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px rgba(168, 85, 247, 0.35); transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); outline: none;" onmouseover="this.style.transform='scale(1.08)';" onmouseout="this.style.transform='scale(1)';">
+                        <button id="radio-play-btn" onclick="window.toggleRadioCardPlay ? window.toggleRadioCardPlay() : window.toggleRadioAudio()" style="width: 66px; height: 66px; border-radius: 50%; background: linear-gradient(135deg, #a855f7, #6b21a8); border: none; color: #ffffff; font-size: 24px; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px rgba(168, 85, 247, 0.35); transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); outline: none;" onmouseover="this.style.transform='scale(1.08)';" onmouseout="this.style.transform='scale(1)';">
                             <i class="fa-solid fa-play" style="margin-left: 3px;"></i>
                         </button>
 
@@ -1400,11 +1401,17 @@
                     if (player && !player.paused) {
                         if (card) card.classList.add("is-playing");
                         if (wave) wave.classList.add("playing");
-                        if (playIcon) playIcon.className = "fa-solid fa-pause";
+                        if (playIcon) {
+                            playIcon.className = "fa-solid fa-pause";
+                            playIcon.style.marginLeft = "0px";
+                        }
                     } else {
                         if (card) card.classList.remove("is-playing");
                         if (wave) wave.classList.remove("playing");
-                        if (playIcon) playIcon.className = "fa-solid fa-play";
+                        if (playIcon) {
+                            playIcon.className = "fa-solid fa-play";
+                            playIcon.style.marginLeft = "3px";
+                        }
                     }
                 }
                 
@@ -1452,13 +1459,20 @@
                     const icon = document.getElementById("radio-resync-icon");
                     if (icon) icon.classList.add("fa-spin");
                     
+                    const player = document.getElementById("global-radio-player");
+                    const isLive = Boolean(window._liveAudioSettings?.audioUrl && window._liveAudioSettings?.audioUrl.trim().length > 0 && window._liveAudioSettings?.isLive === true);
+                    window.currentPlaybackMode = isLive ? 'live' : 'radio';
+                    if (player) player.playbackMode = window.currentPlaybackMode;
+                    window._forceLiveReconnect = true;
+                    window._forceRadioHardSync = true;
+
                     if (window.syncPlayerWithGlobalBroadcast) {
-                        window.syncPlayerWithGlobalBroadcast();
+                        window.syncPlayerWithGlobalBroadcast(true);
                     }
                     
                     setTimeout(() => {
                         if (icon) icon.classList.remove("fa-spin");
-                    }, 1000);
+                    }, 900);
                 };
 
                 window.shareRadioStream = function() {
@@ -1475,9 +1489,14 @@
                     const player = document.getElementById("global-radio-player");
                     if (player) {
                         player.addEventListener("play", updateRadioUIState);
-                        player.addEventListener("pause", updateRadioUIState);
+                        player.addEventListener("pause", () => {
+                            const radioBtn = document.getElementById("radio-play-btn");
+                            if (radioBtn) radioBtn.removeAttribute("data-loading");
+                            updateRadioUIState();
+                        });
                         player.addEventListener("loadedmetadata", updateRadioUIState);
                         player.addEventListener("waiting", () => {
+                            if (player.paused) return;
                             const radioBtn = document.getElementById("radio-play-btn");
                             if (radioBtn) {
                                 radioBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin" style="font-size: 26px; color: #ffffff;"></i>';
@@ -1487,24 +1506,24 @@
                             if (globalBtn) globalBtn.className = "fa-solid fa-circle-notch fa-spin play-btn";
                         });
                         player.addEventListener("playing", () => {
-                            updateRadioUIState();
                             const radioBtn = document.getElementById("radio-play-btn");
                             if (radioBtn) {
-                                radioBtn.innerHTML = '<i class="fa-solid fa-pause"></i>';
                                 radioBtn.removeAttribute("data-loading");
+                                radioBtn.innerHTML = '<i class="fa-solid fa-pause"></i>';
                             }
                             const globalBtn = document.getElementById("global-play-btn");
                             if (globalBtn) globalBtn.className = "fa-solid fa-pause play-btn";
+                            updateRadioUIState();
                         });
                         player.addEventListener("error", () => {
-                            updateRadioUIState();
                             const radioBtn = document.getElementById("radio-play-btn");
                             if (radioBtn) {
-                                radioBtn.innerHTML = '<i class="fa-solid fa-play" style="margin-left: 3px;"></i>';
                                 radioBtn.removeAttribute("data-loading");
+                                radioBtn.innerHTML = '<i class="fa-solid fa-play" style="margin-left: 3px;"></i>';
                             }
                             const globalBtn = document.getElementById("global-play-btn");
                             if (globalBtn) globalBtn.className = "fa-solid fa-play play-btn";
+                            updateRadioUIState();
                         });
                         player.addEventListener("volumechange", () => {
                             const slider = document.getElementById("radio-volume-slider");
@@ -1777,7 +1796,7 @@
         </div>
         <div class="player-controls" onclick="event.stopPropagation();">
             <i class="fa-solid fa-xmark close-player-btn" onclick="event.stopPropagation(); closeAudioBar()"></i>
-            <i class="fa-solid fa-play play-btn" id="global-play-btn" onclick="event.stopPropagation(); window.toggleRadioAudio()"></i>
+            <i class="fa-solid fa-play play-btn" id="global-play-btn" onclick="event.stopPropagation(); window.toggleSermonAudio ? window.toggleSermonAudio() : window.toggleRadioAudio()"></i>
         </div>
     </div>
 

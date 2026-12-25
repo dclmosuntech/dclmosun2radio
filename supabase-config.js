@@ -775,6 +775,7 @@ function applyAudioSettingsUI(value) {
     // If live stream went offline AND player is attached to live stream: force socket abort & switch to 24/7 playlist
     if (!isLive && isCurrentlyLiveUrl) {
         console.log("[DCLM Radio] Live broadcast ended — closing live stream socket & resuming 24/7 playlist.");
+        if (window.stopLiveAudioEngine) window.stopLiveAudioEngine();
         if (player) {
             player.pause();
             player.removeAttribute('src');
@@ -788,14 +789,18 @@ function applyAudioSettingsUI(value) {
     } else if (isLive) {
         const liveUrl = (value.audioUrl || '').trim();
         const cleanLiveUrl = liveUrl.split('?')[0];
-        const isAlreadyPlayingThisLive = currentSrc.includes(cleanLiveUrl) && !player.paused;
+        const liveEngineUrl = (window._liveAudioEngine?.httpUrl || '').split('?')[0];
+        const activeTargetSrc = currentSrc || liveEngineUrl;
+        const isAlreadyPlayingThisLive = (activeTargetSrc.includes(cleanLiveUrl) || (liveEngineUrl && liveEngineUrl === cleanLiveUrl)) && !player.paused;
 
-        // If user is actively listening to RADIO and NOT yet on this exact live stream, switch immediately:
-        const isRadioMode = player?.playbackMode === 'radio' || window.currentPlaybackMode === 'radio' || !player?.playbackMode;
-        if (!isAlreadyPlayingThisLive && (window.isAudioPlaying || (player && !player.paused)) && isRadioMode) {
-            console.log("[DCLM Radio] 🔴 Live broadcast started! Seamlessly transitioning active radio listener to live stream:", liveUrl);
+        // Switch immediately if listener is on Radio OR an older Live URL (e.g. studio tunnel reconnected), never interrupting Library/Playlist
+        const isOnDemand = player?.playbackMode === 'library' || window.currentPlaybackMode === 'library' || player?.playbackMode === 'playlist' || window.currentPlaybackMode === 'playlist';
+        const isBroadcastMode = !isOnDemand && (player?.playbackMode === 'radio' || window.currentPlaybackMode === 'radio' || player?.playbackMode === 'live' || window.currentPlaybackMode === 'live' || !player?.playbackMode);
+        if (!isAlreadyPlayingThisLive && (window.isAudioPlaying || (player && !player.paused)) && isBroadcastMode) {
+            console.log("[DCLM Radio] 🔴 Live broadcast online/updated! Seamlessly transitioning active radio listener to live stream:", liveUrl);
+            window._forceLiveReconnect = true;
             if (window.playAudioStream) {
-                window.playAudioStream(liveUrl, value.title || "DCLM OSUN II LIVE BROADCAST", value.speaker || "Osun State HQ Pulpit", 'live');
+                window.playAudioStream(liveUrl, value.title || "DCLM OSUN II LIVE BROADCAST", value.speaker || "Osun State HQ Pulpit", 'live', 'live');
             } else if (window.syncPlayerWithGlobalBroadcast) {
                 window.syncPlayerWithGlobalBroadcast(true);
             }
@@ -825,8 +830,10 @@ setInterval(() => {
 
     if (!isLive) {
         const currentSrc = player.src || player.originalSrc || '';
-        if (isLiveStreamUrl(currentSrc, player.currentPlayingTrackId)) {
+        const isLiveAttached = isLiveStreamUrl(currentSrc, player.currentPlayingTrackId) || Boolean(window._liveAudioEngine?.active);
+        if (isLiveAttached) {
             console.warn("[DCLM Watchdog] 🚨 Live stream socket active while broadcast is OFFLINE! Force disconnecting socket and switching to 24/7 playlist.");
+            if (window.stopLiveAudioEngine) window.stopLiveAudioEngine();
             player.pause();
             player.removeAttribute('src');
             player.load();
@@ -837,16 +844,18 @@ setInterval(() => {
             }
         }
     } else {
-        // Live stream is ONLINE: If user is actively listening to radio, ensure player is attached to live stream, not 24/7 playlist!
+        // Live stream is ONLINE: If user is actively listening to radio or outdated live feed, ensure player is attached to latest live stream!
         const liveUrl = (liveAudio.audioUrl || '').trim();
         const cleanLiveUrl = liveUrl.split('?')[0];
         const currentSrc = player.src || player.originalSrc || '';
-        const isAttachedToLive = isLiveStreamUrl(currentSrc) && currentSrc.includes(cleanLiveUrl);
-        const isRadioMode = (player?.playbackMode === 'radio' || window.currentPlaybackMode === 'radio') && !isOnDemand;
-        if ((window.isAudioPlaying || !player.paused) && !isAttachedToLive && isRadioMode) {
-            console.log("[DCLM Watchdog] 🔴 Live broadcast online but radio player is on 24/7 track. Transitioning to live stream...");
+        const liveEngineUrl = (window._liveAudioEngine?.httpUrl || '').split('?')[0];
+        const isAttachedToLive = (isLiveStreamUrl(currentSrc) && currentSrc.includes(cleanLiveUrl)) || (window._liveAudioEngine?.active && liveEngineUrl === cleanLiveUrl);
+        const isBroadcastMode = (player?.playbackMode === 'radio' || window.currentPlaybackMode === 'radio' || player?.playbackMode === 'live' || window.currentPlaybackMode === 'live') && !isOnDemand;
+        if ((window.isAudioPlaying || !player.paused) && !isAttachedToLive && isBroadcastMode) {
+            console.log("[DCLM Watchdog] 🔴 Live broadcast online/changed. Transitioning to latest live stream...");
+            window._forceLiveReconnect = true;
             if (window.playAudioStream) {
-                window.playAudioStream(liveUrl, liveAudio.title || "DCLM OSUN II LIVE BROADCAST", liveAudio.speaker || "Osun State HQ Pulpit", 'live');
+                window.playAudioStream(liveUrl, liveAudio.title || "DCLM OSUN II LIVE BROADCAST", liveAudio.speaker || "Osun State HQ Pulpit", 'live', 'live');
             } else if (window.syncPlayerWithGlobalBroadcast) {
                 window.syncPlayerWithGlobalBroadcast(true);
             }
@@ -1108,6 +1117,7 @@ function initializePresenceSync() {
         .on('broadcast', { event: 'FORCE_END_LIVE_STREAM' }, () => {
             console.warn("[Radio Sync] 🛑 FORCE_END_LIVE_STREAM signal received from Admin! Closing live audio socket and switching to 24/7 playlist.");
             window._liveAudioSettings = { audioUrl: '', isLive: false };
+            if (window.stopLiveAudioEngine) window.stopLiveAudioEngine();
             const player = document.getElementById("global-radio-player");
             if (player) {
                 player.pause();
@@ -1434,14 +1444,28 @@ window.refreshRadioPlaylistUI = function(tracks, fromCache = false) {
     console.log("[DCLM] Radio Playlist refreshed. Total tracks:", tracks.length);
 };
 
+function mergeRadioMetadataWithKnownUrls(metaRows) {
+    const existingMap = new Map();
+    for (const t of [...(window._defaultRadioTracks || []), ...(window._currentRadioTracks || [])]) {
+        if (t && t.id != null && t.audio_url && !t.audio_url.startsWith('data:')) {
+            existingMap.set(t.id.toString(), t.audio_url);
+        }
+    }
+    return metaRows.map(row => ({
+        ...row,
+        audio_url: row.audio_url || existingMap.get(row.id?.toString()) || ''
+    }));
+}
+
 window.initRadioPlaylist = async function() {
     try {
+        // Fast lightweight metadata query (<100ms) avoids pulling multi-MB inline audio payloads on initial boot
         const { data } = await supabase
             .from('radio_tracks')
-            .select('id, title, speaker, duration, audio_url, created_at')
+            .select('id, title, speaker, duration, created_at')
             .order('created_at', { ascending: true });
         if (data && data.length > 0) {
-            window.refreshRadioPlaylistUI(data);
+            window.refreshRadioPlaylistUI(mergeRadioMetadataWithKnownUrls(data));
         }
         
         // Listen for tracks changes in real-time
@@ -1449,9 +1473,9 @@ window.initRadioPlaylist = async function() {
             .on('postgres_changes', { event: '*', schema: 'public', table: 'radio_tracks' }, async () => {
                 const { data: updated } = await supabase
                     .from('radio_tracks')
-                    .select('id, title, speaker, duration, audio_url, created_at')
+                    .select('id, title, speaker, duration, created_at')
                     .order('created_at', { ascending: true });
-                if (updated) window.refreshRadioPlaylistUI(updated);
+                if (updated) window.refreshRadioPlaylistUI(mergeRadioMetadataWithKnownUrls(updated));
             }).subscribe();
 
             // Listen to radio active playback setting row
@@ -1495,19 +1519,14 @@ function updateAllPlayerLabels(title, speaker) {
 
 // ── Global Radio Player Functions ──
 const _priorAppPlayAudioStream = window.playAudioStream;
-window.playAudioStream = function(url, title, speaker, trackId) {
+window.playAudioStream = function(url, title, speaker, trackId, mode = null) {
     const player = document.getElementById("global-radio-player");
     if (!player || !url) return;
-
-    if (player._liveLatencyMonitor) {
-        clearInterval(player._liveLatencyMonitor);
-        player._liveLatencyMonitor = null;
-    }
 
     updateAllPlayerLabels(title, speaker);
 
     if (_priorAppPlayAudioStream && _priorAppPlayAudioStream !== window.playAudioStream) {
-        return _priorAppPlayAudioStream(url, title, speaker, trackId);
+        return _priorAppPlayAudioStream(url, title, speaker, trackId, mode);
     }
 
     const isLiveStream = isLiveStreamUrl(url) || trackId === 'live';
@@ -1590,20 +1609,22 @@ window.resumeVirtualPlaylist = function() {
     }
 };
 
-window.toggleRadioAudio = function() {
-    if (window.toggleSermonAudio) {
-        window.toggleSermonAudio();
-    } else if (window.syncPlayerWithGlobalBroadcast) {
-        const player = document.getElementById("global-radio-player");
-        if (player && !player.paused) {
-            player.pause();
-            window.isAudioPlaying = false;
-            if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
-        } else {
-            window.syncPlayerWithGlobalBroadcast(true);
+if (!window.toggleRadioAudio) {
+    window.toggleRadioAudio = function() {
+        if (window.toggleSermonAudio) {
+            window.toggleSermonAudio();
+        } else if (window.syncPlayerWithGlobalBroadcast) {
+            const player = document.getElementById("global-radio-player");
+            if (player && !player.paused) {
+                player.pause();
+                window.isAudioPlaying = false;
+                if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+            } else {
+                window.syncPlayerWithGlobalBroadcast(true);
+            }
         }
-    }
-};
+    };
+}
 
 // Ensure syncPlayerWithGlobalBroadcast delegates to the 24/7 background playing engine
 if (!window.syncPlayerWithGlobalBroadcast || window.syncPlayerWithGlobalBroadcast._isFallback) {
@@ -2770,8 +2791,8 @@ window.switchAdminTask = function(task) {
                     </div>
                     <div>
                         <strong style="color:#38bdf8;">3. Eliminating Stream Delay (Sub-Second Latency):</strong><br>
-                        • <b>In BUTT:</b> Set <i>Settings ➔ Audio ➔ Buffer Size</i> to <b>100ms</b>.<br>
-                        • <b>In Server:</b> 128KB burst buffer instantly synchronizes incoming listeners.
+                        • <b>In BUTT:</b> Set <i>Settings ➔ Audio ➔ Buffer Size</i> to <b>50ms</b>.<br>
+                        • <b>In Server:</b> Frame-aligned WebSocket (/ws-live) &amp; 12KB aligned HTTP burst sync listeners in ~0.5–1.5s seamlessly.
                     </div>
                 </div>
             </div>
@@ -3127,6 +3148,7 @@ window.setAudioStreamOffline = async function() {
         
         // Immediately sync locally without waiting for Realtime roundtrip
         window._liveAudioSettings = payload;
+        if (window.stopLiveAudioEngine) window.stopLiveAudioEngine();
         
         const player = document.getElementById("global-radio-player");
         if (player) {
@@ -3272,7 +3294,7 @@ window.renderAdminTracksList = async function() {
     if (!listContainer) return;
     let tracks = [];
     
-        const { data } = await supabase.from('radio_tracks').select('*').order('created_at', { ascending: false });
+        const { data } = await supabase.from('radio_tracks').select('id, title, speaker, duration, created_at').order('created_at', { ascending: false });
         if (data) tracks = data;
     
     
@@ -3284,7 +3306,6 @@ window.renderAdminTracksList = async function() {
     listContainer.innerHTML = tracks.map(t => {
         const titleEscaped = (t.title || "Untitled").replace(/'/g, "\\'");
         const speakerEscaped = (t.speaker || "Minister").replace(/'/g, "\\'");
-        const audioUrlEscaped = (t.audio_url || t.audioUrl || "").replace(/'/g, "\\'");
         const durationStr = t.duration ? `${Math.floor(t.duration/60)}m ${t.duration%60}s` : 'Unknown';
         return `
         <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.05); padding:8px; border-radius:8px; gap:8px;">
@@ -3293,7 +3314,7 @@ window.renderAdminTracksList = async function() {
                 <span style="font-size:9.5px; color:#cbd5e1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${t.speaker} • ${durationStr}</span>
             </div>
             <div style="display:flex; gap:6px; align-items:center;">
-                <button type="button" onclick="window.playAudioStream('${audioUrlEscaped}', '${titleEscaped}', '${speakerEscaped}', '${t.id}')" style="border:none; background:rgba(168,85,247,0.2); color:#c084fc; width:28px; height:28px; border-radius:6px; cursor:pointer;" title="Play / Preview Track">
+                <button type="button" onclick="window.playPlaylistTrack ? window.playPlaylistTrack('${t.id}', '${titleEscaped}', '${speakerEscaped}') : window.playAudioStream('', '${titleEscaped}', '${speakerEscaped}', '${t.id}', 'playlist')" style="border:none; background:rgba(168,85,247,0.2); color:#c084fc; width:28px; height:28px; border-radius:6px; cursor:pointer;" title="Play / Preview Track">
                     <i class="fa-solid fa-play" style="font-size:11px;"></i>
                 </button>
                 <button type="button" onclick="window.deleteAdminRadioTrack(${t.id})" style="border:none; background:rgba(239,68,68,0.15); color:#ef4444; width:28px; height:28px; border-radius:6px; cursor:pointer;" title="Delete Track">

@@ -482,7 +482,7 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
         return _blobUrlCache.get(cacheKey);
     }
     
-    // 2. Direct HTTP/HTTPS link (not base64)
+    // 2. Direct HTTP/HTTPS/local path (not base64)
     if (audioUrlHint && typeof audioUrlHint === 'string' && !audioUrlHint.startsWith('data:')) {
         return audioUrlHint;
     }
@@ -504,7 +504,7 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
     if (window.supabaseClientInstance) {
         try {
             console.log(`[Radio] Fetching audio binary for track ${trackId} from Supabase...`);
-            const { data, error } = await window.supabaseClientInstance
+            const { data } = await window.supabaseClientInstance
                 .from('radio_tracks')
                 .select('audio_url')
                 .eq('id', trackId)
@@ -520,6 +520,8 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
                     }
                 } else {
                     _blobUrlCache.set(cacheKey, data.audio_url);
+                    const matchedTrack = (window._currentRadioTracks || []).find(t => t.id && t.id.toString() === trackId.toString());
+                    if (matchedTrack) matchedTrack.audio_url = data.audio_url;
                     return data.audio_url;
                 }
             }
@@ -529,6 +531,54 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
     }
     return "";
 };
+
+const _pendingPreWarmMap = new Map();
+async function preWarmTrackAudio(track) {
+    if (!track || track.id == null) return "";
+    const trackId = track.id.toString();
+    const cacheKey = `track_${trackId}`;
+
+    if (_blobUrlCache.has(cacheKey)) {
+        return _blobUrlCache.get(cacheKey);
+    }
+    if (_pendingPreWarmMap.has(trackId)) {
+        return _pendingPreWarmMap.get(trackId);
+    }
+
+    const job = (async () => {
+        try {
+            const cachedBlob = await getCachedAudioBlob(trackId);
+            if (cachedBlob) {
+                const blobUrl = URL.createObjectURL(cachedBlob);
+                _blobUrlCache.set(cacheKey, blobUrl);
+                return blobUrl;
+            }
+
+            const rawUrl = track.audio_url || track.audioUrl || '';
+            if (rawUrl && typeof rawUrl === 'string' && rawUrl.startsWith('/audio/')) {
+                const res = await fetch(rawUrl);
+                if (res.ok) {
+                    const blob = await res.blob();
+                    if (blob && blob.size > 0 && blob.size <= 35 * 1024 * 1024) {
+                        const blobUrl = URL.createObjectURL(blob);
+                        _blobUrlCache.set(cacheKey, blobUrl);
+                        saveCachedAudioBlob(trackId, blob);
+                        return blobUrl;
+                    }
+                }
+            }
+
+            return await window.resolveTrackAudioUrl(trackId, rawUrl);
+        } catch (e) {
+            return track.audio_url || track.audioUrl || "";
+        } finally {
+            _pendingPreWarmMap.delete(trackId);
+        }
+    })();
+
+    _pendingPreWarmMap.set(trackId, job);
+    return job;
+}
 
 // Robust audio source comparison utility to normalize URL variations, query params, and browser differences
 window.isSameAudioSource = function(src1, src2) {
@@ -585,6 +635,385 @@ function destroyRadioHls() {
 window.destroyRadioHls = destroyRadioHls;
 
 
+// ── Ultra-Low-Latency Live Audio Engine (WebSocket + MSE with HTTP Adaptive Fallback) ──
+window._liveAudioEngine = {
+    active: false,
+    mode: 'none',
+    httpUrl: '',
+    wsUrl: '',
+    ws: null,
+    mediaSource: null,
+    mseObjectUrl: null,
+    sourceBuffer: null,
+    queue: [],
+    hasReceivedAudio: false,
+    wsReconnectTimer: null,
+    wsFallbackTimer: null,
+    latencyTimer: null,
+    lastByteAt: 0,
+    destroyed: false
+};
+
+function supportsStudioWsStream(httpUrl) {
+    if (!httpUrl || typeof httpUrl !== 'string') return false;
+    const lower = httpUrl.toLowerCase();
+    return lower.includes('.trycloudflare.com') ||
+           lower.includes('.lhr.life') ||
+           lower.includes(':8001') ||
+           lower.includes(':8000') ||
+           lower.includes('localhost') ||
+           lower.includes('127.0.0.1') ||
+           Boolean(window._liveAudioSettings?.wsUrl);
+}
+
+function deriveLiveWsUrl(httpUrl) {
+    try {
+        const parsedHttp = new URL(httpUrl);
+        if (window._liveAudioSettings?.wsUrl) {
+            const parsedWs = new URL(window._liveAudioSettings.wsUrl);
+            if (parsedWs.host === parsedHttp.host) return parsedWs.toString();
+        }
+        const wsProto = parsedHttp.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${wsProto}//${parsedHttp.host}/ws-live`;
+    } catch (e) {
+        return '';
+    }
+}
+
+function getPlayerBufferedAheadSec(player) {
+    if (!player || !player.buffered || player.buffered.length === 0) return null;
+    const nowTime = player.currentTime || 0;
+    for (let i = 0; i < player.buffered.length; i++) {
+        const start = player.buffered.start(i);
+        const end = player.buffered.end(i);
+        if (nowTime >= start - 0.5 && nowTime <= end + 0.5) {
+            return Math.max(0, end - nowTime);
+        }
+    }
+    return Math.max(0, player.buffered.end(player.buffered.length - 1) - nowTime);
+}
+
+function applyLiveAdaptiveRateLock(player, isWsMse) {
+    if (!player || player.paused || !window.isAudioPlaying) return;
+    const ahead = getPlayerBufferedAheadSec(player);
+    if (ahead === null) return;
+
+    // Gentle psychoacoustic speed steering keeps buffer cushion at ~1.0-2.0s with zero clicks or hard skips
+    if (isWsMse) {
+        if (ahead > 4.8) {
+            player.playbackRate = 1.07;
+        } else if (ahead > 2.4) {
+            player.playbackRate = 1.035;
+        } else if (ahead < 0.45 && player.readyState < 4) {
+            player.playbackRate = 0.96;
+        } else if (player.playbackRate !== 1.0) {
+            player.playbackRate = 1.0;
+        }
+    } else {
+        if (ahead > 5.0) {
+            player.playbackRate = 1.055;
+        } else if (ahead > 2.6) {
+            player.playbackRate = 1.025;
+        } else if (ahead < 0.35 && player.readyState < 4) {
+            player.playbackRate = 0.97;
+        } else if (player.playbackRate !== 1.0) {
+            player.playbackRate = 1.0;
+        }
+    }
+}
+
+function stopLiveAudioEngine() {
+    const engine = window._liveAudioEngine;
+    if (!engine) return;
+
+    engine.destroyed = true;
+    engine.active = false;
+    engine.mode = 'none';
+    engine.queue = [];
+    engine.hasReceivedAudio = false;
+
+    if (engine.wsReconnectTimer) {
+        clearTimeout(engine.wsReconnectTimer);
+        engine.wsReconnectTimer = null;
+    }
+    if (engine.wsFallbackTimer) {
+        clearTimeout(engine.wsFallbackTimer);
+        engine.wsFallbackTimer = null;
+    }
+    if (engine.latencyTimer) {
+        clearInterval(engine.latencyTimer);
+        engine.latencyTimer = null;
+    }
+    if (engine.ws) {
+        try {
+            engine.ws.onclose = null;
+            engine.ws.onerror = null;
+            engine.ws.onmessage = null;
+            engine.ws.close(1000, 'Engine stopped');
+        } catch (e) {}
+        engine.ws = null;
+    }
+    if (engine.mediaSource) {
+        try {
+            if (engine.mediaSource.readyState === 'open') {
+                engine.mediaSource.endOfStream();
+            }
+        } catch (e) {}
+        engine.mediaSource = null;
+    }
+    engine.sourceBuffer = null;
+    if (engine.mseObjectUrl) {
+        try { URL.revokeObjectURL(engine.mseObjectUrl); } catch (e) {}
+        engine.mseObjectUrl = null;
+    }
+
+    const player = document.getElementById("global-radio-player");
+    if (player && player._liveLatencyMonitor) {
+        clearInterval(player._liveLatencyMonitor);
+        player._liveLatencyMonitor = null;
+    }
+}
+window.stopLiveAudioEngine = stopLiveAudioEngine;
+
+function startHttpProgressiveLive(player, cleanUrl) {
+    const engine = window._liveAudioEngine;
+    stopLiveAudioEngine();
+    engine.destroyed = false;
+    engine.active = true;
+    engine.mode = 'http';
+    engine.httpUrl = cleanUrl;
+
+    delete player.pendingSeekTime;
+    player.playbackRate = 1.0;
+
+    const sep = cleanUrl.includes('?') ? '&' : '?';
+    const playUrl = `${cleanUrl}${sep}_live=${Date.now()}`;
+    player.src = playUrl;
+    player.load();
+    console.log("[Live Engine] Connected to low-burst HTTP live audio socket:", playUrl);
+
+    player._liveLatencyMonitor = setInterval(() => {
+        if (!window.isAudioPlaying || player.paused || player.playbackMode !== 'live') return;
+        applyLiveAdaptiveRateLock(player, false);
+    }, 700);
+
+    const playPromise = player.play();
+    if (playPromise !== undefined) {
+        playPromise.then(() => {
+            isAudioPlaying = true;
+            window.isAudioPlaying = true;
+            if (typeof _consecutiveAudioErrors !== 'undefined') _consecutiveAudioErrors = 0;
+            if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+        }).catch(err => {
+            console.warn("[Live Engine] HTTP audio play waiting for interaction:", err);
+            isAudioPlaying = false;
+            window.isAudioPlaying = false;
+            if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+        });
+    }
+}
+
+function startWsMseLive(player, cleanUrl, wsUrl) {
+    const engine = window._liveAudioEngine;
+    stopLiveAudioEngine();
+    engine.destroyed = false;
+    engine.active = true;
+    engine.mode = 'ws-mse';
+    engine.httpUrl = cleanUrl;
+    engine.wsUrl = wsUrl;
+    engine.lastByteAt = Date.now();
+
+    delete player.pendingSeekTime;
+    player.playbackRate = 1.0;
+
+    const mediaSource = new MediaSource();
+    const mseObjectUrl = URL.createObjectURL(mediaSource);
+    engine.mediaSource = mediaSource;
+    engine.mseObjectUrl = mseObjectUrl;
+
+    let startedPlayback = false;
+    let fellBack = false;
+
+    const fallbackToHttp = (reason) => {
+        if (fellBack || engine.destroyed || engine.mediaSource !== mediaSource) return;
+        fellBack = true;
+        console.warn(`[Live Engine] Switching seamlessly to HTTP progressive stream (${reason})`);
+        startHttpProgressiveLive(player, cleanUrl);
+    };
+
+    const flushMseQueue = () => {
+        const sb = engine.sourceBuffer;
+        if (engine.destroyed || !sb || sb.updating || engine.mediaSource !== mediaSource) return;
+
+        // Keep SourceBuffer footprint lean during multi-hour church broadcasts
+        if (player.currentTime > 30 && sb.buffered && sb.buffered.length > 0) {
+            try {
+                const bufStart = sb.buffered.start(0);
+                if (player.currentTime - bufStart > 25) {
+                    sb.remove(bufStart, player.currentTime - 20);
+                    return;
+                }
+            } catch (e) {}
+        }
+
+        if (engine.queue.length === 0) return;
+
+        let merged;
+        if (engine.queue.length === 1) {
+            merged = engine.queue.shift();
+        } else {
+            let total = 0;
+            for (const c of engine.queue) total += c.byteLength;
+            merged = new Uint8Array(total);
+            let off = 0;
+            for (const c of engine.queue) {
+                merged.set(c, off);
+                off += c.byteLength;
+            }
+            engine.queue.length = 0;
+        }
+
+        try {
+            sb.appendBuffer(merged);
+        } catch (err) {
+            if (err && err.name === 'QuotaExceededError' && sb.buffered && sb.buffered.length > 0 && player.currentTime > 8) {
+                try {
+                    engine.queue.unshift(merged);
+                    sb.remove(sb.buffered.start(0), player.currentTime - 5);
+                    return;
+                } catch (e2) {}
+            }
+            fallbackToHttp(err?.message || 'SourceBuffer append failed');
+        }
+    };
+
+    const connectWs = () => {
+        if (engine.destroyed || engine.mediaSource !== mediaSource) return;
+        if (engine.ws) {
+            try {
+                engine.ws.onclose = null;
+                engine.ws.onerror = null;
+                engine.ws.close();
+            } catch (e) {}
+        }
+
+        let ws;
+        try {
+            ws = new WebSocket(wsUrl);
+        } catch (err) {
+            fallbackToHttp('WebSocket constructor failed');
+            return;
+        }
+
+        ws.binaryType = 'arraybuffer';
+        engine.ws = ws;
+
+        if (!engine.hasReceivedAudio) {
+            if (engine.wsFallbackTimer) clearTimeout(engine.wsFallbackTimer);
+            engine.wsFallbackTimer = setTimeout(() => {
+                if (!engine.hasReceivedAudio && !engine.destroyed) {
+                    fallbackToHttp('WS initial frame timeout');
+                }
+            }, 3000);
+        }
+
+        ws.onmessage = (event) => {
+            if (engine.destroyed || engine.ws !== ws) return;
+            if (typeof event.data === 'string') return; // Metadata JSON frame
+
+            engine.hasReceivedAudio = true;
+            engine.lastByteAt = Date.now();
+            if (engine.wsFallbackTimer) {
+                clearTimeout(engine.wsFallbackTimer);
+                engine.wsFallbackTimer = null;
+            }
+
+            const chunk = new Uint8Array(event.data);
+            if (chunk.byteLength > 0) {
+                engine.queue.push(chunk);
+                flushMseQueue();
+            }
+
+            if (!startedPlayback && window.isAudioPlaying) {
+                const ahead = getPlayerBufferedAheadSec(player);
+                if (ahead !== null && ahead >= 0.30) {
+                    startedPlayback = true;
+                    player.play().catch(err => {
+                        console.warn("[Live Engine] MSE play waiting for interaction:", err);
+                        isAudioPlaying = false;
+                        window.isAudioPlaying = false;
+                        if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+                    });
+                }
+            }
+        };
+
+        ws.onclose = (ev) => {
+            if (engine.destroyed || engine.ws !== ws) return;
+            if (!engine.hasReceivedAudio) {
+                fallbackToHttp(`WS closed before first frame (${ev.code})`);
+                return;
+            }
+            // SourceBuffer cushion keeps playing smoothly while WS silently reconnects!
+            if (window.isAudioPlaying && !engine.wsReconnectTimer) {
+                console.log("[Live Engine] WS dropped cleanly — silently reconnecting while audio buffer plays...");
+                engine.wsReconnectTimer = setTimeout(() => {
+                    engine.wsReconnectTimer = null;
+                    connectWs();
+                }, 700);
+            }
+        };
+
+        ws.onerror = () => {
+            if (!engine.hasReceivedAudio) {
+                fallbackToHttp('WS connection error');
+            }
+        };
+    };
+
+    mediaSource.addEventListener('sourceopen', () => {
+        if (engine.destroyed || engine.mediaSource !== mediaSource) return;
+        try {
+            const sb = mediaSource.addSourceBuffer('audio/mpeg');
+            sb.mode = 'sequence';
+            engine.sourceBuffer = sb;
+            sb.addEventListener('updateend', () => {
+                if (!startedPlayback && window.isAudioPlaying) {
+                    const ahead = getPlayerBufferedAheadSec(player);
+                    if (ahead !== null && ahead >= 0.30) {
+                        startedPlayback = true;
+                        player.play().catch(() => {});
+                    }
+                }
+                flushMseQueue();
+            });
+            sb.addEventListener('error', () => fallbackToHttp('SourceBuffer error'));
+            connectWs();
+        } catch (err) {
+            fallbackToHttp(err?.message || 'MSE audio/mpeg unsupported');
+        }
+    }, { once: true });
+
+    // Trigger immediate MediaSource startup and monitor latency + dead sockets every 450ms
+    player.src = mseObjectUrl;
+    player.play().catch(() => {});
+
+    engine.latencyTimer = setInterval(() => {
+        if (engine.destroyed || !window.isAudioPlaying || player.paused) return;
+
+        applyLiveAdaptiveRateLock(player, true);
+
+        // Detect stalled silent WS TCP socket quickly and silently cycle it
+        if (engine.hasReceivedAudio && (Date.now() - engine.lastByteAt) > 3500 && !engine.wsReconnectTimer) {
+            console.warn("[Live Engine] No audio bytes received for 3.5s — cycling WS connection without stopping playback...");
+            engine.lastByteAt = Date.now();
+            connectWs();
+        }
+    }, 450);
+
+    console.log(`[Live Engine] ⚡ Initialized WebSocket+MSE sub-second live stream: ${wsUrl}`);
+}
+
 function playAudioStream(url, title, subtext, trackId = "", mode = null) {
     const player = document.getElementById("global-radio-player");
     const audioBar = document.getElementById("global-audio-bar");
@@ -596,10 +1025,10 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
     // Track original source url
     player.originalSrc = url;
 
-    // Revoke previous blob URL if any to clean up memory
-    if (player.blobUrl) {
-        try { URL.revokeObjectURL(player.blobUrl); } catch(e) {}
-        player.blobUrl = null;
+    // Only revoke ephemeral objectURLs, never persistent _blobUrlCache entries
+    if (player._ephemeralObjectUrl) {
+        try { URL.revokeObjectURL(player._ephemeralObjectUrl); } catch(e) {}
+        player._ephemeralObjectUrl = null;
     }
 
     // Clean up any stale live sync handler so it NEVER attempts to seek unseekable live streams
@@ -625,6 +1054,10 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
     const isHlsStream = url && url.toLowerCase().includes('.m3u8');
     const isLiveStream = trackId === 'live' || (window.isLiveStreamUrl && window.isLiveStreamUrl(url));
 
+    if (!isLiveStream) {
+        stopLiveAudioEngine();
+    }
+
     if (mode) {
         player.playbackMode = mode;
         window.currentPlaybackMode = mode;
@@ -640,13 +1073,16 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
     }
 
     if (isHlsStream && typeof Hls !== 'undefined') {
+        stopLiveAudioEngine();
         if (Hls.isSupported()) {
-            console.log("[Radio] HLS audio stream detected. Initializing hls.js engine...");
+            console.log("[Radio] HLS audio stream detected. Initializing low-latency hls.js engine...");
             _radioHlsInstance = new Hls({
                 enableWorker: true,
                 lowLatencyMode: true,
-                maxBufferLength: 10,
-                maxMaxBufferLength: 30
+                liveSyncDurationCount: 2,
+                liveMaxLatencyDurationCount: 4,
+                maxBufferLength: 6,
+                maxMaxBufferLength: 15
             });
             _radioHlsInstance.loadSource(url);
             _radioHlsInstance.attachMedia(player);
@@ -675,45 +1111,54 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
             player.load();
             player.play().catch(e => console.warn("[Radio] Native HLS autoplay blocked:", e));
         }
-    } else {
-        // Standard MP3 / Icecast / SHOUTcast / Direct audio
-        let playUrl;
-        if (isLiveStream) {
-            delete player.pendingSeekTime;
-            player.playbackRate = 1.0;
-            const cleanUrl = url.split('?')[0];
-            const isAlreadyStreamingActive = player.src && player.src.includes(cleanUrl) && !player.paused && !player.ended && player.readyState >= 2 && !window._forceLiveReconnect;
-            delete window._forceLiveReconnect;
-            
-            if (!isAlreadyStreamingActive) {
-                const sep = url.includes('?') ? '&' : '?';
-                playUrl = `${cleanUrl}${sep}_live=${Date.now()}`;
-                player.src = playUrl;
-                player.load();
-                console.log("[Radio] Connected to fresh Live Stream audio socket:", playUrl);
+    } else if (isLiveStream) {
+        delete player.pendingSeekTime;
+        player.playbackRate = 1.0;
+        const cleanUrl = url.split('?')[0];
+        const engine = window._liveAudioEngine;
+        const alreadyStreamingThis = engine.active &&
+            engine.httpUrl === cleanUrl &&
+            !player.paused &&
+            !player.ended &&
+            player.readyState >= 2 &&
+            !window._forceLiveReconnect;
+        delete window._forceLiveReconnect;
+
+        if (!alreadyStreamingThis) {
+            isAudioPlaying = true;
+            window.isAudioPlaying = true;
+            const canUseMse = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/mpeg');
+            const wsUrl = supportsStudioWsStream(cleanUrl) ? deriveLiveWsUrl(cleanUrl) : '';
+
+            if (canUseMse && wsUrl) {
+                startWsMseLive(player, cleanUrl, wsUrl);
             } else {
-                console.log("[Radio] Retaining active Live Stream audio socket.");
+                startHttpProgressiveLive(player, cleanUrl);
             }
         } else {
-            player.playbackRate = 1.0;
-            playUrl = url;
-            player.blobUrl = playUrl;
-            const isSameSource = window.isSameAudioSource(player.src, playUrl);
-            if (!isSameSource) {
-                player.src = playUrl;
-                player.load();
-            }
+            console.log("[Live Engine] Retaining active low-latency live audio stream.");
+        }
+    } else {
+        // Non-live tracks (24/7 radio, playlist, library)
+        player.playbackRate = 1.0;
+        const playUrl = url;
+        const isSameSource = window.isSameAudioSource(player.src, playUrl);
+        if (!isSameSource || player.src !== playUrl) {
+            player.src = playUrl;
+            player.load();
         }
 
         const playPromise = player.play();
         if (playPromise !== undefined) {
             playPromise.then(() => {
                 isAudioPlaying = true;
+                window.isAudioPlaying = true;
                 if (typeof _consecutiveAudioErrors !== 'undefined') _consecutiveAudioErrors = 0;
                 if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
             }).catch(err => {
                 console.warn("[Radio] Audio play waiting for user interaction:", err);
                 isAudioPlaying = false;
+                window.isAudioPlaying = false;
                 if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
             });
         }
@@ -801,6 +1246,7 @@ function updateMediaSession(title, speaker) {
 
 function closeAudioBar() {
     const player = document.getElementById("global-radio-player");
+    stopLiveAudioEngine();
     if (player) {
         player.pause();
     }
@@ -873,8 +1319,13 @@ function toggleSermonAudio() {
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
         }
     } else {
-        // Pause audio cleanly
+        // Pause audio cleanly (disconnect live socket/MSE so resuming later lands right on live edge)
+        const wasLiveMode = player.playbackMode === 'live' || window.currentPlaybackMode === 'live' || window.currentPlayingTrackId === 'live';
+        if (wasLiveMode) {
+            stopLiveAudioEngine();
+        }
         player.pause();
+        player.playbackRate = 1.0;
         isAudioPlaying = false;
         window.isAudioPlaying = false;
         
@@ -962,7 +1413,24 @@ function handleAudioEnded() {
         return;
     }
 
-    console.log("[Radio Playlist] Track completed naturally. Re-synchronizing 24/7 playlist engine in lockstep...");
+    console.log("[Radio Playlist] Track completed naturally. Advancing seamlessly in lockstep...");
+    const isPlayingRadioMode = player && (!player.playbackMode || player.playbackMode === 'radio');
+    if (isPlayingRadioMode && window.calculateVirtualRadioPlayback) {
+        const computed = window.calculateVirtualRadioPlayback();
+        if (computed && computed.track && computed.nextTrack &&
+            computed.track.id.toString() === (player.currentPlayingTrackId || '').toString() &&
+            computed.remainingSec <= 8 &&
+            computed.nextTrack.id.toString() !== computed.track.id.toString()) {
+            const nt = computed.nextTrack;
+            const nextId = nt.id.toString();
+            const cachedUrl = _blobUrlCache.get(`track_${nextId}`);
+            const targetUrl = cachedUrl || nt.audio_url || nt.audioUrl || '';
+            if (targetUrl) {
+                playAudioStream(targetUrl, nt.title, nt.speaker, nextId, 'radio');
+                return;
+            }
+        }
+    }
     if (window.syncPlayerWithGlobalBroadcast) {
         window.syncPlayerWithGlobalBroadcast(true);
     }
@@ -1221,15 +1689,11 @@ window.startRadioPlayback = function() {
 
 window.preBufferActiveRadioTrack = function() {
     try {
-        const tracks = window._currentRadioTracks || [];
-        if (tracks.length === 0) return;
-        
-        const computed = window.calculateVirtualRadioPlayback();
+        const computed = window.calculateVirtualRadioPlayback ? window.calculateVirtualRadioPlayback() : null;
         if (computed && computed.track) {
-            const audioSrc = computed.track.audio_url || computed.track.audioUrl;
-            if (audioSrc && typeof audioSrc === 'string' && audioSrc.startsWith('data:')) {
-                // Pre-decode into Blob cache asynchronously so playback is 0ms instant
-                getOrCreateBlobUrl(audioSrc, computed.track.id);
+            preWarmTrackAudio(computed.track);
+            if (computed.nextTrack && computed.nextTrack.id !== computed.track.id) {
+                preWarmTrackAudio(computed.nextTrack);
             }
         }
     } catch(e) {
@@ -1301,7 +1765,7 @@ window.calculateVirtualRadioPlayback = function() {
     // Calculate current cycle offset in seconds
     const cycleSec = elapsedSec % totalDurationSec;
 
-    // Locate active track inside the current cycle
+    // Locate active track & next track inside the current cycle
     let runningSum = 0;
     for (let i = 0; i < sortedTracks.length; i++) {
         const track = sortedTracks[i];
@@ -1309,10 +1773,14 @@ window.calculateVirtualRadioPlayback = function() {
         if (cycleSec >= runningSum && cycleSec < runningSum + dur) {
             const offset = cycleSec - runningSum;
             const calculatedStartedAt = now - Math.floor(offset * 1000);
+            const nextTrack = sortedTracks[(i + 1) % sortedTracks.length];
             return {
                 track: track,
                 offset: offset,
-                startedAt: calculatedStartedAt
+                duration: dur,
+                remainingSec: Math.max(0, dur - offset),
+                startedAt: calculatedStartedAt,
+                nextTrack: nextTrack
             };
         }
         runningSum += dur;
@@ -1322,13 +1790,39 @@ window.calculateVirtualRadioPlayback = function() {
     return {
         track: first,
         offset: 0,
-        startedAt: now
+        duration: trackDurations[0] || 180,
+        remainingSec: trackDurations[0] || 180,
+        startedAt: now,
+        nextTrack: sortedTracks[sortedTracks.length > 1 ? 1 : 0]
     };
 };
+
+function ensurePreconnectHint(urlStr) {
+    try {
+        const u = new URL(urlStr, window.location.origin);
+        if (u.origin === window.location.origin) return;
+        const id = `preconnect-${u.hostname}`;
+        if (!document.getElementById(id)) {
+            const link = document.createElement('link');
+            link.id = id;
+            link.rel = 'preconnect';
+            link.href = u.origin;
+            link.crossOrigin = 'anonymous';
+            document.head.appendChild(link);
+        }
+    } catch (e) {}
+}
 
 window.preloadRadioAudioInBackground = function() {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
+
+    // Never interfere with active playback or on-demand Library / Playlist tracks
+    const isOnDemand = window.currentPlaybackMode === 'library' || window.currentPlaybackMode === 'playlist' ||
+        player.playbackMode === 'library' || player.playbackMode === 'playlist';
+    if (isOnDemand || window.isAudioPlaying || !player.paused) {
+        return;
+    }
     
     // Check if live stream is online
     const liveUrl = (window._liveAudioSettings?.audioUrl || "").trim();
@@ -1348,11 +1842,16 @@ window.preloadRadioAudioInBackground = function() {
     } else {
         const computed = window.calculateVirtualRadioPlayback ? window.calculateVirtualRadioPlayback() : null;
         if (computed && computed.track) {
-            targetUrl = computed.track.audio_url || computed.track.audioUrl;
+            const cachedUrl = _blobUrlCache.get(`track_${computed.track.id}`);
+            targetUrl = cachedUrl || computed.track.audio_url || computed.track.audioUrl || '';
             targetTitle = computed.track.title;
             targetSpeaker = computed.track.speaker;
             targetId = computed.track.id.toString();
             targetOffset = computed.offset || 0;
+            preWarmTrackAudio(computed.track);
+            if (computed.nextTrack && computed.nextTrack.id !== computed.track.id) {
+                preWarmTrackAudio(computed.nextTrack);
+            }
         }
     }
     
@@ -1371,20 +1870,28 @@ window.preloadRadioAudioInBackground = function() {
         if (pTitle) pTitle.textContent = targetTitle.toUpperCase();
         if (pSpeaker) pSpeaker.textContent = targetSpeaker;
     }
+
+    // For live stream: pre-warm DNS/TLS connection without opening stale idle audio bytes
+    if (isLive) {
+        ensurePreconnectHint(liveUrl);
+        player.currentPlayingTrackId = 'live';
+        window.currentPlayingTrackId = 'live';
+        return;
+    }
     
-    // Preload audio into player element in background
-    if (targetUrl) {
-        if (!player.src || player.src === '' || player.src.endsWith('#')) {
+    // Preload 24/7 radio audio cleanly whenever paused and track changed or unset
+    if (targetUrl && !targetUrl.startsWith('data:')) {
+        const trackChanged = player.currentPlayingTrackId !== targetId;
+        if (!player.src || player.src === '' || player.src.endsWith('#') || trackChanged) {
+            player.originalSrc = targetUrl;
             player.src = targetUrl;
             player.preload = "auto";
             player.currentPlayingTrackId = targetId;
             window.currentPlayingTrackId = targetId;
-            if (targetOffset > 0 && targetId !== 'live') {
-                player.pendingSeekTime = targetOffset;
-            }
+            player.pendingSeekTime = targetOffset > 0 ? targetOffset : undefined;
             player.load();
-            console.log("[DCLM Radio] 🚀 Background audio preloaded:", targetUrl, "offset:", targetOffset);
-        } else if (player.paused && targetId !== 'live' && targetOffset > 0) {
+            console.log("[DCLM Radio] 🚀 Background audio ready:", targetId, "offset:", Math.round(targetOffset));
+        } else if (targetOffset > 0) {
             player.pendingSeekTime = targetOffset;
         }
     }
@@ -1495,27 +2002,64 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
         
         if (isSyncLive) {
             delete player.pendingSeekTime;
-            playAudioStream(state.audioUrl, state.title, state.speaker, 'live');
+            playAudioStream(state.audioUrl, state.title, state.speaker, 'live', 'live');
             return;
         }
 
-        const targetSeek = Math.max(0, elapsedSeconds);
-        const playUrl = state.audioUrl;
+        const startOrResumeRadioSource = (resolvedUrl, origUrl) => {
+            const targetSeek = Math.max(0, elapsedSeconds);
+            const hardSync = Boolean(window._forceRadioHardSync);
+            delete window._forceRadioHardSync;
+            stopLiveAudioEngine();
 
-        // Check if player source is already set to this track
-        const isSameSrc = player.src && (player.src === playUrl || player.src.endsWith(playUrl) || (player.originalSrc && player.originalSrc === playUrl) || (window.isSameAudioSource && window.isSameAudioSource(player.src, playUrl)));
+            const isSameSrc = player.src && (
+                player.src === resolvedUrl ||
+                player.src.endsWith(resolvedUrl) ||
+                (origUrl && player.originalSrc === origUrl) ||
+                (origUrl && window.isSameAudioSource && window.isSameAudioSource(player.src, origUrl))
+            );
 
-        if (isSameSrc) {
-            // Already loaded! If paused, resume synchronously right now
-            // Only seek if user was paused for a very long time (> 25s) to preserve buffer on low bandwidth
-            const currentDiff = Math.abs((player.currentTime || 0) - targetSeek);
-            if (currentDiff > 25.0 && (player.readyState >= 1 || (player.duration && isFinite(player.duration)))) {
-                try {
-                    player.currentTime = targetSeek;
-                } catch(e) {}
+            if (isSameSrc && !hardSync) {
+                const currentDiff = Math.abs((player.currentTime || 0) - targetSeek);
+                if (currentDiff > 25.0 && (player.readyState >= 1 || (player.duration && isFinite(player.duration)))) {
+                    try { player.currentTime = targetSeek; } catch(e) {}
+                }
+                const p = player.play();
+                if (p !== undefined) {
+                    p.then(() => {
+                        isAudioPlaying = true;
+                        window.isAudioPlaying = true;
+                        _consecutiveAudioErrors = 0;
+                        if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+                        if (window.joinRadioPresence) window.joinRadioPresence();
+                        updateMediaSession(state.title, state.speaker);
+                    }).catch(err => {
+                        console.warn("[Radio Sync] play rejected:", err);
+                    });
+                }
+                isAudioPlaying = true;
+                window.isAudioPlaying = true;
+                if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+                return;
             }
-            
-            // SYNCHRONOUS play call keeps user gesture token!
+
+            player.originalSrc = origUrl || resolvedUrl;
+            if (!isSameSrc) {
+                player.src = resolvedUrl;
+            }
+            player.playbackRate = 1.0;
+
+            if (targetSeek > 0) {
+                player.pendingSeekTime = targetSeek;
+                if (player.readyState >= 1) {
+                    try { player.currentTime = targetSeek; } catch(e) {}
+                } else {
+                    player.addEventListener('loadedmetadata', () => {
+                        try { player.currentTime = targetSeek; } catch(e) {}
+                    }, { once: true });
+                }
+            }
+
             const p = player.play();
             if (p !== undefined) {
                 p.then(() => {
@@ -1526,47 +2070,32 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
                     if (window.joinRadioPresence) window.joinRadioPresence();
                     updateMediaSession(state.title, state.speaker);
                 }).catch(err => {
-                    console.warn("[Radio Sync] play rejected:", err);
+                    console.warn("[Radio Sync] play waiting for interaction or buffer:", err);
                 });
             }
             isAudioPlaying = true;
             window.isAudioPlaying = true;
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
-            return;
-        }
+        };
 
-        // New track to load:
-        player.originalSrc = playUrl;
-        player.src = playUrl;
-        
-        if (targetSeek > 0) {
-            player.pendingSeekTime = targetSeek;
-            if (player.readyState >= 1) {
-                try { player.currentTime = targetSeek; } catch(e) {}
-            } else {
-                player.addEventListener('loadedmetadata', () => {
-                    try { player.currentTime = targetSeek; } catch(e) {}
-                }, { once: true });
-            }
-        }
+        const cachedBlobUrl = _blobUrlCache.get(`track_${state.trackId}`);
+        const rawUrl = state.audioUrl || '';
 
-        // SYNCHRONOUS play immediately after setting player.src starts network stream instantly!
-        const p = player.play();
-        if (p !== undefined) {
-            p.then(() => {
-                isAudioPlaying = true;
-                window.isAudioPlaying = true;
-                _consecutiveAudioErrors = 0;
-                if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
-                if (window.joinRadioPresence) window.joinRadioPresence();
-                updateMediaSession(state.title, state.speaker);
-            }).catch(err => {
-                console.warn("[Radio Sync] play waiting for interaction or buffer:", err);
+        // Synchronous start whenever cached in memory OR direct non-data URL (preserves mobile gesture token)
+        if (cachedBlobUrl) {
+            startOrResumeRadioSource(cachedBlobUrl, rawUrl || cachedBlobUrl);
+        } else if (rawUrl && !rawUrl.startsWith('data:')) {
+            startOrResumeRadioSource(rawUrl, rawUrl);
+            const currObj = (window._currentRadioTracks || []).find(t => t.id?.toString() === state.trackId);
+            if (currObj) preWarmTrackAudio(currObj);
+        } else {
+            // Uncached uploaded binary track (e.g. Track 4): resolve from IndexedDB or Supabase cleanly
+            window.resolveTrackAudioUrl(state.trackId, rawUrl).then(resolved => {
+                if (resolved && window.currentPlayingTrackId === state.trackId && window.currentPlaybackMode === 'radio') {
+                    startOrResumeRadioSource(resolved, rawUrl || resolved);
+                }
             });
         }
-        isAudioPlaying = true;
-        window.isAudioPlaying = true;
-        if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
     } else {
         // UI sync without autoplay
         if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
@@ -1581,7 +2110,7 @@ window._radioLockstepWatchdogInterval = setInterval(() => {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
 
-    // If user is playing an on-demand Library resource or Hymn, do NOT interrupt or force radio lockstep!
+    // If user is playing an on-demand Library or Playlist track, do NOT interrupt or force radio lockstep!
     if (window.currentPlaybackMode === 'library' || player.playbackMode === 'library' || window.currentPlaybackMode === 'playlist' || player.playbackMode === 'playlist') {
         return;
     }
@@ -1598,6 +2127,7 @@ window._radioLockstepWatchdogInterval = setInterval(() => {
     }
     if (!isLiveOnline && (player.currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live')) {
         console.log("[Radio Watchdog] Live stream has concluded. Transitioning to scheduled 24/7 radio...");
+        stopLiveAudioEngine();
         window.currentPlayingTrackId = null;
         player.currentPlayingTrackId = null;
         window.syncPlayerWithGlobalBroadcast(window.isAudioPlaying || !player.paused);
@@ -1614,9 +2144,12 @@ window._radioLockstepWatchdogInterval = setInterval(() => {
 
     const expectedTrackId = computed.track.id.toString();
 
-    // 1. If currently playing: check if track has transitioned
+    // 1. If currently playing: pre-warm upcoming song ~18s ahead for 0ms gapless transition & smooth drift lock
     if (window.isAudioPlaying && !player.paused) {
-        // Track transitioned in playlist schedule: smoothly load the new track
+        if (computed.remainingSec <= 18 && computed.nextTrack && computed.nextTrack.id?.toString() !== expectedTrackId) {
+            preWarmTrackAudio(computed.nextTrack);
+        }
+
         if (player.currentPlayingTrackId && player.currentPlayingTrackId !== expectedTrackId) {
             console.log(`[Radio Lockstep] Engine transitioned to track ${expectedTrackId}. Switching smoothly in lockstep...`);
             window.syncPlayerWithGlobalBroadcast(true);
@@ -1631,36 +2164,26 @@ window._radioLockstepWatchdogInterval = setInterval(() => {
         // Check drift within the current track
         const currentSec = player.currentTime || 0;
         const targetSec = computed.offset;
-        const diff = targetSec - currentSec; // positive means player is behind, negative means ahead
+        const diff = targetSec - currentSec;
         const absDiff = Math.abs(diff);
 
-        // Smooth subtle drift alignment WITHOUT ANY BUFFER-KILLING SEEKS:
-        // Seeking flushes the browser audio buffer, causing 15-20s buffering gaps on low-bandwidth networks!
-        // Instead, we use imperceptible playback speed micro-adjustments or let the audio play through cleanly:
+        // Smooth subtle drift alignment WITHOUT ANY BUFFER-KILLING SEEKS
         if (absDiff <= 2.0) {
-            // Perfectly in sync! Normal speed
             if (player.playbackRate !== 1.0) player.playbackRate = 1.0;
         } else if (absDiff <= 15.0) {
-            // Gentle alignment without audio dropouts: 1.03x if behind, 0.98x if ahead
-            if (diff > 0) {
-                player.playbackRate = 1.03;
-            } else {
-                player.playbackRate = 0.98;
-            }
+            player.playbackRate = diff > 0 ? 1.03 : 0.98;
         } else {
-            // On low-bandwidth connections, listener may have a larger buffer cushion.
-            // DO NOT FORCE-SEEK! Keep playback at 1.0 so the audio plays continuously and solidly without break in transmission.
             if (player.playbackRate !== 1.0) player.playbackRate = 1.0;
         }
     } else {
-        // 2. Not playing: keep preloaded audio track & UI labels in lockstep so pressing Play starts instantly on the exact right track & second
+        // 2. Not playing: keep preloaded audio track & UI labels in lockstep
         if (player.currentPlayingTrackId !== expectedTrackId) {
             if (window.preloadRadioAudioInBackground) {
                 window.preloadRadioAudioInBackground();
             }
         }
     }
-}, 4000);
+}, 1500);
 
 let _consecutiveAudioErrors = 0;
 let _lastAudioErrorTime = 0;
@@ -1884,16 +2407,19 @@ document.addEventListener("DOMContentLoaded", () => {
         let _liveStallWatchdogTimer = null;
         const triggerLiveStallRecoveryIfNeeded = () => {
             const isLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.playbackMode === 'live';
+            // In WS+MSE mode, the WebSocket engine reconnects seamlessly without resetting <audio>;
+            // only force hard reconnect if MSE buffer failed or HTTP mode stalled > 8s.
             if (isLive && window.isAudioPlaying) {
                 if (_liveStallWatchdogTimer) clearTimeout(_liveStallWatchdogTimer);
                 _liveStallWatchdogTimer = setTimeout(() => {
                     const stillLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.playbackMode === 'live';
-                    if (window.isAudioPlaying && stillLive && globalPlayer.readyState < 3) {
-                        console.warn("[Audio Engine] Live audio stalled for >7s due to network starvation. Soft-reconnecting to stream edge...");
+                    const usingWsMse = window._liveAudioEngine?.active && window._liveAudioEngine?.mode === 'ws-mse';
+                    if (window.isAudioPlaying && stillLive && globalPlayer.readyState < 3 && !usingWsMse) {
+                        console.warn("[Audio Engine] HTTP live audio stalled for >8s due to network starvation. Soft-reconnecting to stream edge...");
                         window._forceLiveReconnect = true;
                         window.syncPlayerWithGlobalBroadcast(true);
                     }
-                }, 7000);
+                }, 8000);
             }
         };
 
@@ -1998,61 +2524,81 @@ window.syncRadioPlayButtonState = function() {
     }
 };
 
-window.playPlaylistTrack = async function(trackId, title, speaker) {
+// Shared on-demand playback helper for both Library and Playlist views
+async function playOnDemandTrack(trackId, title, speaker, mode, urlHint = '') {
     if (!trackId) return;
     const player = document.getElementById("global-radio-player");
-    if (player) player.playbackMode = 'playlist';
-    window.currentPlaybackMode = 'playlist';
+    if (player) player.playbackMode = mode;
+    window.currentPlaybackMode = mode;
+    stopLiveAudioEngine();
 
     const audioBar = document.getElementById("global-audio-bar");
     if (audioBar) audioBar.classList.add("visible");
-    
+
     const radioTitle = document.getElementById("radio-player-title");
     const radioSpeaker = document.getElementById("radio-player-speaker");
     if (radioTitle) radioTitle.textContent = (title || "").toUpperCase();
     if (radioSpeaker) radioSpeaker.textContent = speaker || "";
-    
+
     const playlistTitle = document.getElementById("playlist-track-title");
     const playlistSpeaker = document.getElementById("playlist-track-speaker");
     if (playlistTitle) playlistTitle.textContent = (title || "").toUpperCase();
     if (playlistSpeaker) playlistSpeaker.textContent = speaker || "";
-    
+
     const currentTitle = document.getElementById("current-track-title");
     const currentSpeaker = document.getElementById("current-track-speaker");
     if (currentTitle) currentTitle.textContent = (title || "").toUpperCase();
     if (currentSpeaker) currentSpeaker.textContent = speaker || "";
-    
+
     const playBtnIcon = document.getElementById("global-play-btn");
     if (playBtnIcon) playBtnIcon.className = "fa-solid fa-spinner fa-spin play-btn";
     const radioPlayBtn = document.getElementById("radio-play-btn");
     if (radioPlayBtn) radioPlayBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin" style="font-size:20px;"></i>';
-    
+
     try {
         const trackObj = (window._currentRadioTracks || []).find(t => t.id && t.id.toString() === trackId.toString());
-        const playUrl = await window.resolveTrackAudioUrl(trackId, trackObj?.audio_url || trackObj?.audioUrl);
+        const hintUrl = urlHint || trackObj?.audio_url || trackObj?.audioUrl || '';
+        const cachedUrl = _blobUrlCache.get(`track_${trackId}`);
+
+        // Synchronous path preserves mobile autoplay gesture token cleanly
+        const fastUrl = cachedUrl || (hintUrl && !hintUrl.startsWith('data:') && !hintUrl.startsWith('blob:') ? hintUrl : '');
+        const playUrl = fastUrl || await window.resolveTrackAudioUrl(trackId, hintUrl);
+
         if (playUrl) {
-            playAudioStream(playUrl, title, speaker, trackId, 'playlist');
+            playAudioStream(playUrl, title, speaker, trackId, mode);
         } else {
-            console.error("[Radio] Could not resolve audio URL for track:", trackId);
+            console.error(`[Audio] Could not resolve audio URL for track ${trackId} (${mode})`);
             isAudioPlaying = false;
+            window.isAudioPlaying = false;
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
         }
     } catch (e) {
-        console.error("[Radio] playPlaylistTrack error:", e);
+        console.error(`[Audio] playOnDemandTrack (${mode}) error:`, e);
         isAudioPlaying = false;
+        window.isAudioPlaying = false;
         if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
     }
+}
+
+window.playLibraryAudioTrack = function(trackId, title, speaker, urlHint = '') {
+    return playOnDemandTrack(trackId, title, speaker, 'library', urlHint);
 };
 
-// Circular Play/Pause button toggle trigger
-window.toggleRadioAudio = function() {
+window.playPlaylistTrack = function(trackId, title, speaker, urlHint = '') {
+    return playOnDemandTrack(trackId, title, speaker, 'playlist', urlHint);
+};
+
+// Radio View card play/pause: switches cleanly back into standalone Radio/Live if currently on Library/Playlist
+window.toggleRadioCardPlay = function() {
     const player = document.getElementById("global-radio-player");
-    const isOnDemand = window.currentPlaybackMode === 'library' || window.currentPlaybackMode === 'playlist' || (player && (player.playbackMode === 'library' || player.playbackMode === 'playlist'));
-    
+    const isOnDemand = window.currentPlaybackMode === 'library' || window.currentPlaybackMode === 'playlist' ||
+        (player && (player.playbackMode === 'library' || player.playbackMode === 'playlist'));
+
     if (isOnDemand) {
         console.log("[Radio] Switching from on-demand audio back to Radio broadcast mode...");
-        window.currentPlaybackMode = 'radio';
-        if (player) player.playbackMode = 'radio';
+        const isLive = Boolean(window._liveAudioSettings?.audioUrl && window._liveAudioSettings?.audioUrl.trim().length > 0 && window._liveAudioSettings?.isLive === true);
+        window.currentPlaybackMode = isLive ? 'live' : 'radio';
+        if (player) player.playbackMode = window.currentPlaybackMode;
         window.currentPlayingTrackId = null;
         if (window.syncPlayerWithGlobalBroadcast) {
             window.syncPlayerWithGlobalBroadcast(true);
@@ -2061,6 +2607,14 @@ window.toggleRadioAudio = function() {
         return;
     }
 
+    if (window.toggleSermonAudio) {
+        window.toggleSermonAudio();
+    }
+    setTimeout(window.syncRadioPlayButtonState, 150);
+};
+
+// Global mini-bar / lockscreen play/pause: cleanly pauses/resumes whatever current stream/track is active
+window.toggleRadioAudio = function() {
     if (window.toggleSermonAudio) {
         window.toggleSermonAudio();
     }
@@ -2286,7 +2840,7 @@ function renderSearchResultsList(items) {
         const speakerEscaped = escapedString(item.speaker || "DCLM Pulpit");
 
         const clickHandler = isAudio ?
-            `window.playAudioStream('${escapedString(item.audio_url || item.audioUrl)}', '${titleEscaped}', '${speakerEscaped}', '${item.id}')` :
+            `window.playLibraryAudioTrack('${item.id}', '${titleEscaped}', '${speakerEscaped}', '${escapedString(item.audio_url || item.audioUrl || '')}')` :
             `window.playVideoArchive('${escapedString(item.video_url || item.videoUrl)}', '${titleEscaped}', '${speakerEscaped}')`;
 
         return `
@@ -2519,12 +3073,13 @@ try {
 window.addToRecentlyPlayed = function(item) {
     if (!item || !item.id || !item.type) return;
     
+    const persistentUrl = (item.url && (item.url.startsWith('blob:') || item.url.startsWith('data:'))) ? '' : (item.url || '');
     const cleanedItem = {
         id: item.id,
         title: item.title || "Untitled Resource",
         speaker: item.speaker || "Guest Preacher",
         type: item.type, // 'audio' | 'video' | 'outline'
-        url: item.url || "",
+        url: persistentUrl,
         timestamp: Date.now()
     };
     
@@ -2641,7 +3196,7 @@ window.refreshRecentlyPlayedUI = function() {
         
         let clickHandler = '';
         if (isAudio) {
-            clickHandler = `window.playAudioStream('${escapedString(item.url)}', '${titleEscaped}', '${speakerEscaped}', '${item.id}')`;
+            clickHandler = `window.playPlaylistTrack('${escapedString(item.id)}', '${titleEscaped}', '${speakerEscaped}', '${escapedString(item.url || '')}')`;
         } else if (isVideo) {
             clickHandler = `window.playVideoArchive('${escapedString(item.url)}', '${titleEscaped}', '${speakerEscaped}')`;
         }

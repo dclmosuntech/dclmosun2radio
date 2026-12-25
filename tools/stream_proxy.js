@@ -1,35 +1,100 @@
 /**
- * DCLM OSUN II - Stream Proxy
- * Sits between Cloudflare tunnel and Icecast.
- * Forwards /live as a true streaming pipe with correct headers
- * so Cloudflare does NOT buffer the audio response.
+ * DCLM OSUN II - Ultra-Low Latency Stream Proxy & WebSocket Relay
+ * Sits between Cloudflare Tunnel / Public Edge and Icecast (127.0.0.1:8000/live).
+ * - Maintains one shared Icecast upstream relay for 0ms listener startup
+ * - Aligns MP3 chunks on exact MPEG frame boundaries via Mp3FrameParser
+ * - Serves both HTTP /live (~1.5s frame-aligned burst) and WebSocket /ws-live (~0.4s sub-second latency)
  */
 import http from 'http';
+import { WebSocketServer } from 'ws';
+import { Mp3FrameParser, FrameBurstRing } from './mp3_framer.js';
 
 const ICECAST_HOST = '127.0.0.1';
 const ICECAST_PORT = 8000;
 const PROXY_PORT = 8001;
 
-const server = http.createServer((req, res) => {
-    // CORS for browser audio players
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Range, Accept, Icy-MetaData');
+// Tuned at 64 kbps (8 KB/s): 12 KB = ~1.5s HTTP startup cushion; 3 KB = ~0.38s WebSocket ultra-low-latency cushion
+const HTTP_BURST_BYTES = 12288;
+const WS_BURST_BYTES = 3072;
+const MAX_HTTP_BACKLOG = 2097152; // 2 MB tolerance before reaping dead HTTP socket
+const MAX_WS_BACKLOG = 524288;    // 512 KB tolerance before cycling stalled WS client
 
-    if (req.method === 'OPTIONS') {
-        res.writeHead(204);
-        res.end();
-        return;
+const httpListeners = new Set();
+const wsListeners = new Set();
+
+const mp3Parser = new Mp3FrameParser();
+const httpBurst = new FrameBurstRing(HTTP_BURST_BYTES);
+const wsBurst = new FrameBurstRing(WS_BURST_BYTES);
+
+let upstreamActive = false;
+let upstreamContentType = 'audio/mpeg';
+let upstreamReq = null;
+let reconnectTimer = null;
+let lastStatusLog = null;
+let lastAudioAt = 0;
+
+function logStateOnce(state, message) {
+    if (lastStatusLog !== state) {
+        lastStatusLog = state;
+        console.log(message);
+    }
+}
+
+function broadcastAudioBuffer(alignedChunk) {
+    if (!alignedChunk || alignedChunk.length === 0) return;
+
+    lastAudioAt = Date.now();
+    httpBurst.push(alignedChunk);
+    wsBurst.push(alignedChunk);
+
+    for (const res of httpListeners) {
+        try {
+            if (res.writableEnded || res.destroyed) {
+                httpListeners.delete(res);
+                continue;
+            }
+            if (res.socket && res.socket.writableLength > MAX_HTTP_BACKLOG) {
+                console.warn('[Proxy] Reaping unresponsive HTTP listener (>2MB backlog).');
+                httpListeners.delete(res);
+                try { res.destroy(); } catch (e) {}
+                continue;
+            }
+            res.write(alignedChunk);
+        } catch (e) {
+            httpListeners.delete(res);
+        }
     }
 
-    const reqPath = req.url.split('?')[0];
-    if (reqPath !== '/live' && reqPath !== '/live/') {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
-        res.end('Not found. Use /live for the audio stream.');
-        return;
+    for (const ws of wsListeners) {
+        try {
+            if (ws.readyState !== 1) {
+                wsListeners.delete(ws);
+                continue;
+            }
+            if (ws.bufferedAmount > MAX_WS_BACKLOG) {
+                console.warn('[Proxy] Cycling severely stalled WS listener (>512KB backlog).');
+                wsListeners.delete(ws);
+                try { ws.close(4008, 'Backpressure reconnect'); } catch (e) {}
+                continue;
+            }
+            ws.send(alignedChunk, { binary: true, compress: false });
+        } catch (e) {
+            wsListeners.delete(ws);
+        }
     }
+}
 
-    // Forward request to Icecast
+function scheduleUpstreamConnect(delayMs = 1000) {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectToIcecastUpstream();
+    }, delayMs);
+}
+
+function connectToIcecastUpstream() {
+    if (upstreamReq) return;
+
     const options = {
         hostname: ICECAST_HOST,
         port: ICECAST_PORT,
@@ -37,83 +102,248 @@ const server = http.createServer((req, res) => {
         method: 'GET',
         headers: {
             'Icy-MetaData': '0',
-            'User-Agent': 'DCLM-StreamProxy/1.0',
-            'bypass-tunnel-reminder': '1',   // Bypass Serveo/LocalTunnel interstitial
-        }
+            'User-Agent': 'DCLM-LowLatencyProxy/2.0',
+        },
     };
 
-    // Enable TCP_NODELAY and keep-alive for uninterrupted streaming
+    const req = http.request(options, (res) => {
+        if (res.socket) {
+            res.socket.setNoDelay(true);
+            res.socket.setKeepAlive(true, 10000);
+        }
+
+        if (res.statusCode !== 200) {
+            res.resume();
+            upstreamReq = null;
+            upstreamActive = false;
+            logStateOnce('standby', `[StreamProxy] Icecast standby (HTTP ${res.statusCode}). Waiting for BUTT broadcast...`);
+            scheduleUpstreamConnect(1200);
+            return;
+        }
+
+        upstreamContentType = res.headers['content-type'] || 'audio/mpeg';
+        upstreamActive = true;
+        mp3Parser.reset();
+        httpBurst.clear();
+        wsBurst.clear();
+        logStateOnce('online', `[StreamProxy] 🔴 Connected to Icecast /live (${upstreamContentType}). Low-latency relay active.`);
+
+        const isMp3 = upstreamContentType.toLowerCase().includes('mpeg') || upstreamContentType.toLowerCase().includes('mp3');
+        let rawBytesWithoutSync = 0;
+
+        res.on('data', (chunk) => {
+            if (!isMp3) {
+                broadcastAudioBuffer(chunk);
+                return;
+            }
+
+            const aligned = mp3Parser.push(chunk);
+            if (aligned) {
+                rawBytesWithoutSync = 0;
+                broadcastAudioBuffer(aligned);
+            } else {
+                rawBytesWithoutSync += chunk.length;
+                // Safety fallback if upstream sends unexpected codec bytes
+                if (rawBytesWithoutSync > 16384 && mp3Parser.pending.length > 0) {
+                    const passthrough = mp3Parser.pending;
+                    mp3Parser.reset();
+                    rawBytesWithoutSync = 0;
+                    broadcastAudioBuffer(passthrough);
+                }
+            }
+        });
+
+        const handleEnd = (reason) => {
+            if (upstreamReq !== req) return;
+            upstreamReq = null;
+            upstreamActive = false;
+            httpBurst.clear();
+            wsBurst.clear();
+            logStateOnce('ended', `[StreamProxy] Upstream /live ${reason}. Closing current listeners & monitoring standby...`);
+
+            for (const clientRes of httpListeners) {
+                try { clientRes.end(); } catch (e) {}
+            }
+            httpListeners.clear();
+
+            for (const ws of wsListeners) {
+                try { ws.close(1001, 'Broadcast offline'); } catch (e) {}
+            }
+            wsListeners.clear();
+
+            scheduleUpstreamConnect(1000);
+        };
+
+        res.on('end', () => handleEnd('ended'));
+        res.on('close', () => handleEnd('closed'));
+        res.on('error', (err) => handleEnd(`error: ${err.message}`));
+    });
+
+    req.on('error', (err) => {
+        if (upstreamReq === req) upstreamReq = null;
+        upstreamActive = false;
+        logStateOnce('waiting-icecast', `[StreamProxy] Waiting for Icecast on ${ICECAST_HOST}:${ICECAST_PORT} (${err.code || err.message})...`);
+        scheduleUpstreamConnect(1500);
+    });
+
+    upstreamReq = req;
+    req.end();
+}
+
+const server = http.createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Accept, Icy-MetaData, Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', '*');
+
     if (req.socket) {
         req.socket.setNoDelay(true);
         req.socket.setKeepAlive(true, 10000);
     }
 
-    const proxyReq = http.request(options, (icecastRes) => {
-        if (icecastRes.socket) {
-            icecastRes.socket.setNoDelay(true);
-            icecastRes.socket.setKeepAlive(true, 10000);
-        }
+    if (req.method === 'OPTIONS') {
+        res.writeHead(204);
+        res.end();
+        return;
+    }
 
-        // If Icecast returned non-200 (e.g. 404 mount not active or 500 error), do NOT send audio/mpeg
-        if (icecastRes.statusCode !== 200) {
-            console.warn(`[Proxy] Icecast responded with status ${icecastRes.statusCode} for /live`);
-            res.writeHead(503, {
-                'Content-Type': 'text/plain',
-                'Access-Control-Allow-Origin': '*',
-                'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
-                'Retry-After': '3'
-            });
-            icecastRes.resume();
-            res.end('Live audio stream not currently active or broadcasting.');
-            return;
-        }
+    const reqPath = (req.url || '/').split('?')[0];
 
-        // Set critical headers to prevent any buffering by Cloudflare, proxies, or mobile operators
+    if (reqPath === '/status' || reqPath === '/stats' || reqPath === '/status-json.xsl') {
+        const body = JSON.stringify({
+            status: upstreamActive ? 'ONLINE' : 'STANDBY',
+            contentType: upstreamContentType,
+            listeners: httpListeners.size + wsListeners.size,
+            httpListeners: httpListeners.size,
+            wsListeners: wsListeners.size,
+            lastAudioAgeMs: lastAudioAt ? Date.now() - lastAudioAt : null,
+            wsSupported: true,
+        });
         res.writeHead(200, {
-            'Content-Type': icecastRes.headers['content-type'] || 'audio/mpeg',
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-cache, no-store, max-age=0',
+        });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+    }
+
+    if (reqPath !== '/live' && reqPath !== '/live/' && reqPath !== '/stream') {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Not found. Use /live or wss /ws-live for the audio stream.');
+        return;
+    }
+
+    if (req.method === 'HEAD') {
+        res.writeHead(upstreamActive ? 200 : 503, {
+            'Content-Type': upstreamContentType,
             'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
-            'Pragma': 'no-cache',
-            'Expires': '0',
-            'X-Accel-Buffering': 'no',
-            'Transfer-Encoding': 'chunked',
-            'Connection': 'keep-alive',
-            'Access-Control-Allow-Origin': '*',
-            'bypass-tunnel-reminder': '1',   // Bypass Serveo interstitial for browser audio
         });
+        res.end();
+        return;
+    }
 
-        // Pipe audio bytes directly with Node stream backpressure handling
-        icecastRes.pipe(res, { end: true });
-
-        icecastRes.on('error', (err) => {
-            console.warn('[Proxy] Icecast upstream stream error:', err.message);
-            try { res.end(); } catch(e){}
+    if (!upstreamActive) {
+        res.writeHead(503, {
+            'Content-Type': 'text/plain',
+            'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
+            'Retry-After': '2',
         });
+        res.end('Live audio stream not currently active or broadcasting.');
+        return;
+    }
+
+    res.writeHead(200, {
+        'Content-Type': upstreamContentType,
+        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'X-Accel-Buffering': 'no',
+        'X-Content-Type-Options': 'nosniff',
+        'Connection': 'keep-alive',
+        'bypass-tunnel-reminder': '1',
     });
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
-    proxyReq.on('error', (err) => {
-        console.error('[Proxy] Icecast connection error:', err.message);
-        if (!res.headersSent) {
-            res.writeHead(503, {
-                'Content-Type': 'text/plain',
-                'Access-Control-Allow-Origin': '*',
-                'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform'
-            });
-        }
-        try { res.end('Stream temporarily unavailable'); } catch(e){}
+    const initialBurst = httpBurst.snapshot();
+    if (initialBurst.length > 0) {
+        try { res.write(initialBurst); } catch (e) {}
+    }
+
+    httpListeners.add(res);
+    req.on('close', () => {
+        httpListeners.delete(res);
     });
-
-    // If client disconnects, cancel upstream request
-    req.on('close', () => { try { proxyReq.destroy(); } catch(e){} });
-
-    proxyReq.end();
+    res.on('error', () => {
+        httpListeners.delete(res);
+    });
 });
 
+// WebSocket server for sub-second MSE live audio streaming (/ws-live)
+const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false, // Never compress pre-compressed MP3 frames
+});
+
+server.on('upgrade', (request, socket, head) => {
+    const reqPath = (request.url || '/').split('?')[0];
+    if (reqPath !== '/ws-live' && reqPath !== '/live-ws') {
+        socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+        socket.destroy();
+        return;
+    }
+
+    if (!upstreamActive) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nAccess-Control-Allow-Origin: *\r\n\r\n');
+        socket.destroy();
+        return;
+    }
+
+    socket.setNoDelay(true);
+    socket.setKeepAlive(true, 10000);
+
+    wss.handleUpgrade(request, socket, head, (ws) => {
+        ws.isAlive = true;
+        ws.on('pong', () => { ws.isAlive = true; });
+
+        ws.send(JSON.stringify({
+            type: 'meta',
+            codec: upstreamContentType,
+            lowLatency: true,
+        }));
+
+        const initialWsBurst = wsBurst.snapshot();
+        if (initialWsBurst.length > 0) {
+            try { ws.send(initialWsBurst, { binary: true, compress: false }); } catch (e) {}
+        }
+
+        wsListeners.add(ws);
+        ws.on('close', () => wsListeners.delete(ws));
+        ws.on('error', () => wsListeners.delete(ws));
+    });
+});
+
+// Keep WS connections alive across Cloudflare / carrier NAT timeouts
+const wsHeartbeat = setInterval(() => {
+    for (const ws of wsListeners) {
+        if (!ws.isAlive) {
+            wsListeners.delete(ws);
+            try { ws.terminate(); } catch (e) {}
+            continue;
+        }
+        ws.isAlive = false;
+        try { ws.ping(); } catch (e) {}
+    }
+}, 10000);
+
 server.listen(PROXY_PORT, '0.0.0.0', () => {
-    console.log(`[StreamProxy] Listening on http://127.0.0.1:${PROXY_PORT}/live`);
-    console.log(`[StreamProxy] Forwarding to Icecast http://${ICECAST_HOST}:${ICECAST_PORT}/live`);
+    console.log(`[StreamProxy] HTTP Stream : http://127.0.0.1:${PROXY_PORT}/live`);
+    console.log(`[StreamProxy] WS Low-Lat  : ws://127.0.0.1:${PROXY_PORT}/ws-live`);
+    console.log(`[StreamProxy] Icecast Src : http://${ICECAST_HOST}:${ICECAST_PORT}/live`);
+    connectToIcecastUpstream();
 });
 
 server.on('error', (err) => {
     console.error('[StreamProxy] Server error:', err.message);
+    clearInterval(wsHeartbeat);
     process.exit(1);
 });
