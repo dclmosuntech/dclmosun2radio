@@ -143,6 +143,7 @@ function renderHymnsList(hymns) {
         return;
     }
     
+    const frag = document.createDocumentFragment();
     hymns.forEach(hymn => {
         const item = document.createElement("div");
         item.className = "hymn-card-item";
@@ -159,8 +160,9 @@ function renderHymnsList(hymns) {
             <i class="fa-solid fa-chevron-right hymn-card-arrow"></i>
         `;
         item.onclick = () => openHymnDetails(hymn);
-        container.appendChild(item);
+        frag.appendChild(item);
     });
+    container.appendChild(frag);
 }
 
 // ==========================================================================

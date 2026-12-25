@@ -114,6 +114,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW && getBridge() != null && getBridge().getWebView() != null) {
+            final WebView webView = getBridge().getWebView();
+            webView.post(() -> webView.evaluateJavascript(
+                "window.dispatchEvent(new Event('dclm-low-memory'));",
+                null
+            ));
+        }
+    }
+
+    @Override
     public void onDestroy() {
         if (isFinishing() && !RadioPlaybackService.isCurrentlyPlaying()) {
             try {

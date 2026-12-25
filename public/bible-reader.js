@@ -32,17 +32,12 @@ function getBibleIndex() {
     for (const bookObj of KJV_BIBLE) {
         const chapters = {};
         for (const chapterObj of bookObj.chapters) {
-            chapters[String(chapterObj.chapter)] = chapterObj.verses.map(v => ({
-                verse: parseInt(v.verse),
-                text: v.text
-            }));
+            // Reference existing verses arrays directly instead of allocating 62k+ clone objects
+            chapters[String(chapterObj.chapter)] = chapterObj.verses;
         }
-        // Store under raw name AND normalised (no-space, lowercase) key
-        // This allows "1 Samuel" to find "1Samuel" and "SongofSolomon" etc.
         _bibleIndex[bookObj.book] = chapters;
         _bibleIndex[_normBook(bookObj.book)] = chapters;
     }
-    console.log(`[Bible] Index built: ${Object.keys(KJV_BIBLE).length || KJV_BIBLE.length} books loaded offline.`);
     return _bibleIndex;
 }
 
@@ -169,6 +164,7 @@ function renderBooksList(books) {
         return item;
     }
 
+    const listFrag = document.createDocumentFragment();
     if (activeFilter === "all" && filteredBooks.length === ALL_BIBLE_BOOKS.length) {
         const otHeader = document.createElement("div");
         otHeader.className = "testament-group-header ot-group-header";
@@ -179,10 +175,10 @@ function renderBooksList(books) {
                 <p>39 Books • Law, History, Poetry & Prophets</p>
             </div>
         `;
-        container.appendChild(otHeader);
+        listFrag.appendChild(otHeader);
 
         filteredBooks.filter(b => b.test === "OT").forEach(book => {
-            container.appendChild(createBookElement(book));
+            listFrag.appendChild(createBookElement(book));
         });
 
         const ntHeader = document.createElement("div");
@@ -194,16 +190,17 @@ function renderBooksList(books) {
                 <p>27 Books • Gospels, Epistles & Prophecy</p>
             </div>
         `;
-        container.appendChild(ntHeader);
+        listFrag.appendChild(ntHeader);
 
         filteredBooks.filter(b => b.test === "NT").forEach(book => {
-            container.appendChild(createBookElement(book));
+            listFrag.appendChild(createBookElement(book));
         });
     } else {
         filteredBooks.forEach(book => {
-            container.appendChild(createBookElement(book));
+            listFrag.appendChild(createBookElement(book));
         });
     }
+    container.appendChild(listFrag);
 }
 
 function setTestamentFilter(filterValue) {
@@ -249,13 +246,15 @@ function selectBook(bookName, chapterCount) {
         grid.classList.add("many-chapters");
     }
 
+    const chFrag = document.createDocumentFragment();
     for (let i = 1; i <= chapterCount; i++) {
         const btn = document.createElement("button");
         btn.className = "bible-chapter-btn";
         btn.textContent = i;
         btn.onclick = () => selectChapter(i);
-        grid.appendChild(btn);
+        chFrag.appendChild(btn);
     }
+    grid.appendChild(chFrag);
 
     switchBibleTab("chapters");
 }
@@ -308,20 +307,24 @@ function renderVersesGrid(verses) {
         grid.classList.add("many-chapters");
     }
 
+    const vFrag = document.createDocumentFragment();
     verses.forEach(v => {
+        const vNum = parseInt(v.verse, 10) || v.verse;
         const btn = document.createElement("button");
         btn.className = "bible-chapter-btn";
-        btn.textContent = v.verse;
-        btn.onclick = () => openReadingView(verses, v.verse);
-        grid.appendChild(btn);
+        btn.textContent = vNum;
+        btn.onclick = () => openReadingView(verses, vNum);
+        vFrag.appendChild(btn);
     });
+    grid.appendChild(vFrag);
 }
 
 // ==========================================================================
 // OPEN READING VIEW — instant, scroll to selected verse
 // ==========================================================================
 function openReadingView(verses, targetVerseNum) {
-    bibleState.selectedVerse = targetVerseNum;
+    const targetNum = parseInt(targetVerseNum, 10) || targetVerseNum;
+    bibleState.selectedVerse = targetNum;
 
     document.getElementById("reading-title").textContent =
         `${bibleState.selectedBook} ${bibleState.selectedChapter} (KJV)`;
@@ -332,16 +335,19 @@ function openReadingView(verses, targetVerseNum) {
     canvas.style.fontSize = bibleState.currentFontSize + "px";
     canvas.innerHTML = "";
 
+    const rFrag = document.createDocumentFragment();
     verses.forEach(v => {
+        const vNum = parseInt(v.verse, 10) || v.verse;
         const block = document.createElement("div");
-        block.className = "verse-line-block" + (v.verse === targetVerseNum ? " verse-target" : "");
-        block.id = `verse-${v.verse}`;
+        block.className = "verse-line-block" + (Number(vNum) === Number(targetNum) ? " verse-target" : "");
+        block.id = `verse-${vNum}`;
         block.innerHTML = `
-            <p class="verse-line-text"><span class="verse-line-num">${v.verse}.</span> ${v.text.trim()}</p>
+            <p class="verse-line-text"><span class="verse-line-num">${vNum}.</span> ${v.text.trim()}</p>
             <hr class="verse-divider">
         `;
-        canvas.appendChild(block);
+        rFrag.appendChild(block);
     });
+    canvas.appendChild(rFrag);
 
     showBiblePanel("reading");
 

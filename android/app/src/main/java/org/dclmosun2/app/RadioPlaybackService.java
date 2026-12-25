@@ -48,6 +48,7 @@ public class RadioPlaybackService extends Service {
     private String currentTitle = "DCLM OSUN II RADIO";
     private String currentSpeaker = "Deeper Life Bible Church";
     private boolean isPlaying = false;
+    private Bitmap cachedLargeLogo;
 
     public static boolean isServiceActive() {
         return sServiceActive;
@@ -140,6 +141,13 @@ public class RadioPlaybackService extends Service {
         }
     }
 
+    private Bitmap getLargeLogo() {
+        if (cachedLargeLogo == null || cachedLargeLogo.isRecycled()) {
+            cachedLargeLogo = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        }
+        return cachedLargeLogo;
+    }
+
     private Notification buildNotification() {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -169,7 +177,7 @@ public class RadioPlaybackService extends Service {
         int toggleIcon = isPlaying ? R.drawable.ic_notif_pause : R.drawable.ic_notif_play;
         String toggleLabel = isPlaying ? "Pause" : "Play";
 
-        Bitmap largeLogo = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        Bitmap largeLogo = getLargeLogo();
 
         Notification.MediaStyle mediaStyle = new Notification.MediaStyle()
             .setMediaSession(mediaSession.getSessionToken())
@@ -320,6 +328,10 @@ public class RadioPlaybackService extends Service {
         sServiceActive = false;
         sCurrentlyPlaying = false;
         releaseLocksOnly();
+        if (cachedLargeLogo != null && !cachedLargeLogo.isRecycled()) {
+            cachedLargeLogo.recycle();
+            cachedLargeLogo = null;
+        }
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

@@ -307,6 +307,9 @@ function startImageCarousel() {
             clearInterval(carouselIntervalId);
         }
         carouselIntervalId = setInterval(() => {
+            if (document.hidden || !document.getElementById("home-view")?.classList.contains("active")) {
+                return;
+            }
             showSlide(currentSlideIndex + 1);
         }, 6000); // 6-second transition interval
     }
@@ -396,6 +399,56 @@ let currentPlayingTrackId = "";
 
 
 const _blobUrlCache = new Map();
+const MAX_MEMORY_BLOB_URLS = 2;
+
+function setBlobUrlCacheEntry(cacheKey, url) {
+    if (!cacheKey || !url) return url;
+    if (_blobUrlCache.has(cacheKey)) {
+        _blobUrlCache.delete(cacheKey);
+    }
+    _blobUrlCache.set(cacheKey, url);
+    const activeSrc = document.getElementById("global-radio-player")?.src || "";
+    while (_blobUrlCache.size > MAX_MEMORY_BLOB_URLS) {
+        const oldestKey = _blobUrlCache.keys().next().value;
+        const oldestVal = _blobUrlCache.get(oldestKey);
+        if (oldestVal && oldestVal === activeSrc) {
+            // Protect currently playing blob URI; move it to newest position
+            _blobUrlCache.delete(oldestKey);
+            _blobUrlCache.set(oldestKey, oldestVal);
+            if (_blobUrlCache.size <= MAX_MEMORY_BLOB_URLS) break;
+            const secondKey = _blobUrlCache.keys().next().value;
+            const secondVal = _blobUrlCache.get(secondKey);
+            _blobUrlCache.delete(secondKey);
+            if (typeof secondVal === 'string' && secondVal.startsWith('blob:') && secondVal !== activeSrc) {
+                try { URL.revokeObjectURL(secondVal); } catch (_) {}
+            }
+        } else {
+            _blobUrlCache.delete(oldestKey);
+            if (typeof oldestVal === 'string' && oldestVal.startsWith('blob:')) {
+                try { URL.revokeObjectURL(oldestVal); } catch (_) {}
+            }
+        }
+    }
+    return url;
+}
+
+window.addEventListener("dclm-low-memory", () => {
+    const activeSrc = document.getElementById("global-radio-player")?.src || "";
+    for (const [key, val] of _blobUrlCache.entries()) {
+        if (val !== activeSrc) {
+            _blobUrlCache.delete(key);
+            if (typeof val === 'string' && val.startsWith('blob:')) {
+                try { URL.revokeObjectURL(val); } catch (_) {}
+            }
+        }
+    }
+    if (!document.getElementById("bible-view")?.classList.contains("active")) {
+        const readingCanvas = document.getElementById("reading-text-canvas");
+        if (readingCanvas) readingCanvas.innerHTML = "";
+        const versesGrid = document.getElementById("verses-grid");
+        if (versesGrid) versesGrid.innerHTML = "";
+    }
+});
 
 // IndexedDB Audio Cache Store for persistent 0ms audio retrieval
 const DB_NAME = 'dclm_radio_audio_db';
@@ -490,7 +543,7 @@ async function getOrCreateBlobUrl(dataUrl, trackId) {
     const blob = await dataURLtoBlob(dataUrl);
     if (blob) {
         const blobUrl = URL.createObjectURL(blob);
-        _blobUrlCache.set(cacheKey, blobUrl);
+        setBlobUrlCacheEntry(cacheKey, blobUrl);
         if (trackId) saveCachedAudioBlob(trackId, blob);
         return blobUrl;
     }
@@ -520,8 +573,7 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
     const cachedBlob = await getCachedAudioBlob(trackId);
     if (cachedBlob) {
         const blobUrl = URL.createObjectURL(cachedBlob);
-        _blobUrlCache.set(cacheKey, blobUrl);
-        return blobUrl;
+        return setBlobUrlCacheEntry(cacheKey, blobUrl);
     }
     
     // 5. Fetch single track from Supabase
@@ -538,15 +590,14 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
                     const blob = await dataURLtoBlob(data.audio_url);
                     if (blob) {
                         const blobUrl = URL.createObjectURL(blob);
-                        _blobUrlCache.set(cacheKey, blobUrl);
+                        setBlobUrlCacheEntry(cacheKey, blobUrl);
                         saveCachedAudioBlob(trackId, blob);
                         return blobUrl;
                     }
                 } else {
-                    _blobUrlCache.set(cacheKey, data.audio_url);
                     const matchedTrack = (window._currentRadioTracks || []).find(t => t.id && t.id.toString() === trackId.toString());
                     if (matchedTrack) matchedTrack.audio_url = data.audio_url;
-                    return data.audio_url;
+                    return setBlobUrlCacheEntry(cacheKey, data.audio_url);
                 }
             }
         } catch(e) {
@@ -571,25 +622,16 @@ async function preWarmTrackAudio(track) {
 
     const job = (async () => {
         try {
+            const rawUrl = track.audio_url || track.audioUrl || '';
+            // Do not clone already-local MP3s (/audio/*) or stream URLs into Blob RAM/IndexedDB
+            if (rawUrl && typeof rawUrl === 'string' && !rawUrl.startsWith('data:')) {
+                return rawUrl;
+            }
+
             const cachedBlob = await getCachedAudioBlob(trackId);
             if (cachedBlob) {
                 const blobUrl = URL.createObjectURL(cachedBlob);
-                _blobUrlCache.set(cacheKey, blobUrl);
-                return blobUrl;
-            }
-
-            const rawUrl = track.audio_url || track.audioUrl || '';
-            if (rawUrl && typeof rawUrl === 'string' && rawUrl.startsWith('/audio/')) {
-                const res = await fetch(rawUrl);
-                if (res.ok) {
-                    const blob = await res.blob();
-                    if (blob && blob.size > 0 && blob.size <= 35 * 1024 * 1024) {
-                        const blobUrl = URL.createObjectURL(blob);
-                        _blobUrlCache.set(cacheKey, blobUrl);
-                        saveCachedAudioBlob(trackId, blob);
-                        return blobUrl;
-                    }
-                }
+                return setBlobUrlCacheEntry(cacheKey, blobUrl);
             }
 
             return await window.resolveTrackAudioUrl(trackId, rawUrl);
@@ -2030,12 +2072,14 @@ window.startRadioPlayback = function() {
 
 window.preBufferActiveRadioTrack = function() {
     try {
+        const radioOrPlaylistVisible = document.getElementById("radio-view")?.classList.contains("active") ||
+            document.getElementById("playlist-view")?.classList.contains("active");
+        if (!window.isAudioPlaying && !radioOrPlaylistVisible) {
+            return;
+        }
         const computed = window.calculateVirtualRadioPlayback ? window.calculateVirtualRadioPlayback() : null;
         if (computed && computed.track) {
             preWarmTrackAudio(computed.track);
-            if (computed.nextTrack && computed.nextTrack.id !== computed.track.id) {
-                preWarmTrackAudio(computed.nextTrack);
-            }
         }
     } catch(e) {
         console.warn("[Radio Pre-buffer] Pre-cache notice:", e);

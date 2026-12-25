@@ -928,22 +928,17 @@
             <style>
             /* Premium Keyframes and animations */
             @keyframes pulseGlow {
-                0% { box-shadow: 0 0 15px rgba(168, 85, 247, 0.2); }
-                50% { box-shadow: 0 0 30px rgba(168, 85, 247, 0.4); }
-                100% { box-shadow: 0 0 15px rgba(168, 85, 247, 0.2); }
+                0%, 100% { border-color: rgba(168, 85, 247, 0.25); }
+                50% { border-color: rgba(168, 85, 247, 0.45); }
             }
             @keyframes livePulse {
-                0% { opacity: 0.4; transform: scale(0.9); }
-                50% { opacity: 1; transform: scale(1.1); }
-                100% { opacity: 0.4; transform: scale(0.9); }
+                0% { opacity: 0.45; }
+                50% { opacity: 1; }
+                100% { opacity: 0.45; }
             }
             @keyframes bounceBar {
                 0% { transform: scaleY(0.15); }
                 100% { transform: scaleY(1); }
-            }
-            @keyframes rotateGlow {
-                0% { transform: rotate(0deg); }
-                100% { transform: rotate(360deg); }
             }
             
             .radio-premium-card {
@@ -951,31 +946,25 @@
                 overflow: hidden;
                 padding: 18px 20px;
                 border-radius: 24px;
-                background: linear-gradient(145deg, rgba(15, 23, 42, 0.7), rgba(8, 14, 27, 0.85));
+                background: linear-gradient(145deg, rgba(15, 23, 42, 0.9), rgba(8, 14, 27, 0.96));
                 border: 1px solid rgba(255, 255, 255, 0.08);
-                box-shadow: 0 20px 45px rgba(0, 0, 0, 0.4);
+                box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
                 display: flex;
                 flex-direction: column;
                 gap: 12px;
                 align-items: center;
                 text-align: center;
-                backdrop-filter: blur(20px);
-                -webkit-backdrop-filter: blur(20px);
                 width: 100%;
             }
             
-            /* Ambient glowing mesh behind the card */
+            /* Lightweight static ambient tint (avoids rotating 160% texture GPU drain) */
             .radio-premium-card::before {
                 content: '';
                 position: absolute;
-                top: -30%;
-                left: -30%;
-                width: 160%;
-                height: 160%;
-                background: radial-gradient(circle, rgba(168, 85, 247, 0.08) 0%, rgba(56, 189, 248, 0.04) 40%, transparent 70%);
+                inset: 0;
+                background: radial-gradient(circle at 50% 20%, rgba(168, 85, 247, 0.08) 0%, transparent 65%);
                 z-index: 0;
                 pointer-events: none;
-                animation: rotateGlow 30s linear infinite;
             }
             
             .radio-flyer-wrapper {
@@ -2014,13 +2003,13 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261225_v22_perf_bg"></script>
+    <script src="/app.js?v=20261225_v23_low_ram"></script>
     
-    <script type="module" src="/supabase-config.js?v=20261225_v22_perf_bg"></script>
-    <script src="/bible-reader.js?v=20261225_v22_perf_bg" defer></script>
-    <script src="/hymns.js?v=20261225_v22_perf_bg" defer></script>
+    <script type="module" src="/supabase-config.js?v=20261225_v23_low_ram"></script>
+    <script src="/bible-reader.js?v=20261225_v23_low_ram" defer></script>
+    <script src="/hymns.js?v=20261225_v23_low_ram" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/hls.js@latest" defer></script>
-    <script src="/live-stream.js?v=20261225_v22_perf_bg" defer></script>
+    <script src="/live-stream.js?v=20261225_v23_low_ram" defer></script>
 
     <!-- Phone Number Country Code Select and Dynamic Validation Engine -->
     <script>

@@ -934,6 +934,14 @@ function appendChatBubbleUI(senderName, messageText, location = "", isAdmin = fa
     `;
 
     chatBox.appendChild(bubble);
+    // Cap retained live-chat DOM bubbles at 50 to prevent low-RAM memory bloat
+    while (chatBox.children.length > 50) {
+        const firstNonSystem = chatBox.children[0]?.classList?.contains("system-message")
+            ? chatBox.children[1]
+            : chatBox.children[0];
+        if (!firstNonSystem) break;
+        chatBox.removeChild(firstNonSystem);
+    }
 }
 
 window.sendLiveChatMessage = async function(text) {
@@ -2320,7 +2328,7 @@ window.refreshBanners = async function(forceRender = false) {
     } else {
         container.innerHTML = banners.map((b, idx) => `
             <div class="carousel-slide ${idx === 0 ? 'active' : ''}">
-                <img src="${b.image_url}" alt="DCLM OSUN 2 Banner" class="slide-img">
+                <img src="${b.image_url}" alt="DCLM OSUN 2 Banner" class="slide-img" decoding="async"${idx > 0 ? ' loading="lazy"' : ''}>
             </div>
         `).join('');
     }
