@@ -1534,6 +1534,7 @@ window.playAudioStream = function(url, title, speaker, trackId, mode = null) {
     const player = document.getElementById("global-radio-player");
     if (!player || !url) return;
 
+    if (window.stopHymnAudio) window.stopHymnAudio();
     updateAllPlayerLabels(title, speaker);
 
     if (_priorAppPlayAudioStream && _priorAppPlayAudioStream !== window.playAudioStream) {
@@ -1631,6 +1632,7 @@ if (!window.toggleRadioAudio) {
                 window.isAudioPlaying = false;
                 if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
             } else {
+                if (window.stopHymnAudio) window.stopHymnAudio();
                 window.syncPlayerWithGlobalBroadcast(true);
             }
         }

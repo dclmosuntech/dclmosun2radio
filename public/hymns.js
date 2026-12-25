@@ -273,9 +273,12 @@ function openHymnDetails(hymn) {
         if (onlineSoundUrl) {
             console.log(`[GHS] Local audio not found at '${localAudioUrl}'. Falling back to secure remote stream.`);
             player.src = onlineSoundUrl;
-            statusText.textContent = "Connecting to DCLM OSUN 2 HQ online feed...";
             if (isHymnAudioPlaying) {
-                player.play().catch(e => {
+                statusText.textContent = "Connecting to DCLM OSUN 2 HQ online feed...";
+                player.play().then(() => {
+                    if (!isHymnAudioPlaying) player.pause();
+                }).catch(e => {
+                    if (!isHymnAudioPlaying || (e && e.name === 'AbortError')) return;
                     console.warn("[GHS] Fallback remote stream play blocked:", e);
                     resetGhsAudioState("Audio stream unavailable");
                 });
@@ -310,6 +313,13 @@ function openHymnDetails(hymn) {
     
     // Reactive player events to keep status messages perfectly synchronized
     player.onplay = function() {
+        // Ensure radio and live video stop immediately whenever hymn audio plays
+        if (window.pauseGlobalRadioForExternalAudio) {
+            window.pauseGlobalRadioForExternalAudio();
+        }
+        const liveVideo = document.getElementById("live-video-player");
+        if (liveVideo && !liveVideo.paused) liveVideo.pause();
+
         if (player.src.includes(localAudioUrl)) {
             statusText.textContent = "Playing Offline Instrumental (Local)";
         } else {
@@ -383,12 +393,23 @@ function toggleHymnAudio() {
     if (isHymnAudioPlaying) {
         player.pause();
     } else {
+        // Stop active radio/playlist/library or live video playback before playing hymn
+        if (window.pauseGlobalRadioForExternalAudio) {
+            window.pauseGlobalRadioForExternalAudio();
+        }
+        const liveVideo = document.getElementById("live-video-player");
+        if (liveVideo && !liveVideo.paused) liveVideo.pause();
+
         statusText.textContent = "Loading instrumental tune...";
         isHymnAudioPlaying = true; // Set flag so that onerror fallback knows to play
         
         player.play().then(() => {
+            if (!isHymnAudioPlaying) {
+                player.pause();
+            }
             // Success! The player.onplay handler will handle UI state updates.
         }).catch(err => {
+            if (!isHymnAudioPlaying || (err && err.name === 'AbortError')) return;
             console.warn("[GHS] Local play request failed:", err);
             // If the local file failed to play and we haven't fallen back yet, trigger it!
             if (window.triggerGhsFallback) {
@@ -405,9 +426,13 @@ function toggleHymnAudio() {
 function stopHymnAudio() {
     const player = document.getElementById("hymn-audio-player");
     const playBtn = document.getElementById("hymn-player-play-btn");
+    // Clear flag before pause() so any aborted play() promise does not trigger fallback
+    isHymnAudioPlaying = false;
     if (player) {
         player.pause();
-        player.currentTime = 0;
+        try {
+            if (player.readyState > 0) player.currentTime = 0;
+        } catch (e) {}
     }
     if (playBtn && playBtn.querySelector("i")) {
         playBtn.querySelector("i").className = "fa-solid fa-play";
@@ -416,7 +441,6 @@ function stopHymnAudio() {
     if (statusText) {
         statusText.textContent = "Audio Tune Available (Local/Offline)";
     }
-    isHymnAudioPlaying = false;
 }
 
 // ==========================================================================
@@ -488,6 +512,7 @@ window.filterHymnsByCategory = filterHymnsByCategory;
 window.backToHymnsList = backToHymnsList;
 window.backToHome = backToHome;
 window.toggleHymnAudio = toggleHymnAudio;
+window.stopHymnAudio = stopHymnAudio;
 window.adjustHymnsFontSize = adjustHymnsFontSize;
 
 // ==========================================================================

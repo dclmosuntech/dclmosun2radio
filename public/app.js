@@ -1481,13 +1481,53 @@ function closeAudioBar() {
     if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
 }
 
-function toggleSermonAudio() {
+function pauseGlobalRadioPlayback() {
     const player = document.getElementById("global-radio-player");
+    if (!player) return;
+
+    // Disconnect live socket/MSE/HLS so resuming later lands cleanly on live edge
+    const wasLiveMode = player.playbackMode === 'live' ||
+        window.currentPlaybackMode === 'live' ||
+        window.currentPlayingTrackId === 'live' ||
+        (window._liveAudioEngine && window._liveAudioEngine.active);
+    if (wasLiveMode) {
+        stopLiveAudioEngine();
+    }
+
+    if (!player.paused) {
+        player.pause();
+    }
+    player.playbackRate = 1.0;
+    isAudioPlaying = false;
+    window.isAudioPlaying = false;
+
     const playBtnIcon = document.getElementById("global-play-btn");
     const playlistPlayBtn = document.getElementById("playlist-play-btn");
     const radioPlayBtn = document.getElementById("radio-play-btn");
     const discIcon = document.getElementById("playlist-disc-icon");
-    
+
+    if (playBtnIcon) {
+        playBtnIcon.className = "fa-solid fa-play play-btn";
+        playBtnIcon.style.color = "";
+    }
+    if (playlistPlayBtn) playlistPlayBtn.innerHTML = '<i class="fa-solid fa-play"></i>';
+    if (radioPlayBtn) {
+        radioPlayBtn.removeAttribute("data-loading");
+        radioPlayBtn.innerHTML = '<i class="fa-solid fa-play" style="margin-left: 3px;"></i>';
+    }
+    if (discIcon) {
+        discIcon.className = "fa-solid fa-compact-disc";
+        discIcon.style.animationDuration = "";
+    }
+
+    updateActivePlaylistTrackHighlight();
+    if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+    if (window.leaveRadioPresence) window.leaveRadioPresence();
+}
+window.pauseGlobalRadioForExternalAudio = pauseGlobalRadioPlayback;
+
+function toggleSermonAudio() {
+    const player = document.getElementById("global-radio-player");
     if (!player) return;
 
     if (player.paused || !isAudioPlaying) {
@@ -1528,27 +1568,7 @@ function toggleSermonAudio() {
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
         }
     } else {
-        // Pause audio cleanly (disconnect live socket/MSE so resuming later lands right on live edge)
-        const wasLiveMode = player.playbackMode === 'live' || window.currentPlaybackMode === 'live' || window.currentPlayingTrackId === 'live';
-        if (wasLiveMode) {
-            stopLiveAudioEngine();
-        }
-        player.pause();
-        player.playbackRate = 1.0;
-        isAudioPlaying = false;
-        window.isAudioPlaying = false;
-        
-        if (playBtnIcon) playBtnIcon.className = "fa-solid fa-play play-btn";
-        if (playlistPlayBtn) playlistPlayBtn.innerHTML = '<i class="fa-solid fa-play"></i>';
-        if (radioPlayBtn) radioPlayBtn.innerHTML = '<i class="fa-solid fa-play" style="margin-left: 3px;"></i>';
-        if (discIcon) {
-            discIcon.className = "fa-solid fa-compact-disc";
-            discIcon.style.animationDuration = "";
-        }
-        
-        updateActivePlaylistTrackHighlight();
-        if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
-        if (window.leaveRadioPresence) window.leaveRadioPresence();
+        pauseGlobalRadioPlayback();
     }
 }
 
@@ -2552,6 +2572,12 @@ document.addEventListener("DOMContentLoaded", () => {
         // Native play event listener (synchronizes all UI play states)
         globalPlayer.addEventListener("play", () => {
             isAudioPlaying = true;
+            window.isAudioPlaying = true;
+
+            // Stop hymn or live video immediately whenever global audio plays
+            if (window.stopHymnAudio) window.stopHymnAudio();
+            const liveVideo = document.getElementById("live-video-player");
+            if (liveVideo && !liveVideo.paused) liveVideo.pause();
             
             // Ensure bottom audio bar is visible when playing
             const audioBar = document.getElementById("global-audio-bar");
@@ -2755,6 +2781,7 @@ async function playOnDemandTrack(trackId, title, speaker, mode, urlHint = '') {
     if (player) player.playbackMode = mode;
     window.currentPlaybackMode = mode;
     stopLiveAudioEngine();
+    if (window.stopHymnAudio) window.stopHymnAudio();
 
     const audioBar = document.getElementById("global-audio-bar");
     if (audioBar) audioBar.classList.add("visible");
@@ -2820,6 +2847,9 @@ window.toggleRadioCardPlay = function() {
 
     if (isOnDemand) {
         console.log("[Radio] Switching from on-demand audio back to Radio broadcast mode...");
+        if (window.stopHymnAudio) window.stopHymnAudio();
+        const liveVideo = document.getElementById("live-video-player");
+        if (liveVideo) liveVideo.pause();
         const isLive = Boolean(window._liveAudioSettings?.audioUrl && window._liveAudioSettings?.audioUrl.trim().length > 0 && window._liveAudioSettings?.isLive === true);
         window.currentPlaybackMode = isLive ? 'live' : 'radio';
         if (player) player.playbackMode = window.currentPlaybackMode;
