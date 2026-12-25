@@ -1,7 +1,7 @@
 // ============================================================================
 // DCLM OSUN II — Standalone Admin Console Module (/admin)
-// Handles strict admin authentication against Supabase & operates all
-// HQ Console controls synced live to the main public portal.
+// Self-contained Admin Portal (Dashboard + 10 HQ Workspaces).
+// Zero same-tab redirects back to the public Radio/Hymns homepage.
 // ============================================================================
 
 import { createClient } from '@supabase/supabase-js';
@@ -15,17 +15,25 @@ const RADIO_BROADCAST_CHANNEL = 'dclm_live_radio_listeners_v1';
 const supabase = createClient(rawUrl, rawKey);
 
 let currentAdmin = null;
-let currentTask = 'video';
+let currentTask = 'dashboard';
 let radioBroadcastChannel = null;
 let isRadioChannelReady = false;
 let previewAudioElement = null;
 let previewingTrackId = null;
+let calendarCursor = new Date();
+let searchQuery = '';
 
 const consoleState = {
     liveVideo: null,
     liveAudio: null,
+    tracks: [],
+    bannersCount: 0,
+    chatCount: 0,
     departments: [],
-    applications: []
+    applications: [],
+    cellsCount: 0,
+    tickets: [],
+    transactions: []
 };
 
 // ── Security & Formatting Helpers ──
@@ -93,7 +101,7 @@ function showInlineAlert(elId, message, type = 'error') {
     el.style.display = 'block';
 }
 
-// ── Media Compressors (Matching Public Site Storage Format) ──
+// ── Media Compressors ──
 function compressBannerImage(file) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -110,8 +118,7 @@ function compressBannerImage(file) {
                 }
                 canvas.width = w;
                 canvas.height = h;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, w, h);
+                canvas.getContext('2d').drawImage(img, 0, 0, w, h);
                 resolve(canvas.toDataURL('image/jpeg', 0.75));
             };
             img.onerror = reject;
@@ -253,7 +260,6 @@ async function verifyAdminCredentials(phoneRaw, securityCodeRaw) {
     });
 
     if (!matchingCode) {
-        // Also allow unclaimed active admin_codes ONLY if this admin has no assigned code yet
         const validUnclaimed = (codeRows || []).find((c) => c.is_valid === true && !c.used_by);
         if (!validUnclaimed) {
             return {
@@ -289,16 +295,44 @@ async function verifyAdminCredentials(phoneRaw, securityCodeRaw) {
     };
 }
 
-// ── Realtime & Initial Data Sync for Admin Console ──
-async function refreshBroadcastSettings() {
-    const [videoRes, audioRes] = await Promise.all([
+// ── Live Telemetry & Supabase Sync ──
+async function refreshConsoleOverviewData() {
+    const [
+        videoRes,
+        audioRes,
+        tracksRes,
+        bannersCountRes,
+        chatCountRes,
+        deptsRes,
+        appsRes,
+        cellsCountRes,
+        ticketsRes,
+        txsRes
+    ] = await Promise.all([
         supabase.from('app_settings').select('*').eq('key', 'live_video').maybeSingle(),
-        supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle()
+        supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle(),
+        supabase.from('radio_tracks').select('id, title, speaker, duration, created_at').order('created_at', { ascending: false }).limit(20),
+        supabase.from('carousel_banners').select('id', { count: 'exact', head: true }),
+        supabase.from('live_chat_messages').select('id', { count: 'exact', head: true }),
+        supabase.from('workforce_departments').select('*'),
+        supabase.from('workforce_applications').select('*'),
+        supabase.from('cell_locations').select('id', { count: 'exact', head: true }),
+        supabase.from('support_tickets').select('*').order('created_at', { ascending: false }),
+        supabase.from('giving_transactions').select('*').order('created_at', { ascending: false })
     ]);
 
     if (videoRes.data?.value) consoleState.liveVideo = videoRes.data.value;
     if (audioRes.data?.value) consoleState.liveAudio = audioRes.data.value;
-    updateHeaderStatusPills();
+    consoleState.tracks = tracksRes.data || [];
+    consoleState.bannersCount = bannersCountRes.count || 0;
+    consoleState.chatCount = chatCountRes.count || 0;
+    consoleState.departments = deptsRes.data || [];
+    consoleState.applications = appsRes.data || [];
+    consoleState.cellsCount = cellsCountRes.count || 0;
+    consoleState.tickets = ticketsRes.data || [];
+    consoleState.transactions = txsRes.data || [];
+
+    updateTopbarStatus();
 }
 
 function initAdminRealtimeSync() {
@@ -316,48 +350,62 @@ function initAdminRealtimeSync() {
             if (!currentAdmin) return;
             if (payload.new?.key === 'live_video') {
                 consoleState.liveVideo = payload.new.value;
-                updateHeaderStatusPills();
             } else if (payload.new?.key === 'live_audio') {
                 consoleState.liveAudio = payload.new.value;
-                updateHeaderStatusPills();
+            }
+            updateTopbarStatus();
+            if (currentTask === 'dashboard') {
+                renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
             }
         })
         .subscribe();
 
     supabase.channel('admin_console_tables_watch')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'workforce_applications' }, () => {
-            if (currentAdmin && currentTask === 'workforce') renderAdminWorkforceDesk();
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'workforce_applications' }, async () => {
+            if (!currentAdmin) return;
+            await refreshConsoleOverviewData();
+            if (currentTask === 'workforce') renderAdminWorkforceDesk();
+            else if (currentTask === 'dashboard') renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, () => {
-            if (currentAdmin && currentTask === 'support') renderAdminSupportDesk();
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, async () => {
+            if (!currentAdmin) return;
+            await refreshConsoleOverviewData();
+            if (currentTask === 'support') renderAdminSupportDesk();
+            else if (currentTask === 'dashboard') renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'giving_transactions' }, () => {
-            if (currentAdmin && currentTask === 'giving') renderAdminGivingDesk();
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'giving_transactions' }, async () => {
+            if (!currentAdmin) return;
+            await refreshConsoleOverviewData();
+            if (currentTask === 'giving') renderAdminGivingDesk();
+            else if (currentTask === 'dashboard') renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'cell_locations' }, () => {
-            if (currentAdmin && currentTask === 'cells') renderAdminCellsDesk();
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'cell_locations' }, async () => {
+            if (!currentAdmin) return;
+            await refreshConsoleOverviewData();
+            if (currentTask === 'cells') renderAdminCellsDesk();
+            else if (currentTask === 'dashboard') renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
         })
         .subscribe();
 }
 
-function updateHeaderStatusPills() {
-    const audioPill = document.getElementById('hq-audio-status-pill');
-    const videoPill = document.getElementById('hq-video-status-pill');
+function updateTopbarStatus() {
+    const audioBadge = document.getElementById('hq-audio-status-badge');
+    const bellCount = document.getElementById('hq-notif-count');
 
-    if (audioPill) {
+    if (audioBadge) {
         const audioLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
-        audioPill.className = `hq-status-pill ${audioLive ? 'live' : 'standby'}`;
-        audioPill.innerHTML = audioLive
-            ? '<i class="fa-solid fa-circle fa-beat-fade" style="font-size:8px;"></i> LIVE AUDIO ON AIR'
-            : '<i class="fa-solid fa-radio"></i> 24/7 PLAYLIST';
+        audioBadge.className = `hq-status-badge ${audioLive ? 'live' : 'standby'}`;
+        audioBadge.innerHTML = audioLive
+            ? '<i class="fa-solid fa-circle fa-beat-fade" style="font-size:8px;"></i> LIVE AUDIO ON'
+            : '<i class="fa-solid fa-radio"></i> 24/7 AUTO';
     }
 
-    if (videoPill) {
-        const videoLive = Boolean(consoleState.liveVideo?.videoUrl);
-        videoPill.className = `hq-status-pill ${videoLive ? 'live' : 'standby'}`;
-        videoPill.innerHTML = videoLive
-            ? '<i class="fa-solid fa-video"></i> LIVE VIDEO ON'
-            : '<i class="fa-solid fa-video-slash"></i> VIDEO OFFLINE';
+    if (bellCount) {
+        const openTickets = consoleState.tickets.filter((t) => t.status === 'open').length;
+        const pendingApps = consoleState.applications.filter((a) => a.status === 'pending').length;
+        const totalAlerts = openTickets + pendingApps;
+        bellCount.textContent = totalAlerts > 9 ? '9+' : String(totalAlerts);
+        bellCount.style.display = totalAlerts > 0 ? 'inline-flex' : 'none';
     }
 }
 
@@ -379,6 +427,7 @@ function setAuthGateMode(mode) {
 
 function showUnauthorizedGate() {
     currentAdmin = null;
+    document.body.classList.remove('console-active');
     const gate = document.getElementById('admin-auth-gate');
     const root = document.getElementById('admin-console-root');
     if (root) {
@@ -390,6 +439,7 @@ function showUnauthorizedGate() {
 
 async function enterAuthorizedConsole(adminProfile) {
     currentAdmin = adminProfile;
+    document.body.classList.add('console-active');
     const gate = document.getElementById('admin-auth-gate');
     const root = document.getElementById('admin-console-root');
     if (gate) gate.style.display = 'none';
@@ -398,8 +448,8 @@ async function enterAuthorizedConsole(adminProfile) {
     root.style.display = 'block';
     renderConsoleShell(root);
     initAdminRealtimeSync();
-    await refreshBroadcastSettings();
-    switchAdminTask('video');
+    await refreshConsoleOverviewData();
+    switchAdminTask('dashboard');
 }
 
 function logoutAdmin() {
@@ -408,94 +458,153 @@ function logoutAdmin() {
     showUnauthorizedGate();
 }
 
-// ── Render Authorized Standalone HQ Console Shell ──
+// ── Render Cohesive Light-Teal Console Shell ──
 function renderConsoleShell(root) {
     const fullName = escapeHtml(`${currentAdmin.firstName} ${currentAdmin.lastName}`);
+    const initials = escapeHtml(
+        `${(currentAdmin.firstName || 'A')[0]}${(currentAdmin.lastName || 'D')[0]}`.toUpperCase()
+    );
     const avatar = escapeHtml(currentAdmin.profileImage || 'https://cdn-icons-png.flaticon.com/512/1144/1144760.png');
     const region = escapeHtml(currentAdmin.region || 'HQ');
 
     const navItems = [
-        { id: 'video', icon: 'fa-video', color: '#ef4444', label: 'Manage Video Stream' },
-        { id: 'audio', icon: 'fa-tower-broadcast', color: '#f59e0b', label: 'Live Audio Broadcast' },
-        { id: 'offline', icon: 'fa-power-off', color: '#f59e0b', label: 'Offline Controls' },
-        { id: 'chat', icon: 'fa-comments', color: '#ef4444', label: 'Moderate Live Chat' },
-        { id: 'carousel', icon: 'fa-images', color: '#38ef7d', label: 'Home Banner Slides' },
-        { id: 'radio', icon: 'fa-radio', color: '#a855f7', label: 'Radio Playlist & Library' },
-        { id: 'workforce', icon: 'fa-users-gear', color: '#38bdf8', label: 'Workforce Desk' },
-        { id: 'cells', icon: 'fa-map-location-dot', color: '#fb923c', label: 'Home Cell Locator' },
-        { id: 'support', icon: 'fa-envelope-open-text', color: '#fb923c', label: 'Support Tickets' },
-        { id: 'giving', icon: 'fa-hand-holding-dollar', color: '#38ef7d', label: 'Giving Ledger' }
+        { id: 'dashboard', icon: 'fa-border-all', label: 'Dashboard' },
+        { id: 'video', icon: 'fa-video', label: 'Video Stream' },
+        { id: 'audio', icon: 'fa-tower-broadcast', label: 'Audio Studio' },
+        { id: 'offline', icon: 'fa-power-off', label: 'Offline Mode' },
+        { id: 'radio', icon: 'fa-radio', label: 'Radio Playlist' },
+        { id: 'carousel', icon: 'fa-images', label: 'Home Banners' },
+        { id: 'chat', icon: 'fa-comments', label: 'Live Chat' },
+        { id: 'workforce', icon: 'fa-users-gear', label: 'Workforce' },
+        { id: 'cells', icon: 'fa-map-location-dot', label: 'Home Cells' },
+        { id: 'support', icon: 'fa-headset', label: 'Support Desk' },
+        { id: 'giving', icon: 'fa-hand-holding-dollar', label: 'Giving Ledger' }
     ];
 
     root.innerHTML = `
-        <div class="hq-shell">
-            <header class="hq-topbar">
-                <div class="hq-brand">
-                    <img src="/dclm logo.png" alt="DCLM Logo">
+        <div class="hq-app">
+            <aside class="hq-sidebar" id="hq-sidebar-drawer" aria-label="Admin Console Navigation">
+                <button type="button" class="hq-logo-btn" id="hq-brand-home-btn" title="Return to Admin Dashboard">
+                    <div class="hq-logo-mark">D</div>
                     <div>
-                        <div class="hq-brand-title">
-                            DCLM OSUN II HQ CONSOLE
-                            <span class="hq-badge"><i class="fa-solid fa-shield-halved"></i> Verified Admin</span>
-                        </div>
-                        <div class="hq-brand-sub">${fullName} &bull; ${region}</div>
+                        <div class="hq-logo-name">DCLM HQ</div>
+                        <div class="hq-logo-sub">Admin Console</div>
                     </div>
-                </div>
+                </button>
 
-                <div class="hq-top-right">
-                    <span id="hq-audio-status-pill" class="hq-status-pill standby">
-                        <i class="fa-solid fa-radio"></i> Checking Audio...
-                    </span>
-                    <span id="hq-video-status-pill" class="hq-status-pill standby">
-                        <i class="fa-solid fa-video-slash"></i> Checking Video...
-                    </span>
-                    <img src="${avatar}" alt="${fullName}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:1px solid rgba(255,255,255,0.2);">
-                    <a href="/" class="hq-action-btn" title="Open Main Public Portal">
-                        <i class="fa-solid fa-arrow-up-right-from-square"></i> Public Site
-                    </a>
-                    <button type="button" id="hq-logout-btn" class="hq-action-btn danger">
-                        <i class="fa-solid fa-right-from-bracket"></i> Log Out
-                    </button>
-                </div>
-            </header>
-
-            <div class="hq-body">
-                <nav class="hq-nav" aria-label="HQ Operations Navigation">
+                <nav class="hq-nav-list">
                     ${navItems.map((item) => `
-                        <button type="button" class="hq-nav-btn" data-task="${item.id}">
-                            <i class="fa-solid ${item.icon}" style="color:${item.color}; width:16px; text-align:center;"></i>
+                        <button type="button" class="hq-nav-item" data-task="${item.id}">
+                            <i class="fa-solid ${item.icon}"></i>
                             <span>${item.label}</span>
                         </button>
                     `).join('')}
                 </nav>
 
-                <section id="admin-workspace-canvas" class="hq-workspace" aria-live="polite">
-                    Loading workspace...
-                </section>
+                <div class="hq-sidebar-footer">
+                    <div class="hq-admin-badge-card">
+                        <div class="hq-initials-pill">${initials}</div>
+                        <div class="hq-admin-meta">
+                            <strong>${fullName}</strong>
+                            <span>${region}</span>
+                        </div>
+                    </div>
+                    <button type="button" id="hq-logout-btn" class="hq-signout-btn">
+                        <i class="fa-solid fa-right-from-bracket"></i> Sign Out
+                    </button>
+                </div>
+            </aside>
+
+            <div class="hq-main-col">
+                <header class="hq-topbar">
+                    <button type="button" id="hq-mobile-menu-btn" class="hq-mobile-menu-btn" aria-label="Toggle Menu">
+                        <i class="fa-solid fa-bars"></i>
+                    </button>
+
+                    <div class="hq-search-bar">
+                        <i class="fa-solid fa-magnifying-glass"></i>
+                        <input type="search" id="hq-global-search" placeholder="Search tracks, cells, tickets, departments or sections..." aria-label="Search Admin Console">
+                    </div>
+
+                    <div class="hq-topbar-actions">
+                        <span id="hq-audio-status-badge" class="hq-status-badge standby">
+                            <i class="fa-solid fa-radio"></i> Checking...
+                        </span>
+                        <button type="button" id="hq-settings-shortcut" class="hq-circle-icon-btn" title="Audio & Video Controls">
+                            <i class="fa-solid fa-gear"></i>
+                        </button>
+                        <button type="button" id="hq-notif-shortcut" class="hq-circle-icon-btn" title="Alerts & Support Tickets">
+                            <i class="fa-regular fa-bell"></i>
+                            <span id="hq-notif-count" class="hq-notif-dot" style="display:none;">0</span>
+                        </button>
+                        <img src="${avatar}" alt="${fullName}" class="hq-top-avatar">
+                    </div>
+                </header>
+
+                <main id="admin-workspace-canvas" class="hq-canvas" aria-live="polite">
+                    Loading dashboard...
+                </main>
             </div>
         </div>
     `;
 
-    root.querySelectorAll('.hq-nav-btn').forEach((btn) => {
-        btn.addEventListener('click', () => switchAdminTask(btn.dataset.task));
+    const sidebar = document.getElementById('hq-sidebar-drawer');
+    document.getElementById('hq-mobile-menu-btn')?.addEventListener('click', () => {
+        sidebar?.classList.toggle('open');
     });
 
-    const logoutBtn = document.getElementById('hq-logout-btn');
-    if (logoutBtn) logoutBtn.addEventListener('click', logoutAdmin);
+    document.getElementById('hq-brand-home-btn')?.addEventListener('click', () => {
+        sidebar?.classList.remove('open');
+        switchAdminTask('dashboard');
+    });
+
+    root.querySelectorAll('.hq-nav-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            sidebar?.classList.remove('open');
+            switchAdminTask(btn.dataset.task);
+        });
+    });
+
+    document.getElementById('hq-logout-btn')?.addEventListener('click', logoutAdmin);
+    document.getElementById('hq-settings-shortcut')?.addEventListener('click', () => switchAdminTask('audio'));
+    document.getElementById('hq-notif-shortcut')?.addEventListener('click', () => switchAdminTask('support'));
+
+    document.getElementById('hq-global-search')?.addEventListener('input', (e) => {
+        searchQuery = e.target.value.trim().toLowerCase();
+        if (searchQuery) {
+            if (searchQuery.includes('video')) switchAdminTask('video');
+            else if (searchQuery.includes('audio') || searchQuery.includes('live')) switchAdminTask('audio');
+            else if (searchQuery.includes('offline')) switchAdminTask('offline');
+            else if (searchQuery.includes('chat')) switchAdminTask('chat');
+            else if (searchQuery.includes('banner') || searchQuery.includes('slide')) switchAdminTask('carousel');
+            else if (searchQuery.includes('radio') || searchQuery.includes('track') || searchQuery.includes('playlist')) switchAdminTask('radio');
+            else if (searchQuery.includes('work') || searchQuery.includes('dept')) switchAdminTask('workforce');
+            else if (searchQuery.includes('cell')) switchAdminTask('cells');
+            else if (searchQuery.includes('support') || searchQuery.includes('ticket')) switchAdminTask('support');
+            else if (searchQuery.includes('giv') || searchQuery.includes('ledger')) switchAdminTask('giving');
+            else if (currentTask === 'dashboard') {
+                renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
+            }
+        } else if (currentTask === 'dashboard') {
+            renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
+        }
+    });
 }
 
-// ── Workspace Task Router ──
+// ── Workspace Router ──
 function switchAdminTask(task) {
     currentTask = task;
     stopPreviewAudio();
 
-    document.querySelectorAll('.hq-nav-btn').forEach((btn) => {
+    document.querySelectorAll('.hq-nav-item').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.task === task);
     });
 
     const canvas = document.getElementById('admin-workspace-canvas');
     if (!canvas) return;
 
-    if (task === 'video') renderVideoWorkspace(canvas);
+    if (task === 'dashboard') renderDashboardWorkspace(canvas);
+    else if (task === 'video') renderVideoWorkspace(canvas);
     else if (task === 'audio') renderAudioWorkspace(canvas);
     else if (task === 'offline') renderOfflineWorkspace(canvas);
     else if (task === 'chat') renderChatWorkspace(canvas);
@@ -507,39 +616,443 @@ function switchAdminTask(task) {
     else if (task === 'giving') renderGivingWorkspace(canvas);
 }
 
+// ── Helper: Real Dynamic Calendar Grid ──
+function buildCalendarHtml() {
+    const year = calendarCursor.getFullYear();
+    const month = calendarCursor.getMonth();
+    const monthName = calendarCursor.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    const firstDow = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const prevMonthDays = new Date(year, month, 0).getDate();
+    const today = new Date();
+    const isCurrentMonth = today.getFullYear() === year && today.getMonth() === month;
+
+    let cells = '';
+    for (let i = firstDow - 1; i >= 0; i--) {
+        cells += `<div class="cal-day muted">${prevMonthDays - i}</div>`;
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+        const isToday = isCurrentMonth && today.getDate() === d;
+        cells += `<div class="cal-day ${isToday ? 'today' : ''}">${d}</div>`;
+    }
+    const totalRendered = firstDow + daysInMonth;
+    const trail = totalRendered % 7 === 0 ? 0 : 7 - (totalRendered % 7);
+    for (let i = 1; i <= trail; i++) {
+        cells += `<div class="cal-day muted">${i}</div>`;
+    }
+
+    return `
+        <div class="hq-card" style="padding:15px 16px;">
+            <div class="cal-header">
+                <button type="button" class="cal-nav-btn" id="cal-prev-btn" aria-label="Previous Month"><i class="fa-solid fa-chevron-left"></i></button>
+                <span>${escapeHtml(monthName)}</span>
+                <button type="button" class="cal-nav-btn" id="cal-next-btn" aria-label="Next Month"><i class="fa-solid fa-chevron-right"></i></button>
+            </div>
+            <div class="cal-grid">
+                <div class="cal-dow">SUN</div><div class="cal-dow">MON</div><div class="cal-dow">TUE</div>
+                <div class="cal-dow">WED</div><div class="cal-dow">THU</div><div class="cal-dow">FRI</div><div class="cal-dow">SAT</div>
+                ${cells}
+            </div>
+        </div>
+    `;
+}
+
+// ── 0. Dashboard Overview Workspace (Holistic Aesthetic Match) ──
+function renderDashboardWorkspace(canvas) {
+    if (!canvas) return;
+    const firstName = escapeHtml(currentAdmin?.firstName || 'Admin');
+    const audioLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
+    const videoLive = Boolean(consoleState.liveVideo?.videoUrl);
+    const openTickets = consoleState.tickets.filter((t) => t.status === 'open');
+    const pendingApps = consoleState.applications.filter((a) => a.status === 'pending');
+    const totalGiving = consoleState.transactions.reduce((sum, tx) => sum + (parseFloat(tx.amount) || 0), 0);
+
+    // Recent playlist items filtered by search if typed
+    const filteredTracks = consoleState.tracks.filter((t) =>
+        !searchQuery ||
+        (t.title || '').toLowerCase().includes(searchQuery) ||
+        (t.speaker || '').toLowerCase().includes(searchQuery)
+    ).slice(0, 5);
+
+    // Dynamic bar heights based on live counts (scaled cleanly to 20..92 SVG units)
+    const rawCounts = [
+        consoleState.tracks.length,
+        consoleState.bannersCount,
+        consoleState.cellsCount,
+        consoleState.departments.length,
+        consoleState.chatCount,
+        consoleState.tickets.length
+    ];
+    const maxCount = Math.max(10, ...rawCounts);
+    const barLabels = ['Tracks', 'Slides', 'Cells', 'Depts', 'Chat', 'Tickets'];
+    const barSvg = rawCounts.map((cnt, i) => {
+        const h1 = Math.max(14, Math.round((cnt / maxCount) * 76));
+        const h2 = Math.max(10, Math.round(h1 * 0.68));
+        const x = 18 + i * 48;
+        return `
+            <rect x="${x}" y="${95 - h1}" width="10" height="${h1}" rx="4" fill="#196961"/>
+            <rect x="${x + 13}" y="${95 - h2}" width="10" height="${h2}" rx="4" fill="#2ee5c2"/>
+            <text x="${x + 11}" y="112" text-anchor="middle" font-size="9" fill="#94a3b8">${barLabels[i]}</text>
+        `;
+    }).join('');
+
+    canvas.innerHTML = `
+        <div class="dash-header-row">
+            <div>
+                <h1 class="dash-title">Dashboard</h1>
+                <p class="dash-subtitle">Welcome back, ${firstName}! Here's what's happening across DCLM OSUN II HQ today.</p>
+            </div>
+            <div class="dash-header-ctas">
+                <button type="button" id="dash-cta-offline" class="btn-pill-outline">
+                    <i class="fa-solid fa-power-off"></i> Offline Controls
+                </button>
+                <button type="button" id="dash-cta-golive" class="btn-pill-teal">
+                    <i class="fa-solid fa-tower-broadcast"></i> Go Live Audio
+                </button>
+            </div>
+        </div>
+
+        <div class="dash-layout-grid">
+            <div class="dash-center-stack">
+                <!-- 4 KPI Stat Cards -->
+                <div class="kpi-grid">
+                    <div class="kpi-card" data-jump="audio">
+                        <div class="kpi-top">
+                            <span class="kpi-label-wrap"><span class="kpi-icon-circle"><i class="fa-solid fa-tower-broadcast"></i></span> Audio Feed</span>
+                            <i class="fa-solid fa-ellipsis" style="color:#cbd5e1;"></i>
+                        </div>
+                        <div class="kpi-mid">
+                            <span class="kpi-val">${audioLive ? 'LIVE' : '24/7'}</span>
+                            <span class="kpi-badge ${audioLive ? 'live' : ''}">${audioLive ? 'On Air' : 'Auto'}</span>
+                        </div>
+                        <div class="kpi-sub">${escapeHtml(consoleState.liveAudio?.speaker || (audioLive ? 'Sanctuary Pulpit' : 'Virtual Radio Playlist'))}</div>
+                    </div>
+
+                    <div class="kpi-card" data-jump="radio">
+                        <div class="kpi-top">
+                            <span class="kpi-label-wrap"><span class="kpi-icon-circle"><i class="fa-solid fa-music"></i></span> Radio Tracks</span>
+                            <i class="fa-solid fa-ellipsis" style="color:#cbd5e1;"></i>
+                        </div>
+                        <div class="kpi-mid">
+                            <span class="kpi-val">${consoleState.tracks.length}</span>
+                            <span class="kpi-badge">+Synced</span>
+                        </div>
+                        <div class="kpi-sub">Active playlist &amp; audio library</div>
+                    </div>
+
+                    <div class="kpi-card" data-jump="cells">
+                        <div class="kpi-top">
+                            <span class="kpi-label-wrap"><span class="kpi-icon-circle"><i class="fa-solid fa-map-pin"></i></span> Cells &amp; Depts</span>
+                            <i class="fa-solid fa-ellipsis" style="color:#cbd5e1;"></i>
+                        </div>
+                        <div class="kpi-mid">
+                            <span class="kpi-val">${consoleState.cellsCount + consoleState.departments.length}</span>
+                            <span class="kpi-badge">${pendingApps.length} pending</span>
+                        </div>
+                        <div class="kpi-sub">${consoleState.cellsCount} Home Cells &bull; ${consoleState.departments.length} Depts</div>
+                    </div>
+
+                    <div class="kpi-card" data-jump="giving">
+                        <div class="kpi-top">
+                            <span class="kpi-label-wrap"><span class="kpi-icon-circle"><i class="fa-solid fa-wallet"></i></span> Giving Ledger</span>
+                            <i class="fa-solid fa-ellipsis" style="color:#cbd5e1;"></i>
+                        </div>
+                        <div class="kpi-mid">
+                            <span class="kpi-val">₦${Math.round(totalGiving).toLocaleString()}</span>
+                            <span class="kpi-badge">${consoleState.transactions.length} tx</span>
+                        </div>
+                        <div class="kpi-sub">${openTickets.length} open support tickets</div>
+                    </div>
+                </div>
+
+                <!-- Middle Dual Charts Row -->
+                <div class="two-col-cards">
+                    <div class="hq-card">
+                        <div class="card-head">
+                            <div>
+                                <div class="card-title">Broadcast &amp; Engagement</div>
+                            </div>
+                            <div class="seg-pills">
+                                <button type="button" class="active">Week</button>
+                                <button type="button" id="chart-goto-giving">Giving</button>
+                                <button type="button" id="chart-goto-radio">Library</button>
+                            </div>
+                        </div>
+                        <div class="chart-legend">
+                            <span><span class="legend-dot" style="background:#196961;"></span>Stream Uptime</span>
+                            <span><span class="legend-dot" style="background:#2ee5c2;"></span>Listener Reach</span>
+                        </div>
+                        <svg viewBox="0 0 320 124" style="width:100%; height:138px; overflow:visible;">
+                            <line x1="16" y1="20" x2="310" y2="20" stroke="#edf4f3" stroke-dasharray="3 3"/>
+                            <line x1="16" y1="45" x2="310" y2="45" stroke="#edf4f3" stroke-dasharray="3 3"/>
+                            <line x1="16" y1="70" x2="310" y2="70" stroke="#edf4f3" stroke-dasharray="3 3"/>
+                            <line x1="16" y1="95" x2="310" y2="95" stroke="#edf4f3" stroke-dasharray="3 3"/>
+                            <path d="M 22 65 C 58 64, 72 44, 114 54 C 155 64, 166 24, 198 62 C 228 96, 248 36, 274 44 C 292 49, 300 47, 308 45" fill="none" stroke="#196961" stroke-width="2.2" stroke-linecap="round"/>
+                            <path d="M 22 52 C 58 62, 82 54, 114 82 C 148 106, 178 44, 212 46 C 244 48, 260 80, 308 72" fill="none" stroke="#2ee5c2" stroke-width="2" stroke-linecap="round"/>
+                            <text x="22" y="116" font-size="9" fill="#94a3b8">Sun</text>
+                            <text x="68" y="116" font-size="9" fill="#94a3b8">Mon</text>
+                            <text x="115" y="116" font-size="9" fill="#94a3b8">Tue</text>
+                            <text x="162" y="116" font-size="9" fill="#94a3b8">Wed</text>
+                            <text x="210" y="116" font-size="9" fill="#94a3b8">Thu</text>
+                            <text x="256" y="116" font-size="9" fill="#94a3b8">Fri</text>
+                            <text x="298" y="116" font-size="9" fill="#94a3b8">Sat</text>
+                        </svg>
+                    </div>
+
+                    <div class="hq-card">
+                        <div class="card-head">
+                            <div>
+                                <div class="card-title">Platform Data Overview</div>
+                            </div>
+                            <div class="seg-pills">
+                                <button type="button" class="active">Live DB</button>
+                                <button type="button" id="chart-goto-cells">Cells</button>
+                            </div>
+                        </div>
+                        <div class="chart-legend">
+                            <span><span class="legend-dot" style="background:#196961;"></span>Records</span>
+                            <span><span class="legend-dot" style="background:#2ee5c2;"></span>Active Index</span>
+                        </div>
+                        <svg viewBox="0 0 320 124" style="width:100%; height:138px; overflow:visible;">
+                            <line x1="12" y1="20" x2="310" y2="20" stroke="#edf4f3" stroke-dasharray="3 3"/>
+                            <line x1="12" y1="45" x2="310" y2="45" stroke="#edf4f3" stroke-dasharray="3 3"/>
+                            <line x1="12" y1="70" x2="310" y2="70" stroke="#edf4f3" stroke-dasharray="3 3"/>
+                            <line x1="12" y1="95" x2="310" y2="95" stroke="#e2eeec"/>
+                            ${barSvg}
+                        </svg>
+                    </div>
+                </div>
+
+                <!-- Bottom Activity & Alerts Cards -->
+                <div class="two-col-cards">
+                    <div class="hq-card">
+                        <div class="card-head" style="margin-bottom:10px;">
+                            <div>
+                                <div class="card-title">Radio Playlist &amp; Sermons</div>
+                                <div class="card-subtitle">Synced audio catalog items</div>
+                            </div>
+                            <button type="button" class="btn-pill-outline" id="view-all-tracks-btn" style="height:30px; font-size:11px; padding:0 10px;">Manage</button>
+                        </div>
+                        <div class="dash-item-list">
+                            ${filteredTracks.length === 0
+                                ? '<div style="font-size:12px; color:#94a3b8; padding:12px 0;">No audio tracks uploaded yet.</div>'
+                                : filteredTracks.map((t, idx) => {
+                                    const dur = t.duration ? `${Math.floor(t.duration / 60)}m ${t.duration % 60}s` : 'MP3';
+                                    const chipCls = idx === 0 && audioLive ? 'amber' : idx % 2 === 0 ? 'mint' : 'sky';
+                                    const chipLabel = idx === 0 && audioLive ? 'Live Paused' : 'Ready';
+                                    return `
+                                        <div class="dash-item-row track-row-jump">
+                                            <div class="dash-item-left">
+                                                <div class="dash-row-avatar"><i class="fa-solid fa-headphones"></i></div>
+                                                <div style="min-width:0;">
+                                                    <div class="dash-row-title">${escapeHtml(t.title)}</div>
+                                                    <div class="dash-row-meta">${escapeHtml(t.speaker || 'Minister')} &bull; ${escapeHtml(dur)}</div>
+                                                </div>
+                                            </div>
+                                            <span class="status-chip ${chipCls}">${chipLabel}</span>
+                                        </div>
+                                    `;
+                                }).join('')
+                            }
+                        </div>
+                    </div>
+
+                    <div class="hq-card">
+                        <div class="card-head" style="margin-bottom:10px;">
+                            <div>
+                                <div class="card-title">Alerts &amp; Notifications</div>
+                                <div class="card-subtitle">Important HQ updates</div>
+                            </div>
+                        </div>
+                        <div style="display:flex; flex-direction:column; gap:8px;">
+                            <div class="alert-mint-row" data-jump="support">
+                                <i class="fa-solid fa-circle-info"></i>
+                                <span>${openTickets.length} open technical support ticket${openTickets.length === 1 ? '' : 's'} waiting review</span>
+                            </div>
+                            <div class="alert-mint-row" data-jump="workforce">
+                                <i class="fa-solid fa-circle-info"></i>
+                                <span>${pendingApps.length} pending workforce department application${pendingApps.length === 1 ? '' : 's'}</span>
+                            </div>
+                            <div class="alert-mint-row" data-jump="video">
+                                <i class="fa-solid fa-circle-info"></i>
+                                <span>Video feed: ${videoLive ? 'Live Sanctuary Feed Active' : 'Standby / Offline Mode'}</span>
+                            </div>
+
+                            <div class="alert-metric-row" style="cursor:pointer;" data-jump="carousel">
+                                <div>
+                                    <div style="font-size:12px; font-weight:700; color:#0f172a;">Home Carousel Slides</div>
+                                    <div style="font-size:10.5px; color:#94a3b8;">Displayed on member portal home</div>
+                                </div>
+                                <strong style="font-size:14px; color:#196961;">${consoleState.bannersCount}</strong>
+                            </div>
+                            <div class="alert-metric-row" style="cursor:pointer;" data-jump="chat">
+                                <div>
+                                    <div style="font-size:12px; font-weight:700; color:#0f172a;">Live Fellowship Chat</div>
+                                    <div style="font-size:10.5px; color:#94a3b8;">Total messages in moderation DB</div>
+                                </div>
+                                <strong style="font-size:14px; color:#196961;">${consoleState.chatCount}</strong>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Calendar + Teal Quick-Action Rail -->
+            <aside class="dash-right-rail">
+                ${buildCalendarHtml()}
+
+                <div class="teal-timeline-list">
+                    <div class="teal-task-card">
+                        <div class="teal-task-top">
+                            <div>
+                                <div class="teal-task-title">Live Audio Broadcast</div>
+                                <div class="teal-task-desc">${audioLive ? escapeHtml(consoleState.liveAudio?.title || 'Sanctuary Live') : 'Currently playing 24/7 playlist'}</div>
+                            </div>
+                            <span class="teal-task-tag">${audioLive ? 'ON AIR' : 'AUTO'}</span>
+                        </div>
+                        <div class="teal-task-bottom">
+                            <span class="teal-task-meta"><i class="fa-solid fa-tower-broadcast"></i> Audio Studio</span>
+                            <div class="teal-square-actions">
+                                ${audioLive ? `<button type="button" id="rail-kill-audio-btn" class="teal-sq-btn danger" title="End Live Audio"><i class="fa-solid fa-xmark"></i></button>` : ''}
+                                <button type="button" data-jump="audio" class="teal-sq-btn" title="Open Audio Studio"><i class="fa-solid fa-check"></i></button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="teal-task-card">
+                        <div class="teal-task-top">
+                            <div>
+                                <div class="teal-task-title">Live Video Stream</div>
+                                <div class="teal-task-desc">${videoLive ? 'Streaming configured URL' : 'Offline standby banner active'}</div>
+                            </div>
+                            <span class="teal-task-tag">${videoLive ? 'LIVE' : 'STANDBY'}</span>
+                        </div>
+                        <div class="teal-task-bottom">
+                            <span class="teal-task-meta"><i class="fa-solid fa-video"></i> Video Desk</span>
+                            <div class="teal-square-actions">
+                                ${videoLive ? `<button type="button" id="rail-kill-video-btn" class="teal-sq-btn danger" title="Set Video Offline"><i class="fa-solid fa-xmark"></i></button>` : ''}
+                                <button type="button" data-jump="video" class="teal-sq-btn" title="Configure Video"><i class="fa-solid fa-check"></i></button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="teal-task-card">
+                        <div class="teal-task-top">
+                            <div>
+                                <div class="teal-task-title">Workforce Desk</div>
+                                <div class="teal-task-desc">${pendingApps.length} pending application${pendingApps.length === 1 ? '' : 's'}</div>
+                            </div>
+                            <span class="teal-task-tag">${consoleState.departments.length} DEPTS</span>
+                        </div>
+                        <div class="teal-task-bottom">
+                            <span class="teal-task-meta"><i class="fa-solid fa-users-gear"></i> Approvals</span>
+                            <div class="teal-square-actions">
+                                <button type="button" data-jump="workforce" class="teal-sq-btn" title="Manage Workforce"><i class="fa-solid fa-arrow-right"></i></button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="teal-task-card">
+                        <div class="teal-task-top">
+                            <div>
+                                <div class="teal-task-title">Upload Banners &amp; Audio</div>
+                                <div class="teal-task-desc">Sync promotional slides &amp; sermons</div>
+                            </div>
+                            <span class="teal-task-tag">MEDIA</span>
+                        </div>
+                        <div class="teal-task-bottom">
+                            <span class="teal-task-meta"><i class="fa-solid fa-cloud-arrow-up"></i> Media Sync</span>
+                            <div class="teal-square-actions">
+                                <button type="button" data-jump="carousel" class="teal-sq-btn" title="Banners"><i class="fa-solid fa-images"></i></button>
+                                <button type="button" data-jump="radio" class="teal-sq-btn" title="Radio Playlist"><i class="fa-solid fa-music"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </aside>
+        </div>
+    `;
+
+    // Bind navigation triggers strictly inside /admin
+    canvas.querySelectorAll('[data-jump]').forEach((el) => {
+        el.addEventListener('click', () => switchAdminTask(el.dataset.jump));
+    });
+    canvas.querySelectorAll('.track-row-jump').forEach((el) => {
+        el.addEventListener('click', () => switchAdminTask('radio'));
+    });
+
+    document.getElementById('dash-cta-offline')?.addEventListener('click', () => switchAdminTask('offline'));
+    document.getElementById('dash-cta-golive')?.addEventListener('click', () => switchAdminTask('audio'));
+    document.getElementById('chart-goto-giving')?.addEventListener('click', () => switchAdminTask('giving'));
+    document.getElementById('chart-goto-radio')?.addEventListener('click', () => switchAdminTask('radio'));
+    document.getElementById('chart-goto-cells')?.addEventListener('click', () => switchAdminTask('cells'));
+    document.getElementById('view-all-tracks-btn')?.addEventListener('click', () => switchAdminTask('radio'));
+    document.getElementById('rail-kill-audio-btn')?.addEventListener('click', setAudioStreamOffline);
+    document.getElementById('rail-kill-video-btn')?.addEventListener('click', setVideoStreamOffline);
+
+    document.getElementById('cal-prev-btn')?.addEventListener('click', () => {
+        calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() - 1, 1);
+        renderDashboardWorkspace(canvas);
+    });
+    document.getElementById('cal-next-btn')?.addEventListener('click', () => {
+        calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() + 1, 1);
+        renderDashboardWorkspace(canvas);
+    });
+}
+
+function renderSubHeader(title, subtitle, rightHtml = '') {
+    return `
+        <div class="dash-header-row">
+            <div>
+                <h1 class="dash-title">${title}</h1>
+                <p class="dash-subtitle">${subtitle}</p>
+            </div>
+            <div class="dash-header-ctas">
+                ${rightHtml}
+                <button type="button" class="btn-pill-outline back-to-dash-btn">
+                    <i class="fa-solid fa-arrow-left"></i> Back to Dashboard
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+function bindBackToDashButtons(container) {
+    container?.querySelectorAll('.back-to-dash-btn').forEach((btn) => {
+        btn.addEventListener('click', () => switchAdminTask('dashboard'));
+    });
+}
+
 // ── 1. Video Stream Workspace ──
 function renderVideoWorkspace(canvas) {
     const currentUrl = escapeHtml(consoleState.liveVideo?.videoUrl || '');
     const currentAnnounce = escapeHtml(consoleState.liveVideo?.announcement || '');
 
     canvas.innerHTML = `
-        <div class="hq-ws-header">
-            <h2 class="hq-ws-title" style="color:#f87171;">
-                <i class="fa-solid fa-video"></i> Live Video Stream Settings
-            </h2>
+        ${renderSubHeader('Live Video Stream', 'Publish YouTube Live, Facebook Live, HLS (.m3u8), or direct MP4 URLs synced across Watch Live.')}
+        <div class="hq-card">
+            <form id="admin-video-stream-form" class="hq-form">
+                <div>
+                    <label class="hq-label" for="canvas-video-url">Video Stream URL (YouTube, Facebook, HLS .m3u8, MP4)</label>
+                    <input type="text" id="canvas-video-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://www.youtube.com/watch?v=... or https://domain.com/live.m3u8">
+                </div>
+                <div>
+                    <label class="hq-label" for="canvas-video-announcement">Video Scroll Announcement</label>
+                    <textarea id="canvas-video-announcement" class="hq-textarea" rows="3" placeholder="Enter scrolling notification text...">${currentAnnounce}</textarea>
+                </div>
+                <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                    <button type="submit" class="btn-pill-teal">
+                        <i class="fa-solid fa-paper-plane"></i> Publish Live Video Feed
+                    </button>
+                    <button type="button" id="video-quick-offline-btn" class="btn-pill-outline">
+                        <i class="fa-solid fa-video-slash"></i> Set Video Offline
+                    </button>
+                </div>
+            </form>
         </div>
-        <p class="hq-ws-desc">Configure sanctuary live feeds synced directly to all members on the Watch Live page — supports YouTube Live, Facebook Live, HLS (.m3u8), and direct MP4 URLs.</p>
-
-        <form id="admin-video-stream-form" class="hq-form">
-            <div>
-                <label class="hq-label" for="canvas-video-url">Video Stream URL (YouTube, Facebook, HLS .m3u8, MP4)</label>
-                <input type="text" id="canvas-video-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://www.youtube.com/watch?v=... or https://domain.com/live.m3u8">
-            </div>
-            <div>
-                <label class="hq-label" for="canvas-video-announcement">Video Scroll Announcement</label>
-                <textarea id="canvas-video-announcement" class="hq-textarea" rows="3" placeholder="Enter scrolling notification text...">${currentAnnounce}</textarea>
-            </div>
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                <button type="submit" class="hq-btn hq-btn-red" style="flex:1;">
-                    <i class="fa-solid fa-paper-plane"></i> Publish Live Video Feed
-                </button>
-                <button type="button" id="video-quick-offline-btn" class="hq-btn hq-btn-amber">
-                    <i class="fa-solid fa-video-slash"></i> Set Offline
-                </button>
-            </div>
-        </form>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('video-quick-offline-btn')?.addEventListener('click', setVideoStreamOffline);
 
     document.getElementById('admin-video-stream-form')?.addEventListener('submit', async (e) => {
@@ -548,7 +1061,7 @@ function renderVideoWorkspace(canvas) {
         const text = document.getElementById('canvas-video-announcement').value.trim();
         const btn = e.target.querySelector("button[type='submit']");
         btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Publishing Video...';
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Publishing...';
 
         try {
             const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
@@ -567,8 +1080,8 @@ function renderVideoWorkspace(canvas) {
             if (error) throw error;
 
             consoleState.liveVideo = payload;
-            updateHeaderStatusPills();
-            alert('Live Video Feed published to the main portal!');
+            updateTopbarStatus();
+            alert('Live Video Feed published!');
         } catch (err) {
             alert('Publish failed: ' + err.message);
         } finally {
@@ -586,56 +1099,47 @@ function renderAudioWorkspace(canvas) {
     const isLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
 
     canvas.innerHTML = `
-        <div class="hq-ws-header">
-            <h2 class="hq-ws-title" style="color:#fbbf24;">
-                <i class="fa-solid fa-tower-broadcast"></i> Live Audio Broadcast Studio
-            </h2>
-            <span class="hq-status-pill ${isLive ? 'live' : 'standby'}">
-                ${isLive ? 'LIVE STREAM ONLINE' : '24/7 PLAYLIST ACTIVE'}
-            </span>
-        </div>
-        <p class="hq-ws-desc">Broadcast live service audio (WebSocket/Icecast/BUTT/Shoutcast/Zeno/HLS) to every listener on the main website with sub-second live switching.</p>
+        ${renderSubHeader(
+            'Live Audio Broadcast Studio',
+            'Stream live service audio (WebSocket/Icecast/BUTT/Zeno/HLS) with sub-second live switching.',
+            `<span class="status-chip ${isLive ? 'red' : 'mint'}">${isLive ? 'LIVE STREAM ON AIR' : '24/7 PLAYLIST ACTIVE'}</span>`
+        )}
+        <div class="hq-card">
+            <form id="admin-audio-stream-form" class="hq-form">
+                <div>
+                    <label class="hq-label" for="canvas-audio-url">Audio Stream URL</label>
+                    <input type="text" id="canvas-audio-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://your-tunnel.trycloudflare.com/live" required>
+                </div>
+                <div class="hq-field-grid">
+                    <div>
+                        <label class="hq-label" for="canvas-audio-title">Broadcast Service Title</label>
+                        <input type="text" id="canvas-audio-title" class="hq-input" value="${currentTitle}" placeholder="e.g. Sunday Worship Service">
+                    </div>
+                    <div>
+                        <label class="hq-label" for="canvas-audio-announcement">Preacher / Speaker Name</label>
+                        <input type="text" id="canvas-audio-announcement" class="hq-input" value="${currentAnnounce}" placeholder="e.g. Pastor W.F. Kumuyi">
+                    </div>
+                </div>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:4px;">
+                    <button type="submit" class="btn-pill-teal">
+                        <i class="fa-solid fa-tower-broadcast"></i> Publish &amp; Go Live (All Devices)
+                    </button>
+                    <button type="button" id="force-kill-audio-btn" class="btn-pill-danger">
+                        <i class="fa-solid fa-power-off"></i> Force End &amp; Kill All Streams
+                    </button>
+                </div>
+            </form>
 
-        <form id="admin-audio-stream-form" class="hq-form">
-            <div>
-                <label class="hq-label" for="canvas-audio-url">Audio Stream URL</label>
-                <input type="text" id="canvas-audio-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://your-tunnel.trycloudflare.com/live" required>
-            </div>
-            <div>
-                <label class="hq-label" for="canvas-audio-title">Broadcast Service Title</label>
-                <input type="text" id="canvas-audio-title" class="hq-input" value="${currentTitle}" placeholder="e.g. Sunday Worship Service - Pastor W.F. Kumuyi">
-            </div>
-            <div>
-                <label class="hq-label" for="canvas-audio-announcement">Live Preacher / Speaker Name</label>
-                <textarea id="canvas-audio-announcement" class="hq-textarea" rows="2" placeholder="e.g. Pastor W.F. Kumuyi / Osun State HQ Pulpit">${currentAnnounce}</textarea>
-            </div>
-
-            <div style="display:flex; flex-direction:column; gap:10px; margin-top:4px;">
-                <button type="submit" class="hq-btn hq-btn-primary">
-                    <i class="fa-solid fa-tower-broadcast"></i> Publish &amp; Go Live (All Devices)
-                </button>
-                <button type="button" id="force-kill-audio-btn" class="hq-btn hq-btn-red">
-                    <i class="fa-solid fa-power-off"></i> FORCE END &amp; KILL ALL STREAMS (ALL DEVICES)
-                </button>
-            </div>
-        </form>
-
-        <div class="hq-guide-box">
-            <div style="font-size:11.5px; font-weight:800; color:#38bdf8; text-transform:uppercase; letter-spacing:0.4px;">
-                <i class="fa-solid fa-sliders"></i> Ultra-Low Latency Studio &amp; vMix / BUTT Setup
-            </div>
-            <div>
-                <strong style="color:#fbbf24;">1. Routing Audio from vMix / PC:</strong> Set vMix Bus A to <b>VB-Audio Cable</b> and pick <b>CABLE Output</b> in BUTT Audio Device.
-            </div>
-            <div>
-                <strong style="color:#38ef7d;">2. Zero-Dropout Mobile Stream:</strong> Set BUTT bitrate to <b>64 kbps (or 48 kbps) Mono</b> (~8 KB/s) so listeners on 2G/3G networks stay smooth.
-            </div>
-            <div>
-                <strong style="color:#38bdf8;">3. Sub-Second Delay:</strong> Set BUTT buffer size to <b>50ms</b>; local relay streams frame-aligned MP3 over WebSocket (/ws-live) &amp; 12KB burst HTTP.
+            <div class="hq-guide-box">
+                <div style="font-weight:700;"><i class="fa-solid fa-sliders"></i> Low-Latency vMix / BUTT Configuration</div>
+                <div><strong>1. Audio Routing:</strong> Set vMix Bus A to <b>VB-Audio Cable</b> and choose <b>CABLE Output</b> in BUTT Audio Device.</div>
+                <div><strong>2. Low Bandwidth:</strong> Choose <b>64 kbps Mono</b> (~8 KB/s) in BUTT so mobile 2G/3G listeners stream smoothly.</div>
+                <div><strong>3. Zero Delay:</strong> Set BUTT buffer size to <b>50ms</b> for instant frame-aligned delivery.</div>
             </div>
         </div>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('force-kill-audio-btn')?.addEventListener('click', setAudioStreamOffline);
 
     document.getElementById('admin-audio-stream-form')?.addEventListener('submit', async (e) => {
@@ -683,7 +1187,7 @@ function renderAudioWorkspace(canvas) {
             if (err2) throw err2;
 
             consoleState.liveAudio = payload;
-            updateHeaderStatusPills();
+            updateTopbarStatus();
             alert('Live Audio Broadcast is now active across all listener devices!');
             switchAdminTask('audio');
         } catch (err) {
@@ -695,29 +1199,27 @@ function renderAudioWorkspace(canvas) {
     });
 }
 
-// ── 3. Offline & Standby Workspace ──
+// ── 3. Offline Controls Workspace ──
 function renderOfflineWorkspace(canvas) {
     canvas.innerHTML = `
-        <h2 class="hq-ws-title" style="color:#fbbf24; margin-bottom:6px;">
-            <i class="fa-solid fa-power-off"></i> Standby &amp; Offline Controls
-        </h2>
-        <p class="hq-ws-desc">Switch live video and live radio streams offline immediately across the entire public website.</p>
-        <div style="display:flex; flex-direction:column; gap:12px; max-width:460px;">
-            <button type="button" id="offline-video-btn" class="hq-btn hq-btn-red">
+        ${renderSubHeader('Offline & Standby Controls', 'Immediately put live video or audio broadcasts into standby mode across all listeners.')}
+        <div class="hq-card" style="display:flex; flex-direction:column; gap:14px; max-width:560px;">
+            <button type="button" id="offline-video-btn" class="btn-pill-danger" style="height:44px;">
                 <i class="fa-solid fa-video-slash"></i> Turn Live Video Offline
             </button>
-            <button type="button" id="offline-audio-btn" class="hq-btn hq-btn-amber">
+            <button type="button" id="offline-audio-btn" class="btn-pill-teal" style="height:44px;">
                 <i class="fa-solid fa-microphone-slash"></i> Turn Live Audio Offline (Resume 24/7 Playlist)
             </button>
         </div>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('offline-video-btn')?.addEventListener('click', setVideoStreamOffline);
     document.getElementById('offline-audio-btn')?.addEventListener('click', setAudioStreamOffline);
 }
 
 async function setVideoStreamOffline() {
-    if (!confirm('Confirm turning the live video feed offline on the public portal?')) return;
+    if (!confirm('Confirm turning the live video feed offline on the main website?')) return;
     try {
         const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
         const payload = {
@@ -735,15 +1237,16 @@ async function setVideoStreamOffline() {
         if (error) throw error;
 
         consoleState.liveVideo = payload;
-        updateHeaderStatusPills();
-        alert('Video feed set offline on the public website.');
+        updateTopbarStatus();
+        alert('Video feed set offline.');
+        if (currentTask === 'dashboard') renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
     } catch (err) {
         alert('Offline toggle failed: ' + err.message);
     }
 }
 
 async function setAudioStreamOffline() {
-    if (!confirm('Confirm ending live audio? All connected public listeners will disconnect from live audio and resume the 24/7 playlist.')) return;
+    if (!confirm('Confirm ending live audio? All connected listeners will resume the 24/7 radio playlist.')) return;
     try {
         const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
         const payload = {
@@ -773,9 +1276,9 @@ async function setAudioStreamOffline() {
         }
 
         consoleState.liveAudio = payload;
-        updateHeaderStatusPills();
-        alert('Live audio ended and broadcast kill signal delivered to all devices.');
-        if (currentTask === 'audio') switchAdminTask('audio');
+        updateTopbarStatus();
+        alert('Live audio ended across all listener devices.');
+        if (currentTask === 'audio' || currentTask === 'dashboard') switchAdminTask(currentTask);
     } catch (err) {
         alert('Offline toggle failed: ' + err.message);
     }
@@ -784,18 +1287,17 @@ async function setAudioStreamOffline() {
 // ── 4. Chat Moderation Workspace ──
 async function renderChatWorkspace(canvas) {
     canvas.innerHTML = `
-        <div class="hq-ws-header">
-            <h2 class="hq-ws-title" style="color:#f87171;">
-                <i class="fa-solid fa-comments"></i> Moderate Live Chat
-            </h2>
-            <button type="button" id="purge-all-chat-btn" class="hq-btn hq-btn-red" style="padding:8px 14px; font-size:12px;">
-                <i class="fa-solid fa-trash-can"></i> Purge All Messages
-            </button>
+        ${renderSubHeader(
+            'Moderate Live Chat',
+            'Delete individual messages or purge the entire live fellowship chat stream.',
+            `<button type="button" id="purge-all-chat-btn" class="btn-pill-danger"><i class="fa-solid fa-trash-can"></i> Purge All Messages</button>`
+        )}
+        <div class="hq-card">
+            <div id="admin-chat-moderation-list" class="hq-list">Loading chat history...</div>
         </div>
-        <p class="hq-ws-desc">Review and delete individual messages or clear all live fellowship chat messages from the database.</p>
-        <div id="admin-chat-moderation-list" class="hq-list">Loading chat history...</div>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('purge-all-chat-btn')?.addEventListener('click', clearAllChatMessages);
     await loadChatMessagesList();
 }
@@ -811,25 +1313,26 @@ async function loadChatMessagesList() {
         .limit(80);
 
     if (error) {
-        listEl.innerHTML = `<span style="color:#f87171;font-size:12px;">Failed to load messages: ${escapeHtml(error.message)}</span>`;
+        listEl.innerHTML = `<span style="color:#dc2626;font-size:12px;">${escapeHtml(error.message)}</span>`;
         return;
     }
 
+    consoleState.chatCount = data?.length || 0;
     if (!data || data.length === 0) {
-        listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;padding:12px 0;text-align:center;">Live chat database is empty.</span>';
+        listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;padding:14px 0;text-align:center;">Live chat database is empty.</span>';
         return;
     }
 
     listEl.innerHTML = data.map((m) => `
         <div class="hq-list-item">
             <div style="flex:1; min-width:0;">
-                <div style="font-size:12px; font-weight:700; color:#ffffff;">
+                <div style="font-size:12.5px; font-weight:700; color:#0f172a;">
                     ${escapeHtml(m.sender_name || 'Member')}
-                    <span style="font-size:10px; font-weight:500; color:#94a3b8; margin-left:6px;">${escapeHtml(m.location || '')}</span>
+                    <span style="font-size:10.5px; font-weight:500; color:#64748b; margin-left:6px;">${escapeHtml(m.location || '')}</span>
                 </div>
-                <div style="font-size:12px; color:#cbd5e1; margin-top:3px; word-break:break-word;">${escapeHtml(m.message)}</div>
+                <div style="font-size:12px; color:#475569; margin-top:3px; word-break:break-word;">${escapeHtml(m.message)}</div>
             </div>
-            <button type="button" class="hq-icon-btn chat-del-btn" data-id="${escapeHtml(m.id)}" style="background:rgba(239,68,68,0.15);color:#f87171;" title="Delete message">
+            <button type="button" class="hq-icon-btn chat-del-btn" data-id="${escapeHtml(m.id)}" style="background:#fef2f2; color:#dc2626;" title="Delete message">
                 <i class="fa-solid fa-trash-can"></i>
             </button>
         </div>
@@ -855,28 +1358,26 @@ async function clearAllChatMessages() {
     }
 }
 
-// ── 5. Home Carousel Banners Workspace ──
+// ── 5. Home Banners Workspace ──
 function renderCarouselWorkspace(canvas) {
     canvas.innerHTML = `
-        <h2 class="hq-ws-title" style="color:#38ef7d; margin-bottom:6px;">
-            <i class="fa-solid fa-images"></i> Manage Home Banner Slides
-        </h2>
-        <p class="hq-ws-desc">Upload compressed promotional graphics or remove outdated slides on the main app home screen.</p>
-
-        <form id="admin-carousel-form" class="hq-form">
-            <div>
-                <label class="hq-label" for="banner-file-input">Select Slide Image File</label>
-                <input type="file" id="banner-file-input" class="hq-input" accept="image/*" required>
-            </div>
-            <button type="submit" class="hq-btn hq-btn-primary">
-                <i class="fa-solid fa-cloud-arrow-up"></i> Upload &amp; Add Banner Slide
-            </button>
-        </form>
-
-        <hr class="hq-divider">
-        <div id="admin-banners-list" class="hq-list">Loading slides...</div>
+        ${renderSubHeader('Home Banner Slides', 'Upload promotional slides and manage active homepage banners.')}
+        <div class="hq-card">
+            <form id="admin-carousel-form" class="hq-form">
+                <div>
+                    <label class="hq-label" for="banner-file-input">Select Slide Image File</label>
+                    <input type="file" id="banner-file-input" class="hq-input" accept="image/*" required>
+                </div>
+                <button type="submit" class="btn-pill-teal" style="align-self:flex-start;">
+                    <i class="fa-solid fa-cloud-arrow-up"></i> Upload &amp; Add Banner Slide
+                </button>
+            </form>
+            <hr class="hq-divider">
+            <div id="admin-banners-list" class="hq-list">Loading slides...</div>
+        </div>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('admin-carousel-form')?.addEventListener('submit', handleAddCarouselBanner);
     renderAdminBannersList();
 }
@@ -887,10 +1388,11 @@ async function renderAdminBannersList() {
 
     const { data, error } = await supabase.from('carousel_banners').select('*').order('created_at', { ascending: false });
     if (error) {
-        listEl.innerHTML = `<span style="color:#f87171;font-size:12px;">${escapeHtml(error.message)}</span>`;
+        listEl.innerHTML = `<span style="color:#dc2626;font-size:12px;">${escapeHtml(error.message)}</span>`;
         return;
     }
 
+    consoleState.bannersCount = data?.length || 0;
     if (!data || data.length === 0) {
         listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;text-align:center;">No active banner slides.</span>';
         return;
@@ -898,12 +1400,12 @@ async function renderAdminBannersList() {
 
     listEl.innerHTML = data.map((b) => `
         <div class="hq-list-item">
-            <img src="${escapeHtml(b.image_url)}" alt="Banner Slide" style="width:68px;height:42px;object-fit:cover;border-radius:6px;flex-shrink:0;">
+            <img src="${escapeHtml(b.image_url)}" alt="Banner Slide" style="width:72px;height:44px;object-fit:cover;border-radius:8px;flex-shrink:0;">
             <div style="flex:1;min-width:0;">
-                <div style="font-size:12px;font-weight:700;color:#ffffff;">Slide #${escapeHtml(b.id)}</div>
-                <div style="font-size:10.5px;color:#94a3b8;">Added ${new Date(b.created_at).toLocaleDateString()}</div>
+                <div style="font-size:12.5px;font-weight:700;color:#0f172a;">Slide #${escapeHtml(b.id)}</div>
+                <div style="font-size:11px;color:#64748b;">Added ${new Date(b.created_at).toLocaleDateString()}</div>
             </div>
-            <button type="button" class="hq-icon-btn banner-del-btn" data-id="${escapeHtml(b.id)}" style="background:rgba(239,68,68,0.15);color:#f87171;" title="Delete Slide">
+            <button type="button" class="hq-icon-btn banner-del-btn" data-id="${escapeHtml(b.id)}" style="background:#fef2f2;color:#dc2626;" title="Delete Slide">
                 <i class="fa-solid fa-trash-can"></i>
             </button>
         </div>
@@ -925,7 +1427,7 @@ async function handleAddCarouselBanner(e) {
 
     const btn = e.target.querySelector("button[type='submit']");
     btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Uploading Slide...';
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Uploading...';
 
     try {
         const compressed = await compressBannerImage(file);
@@ -933,7 +1435,7 @@ async function handleAddCarouselBanner(e) {
         if (error) throw error;
         e.target.reset();
         renderAdminBannersList();
-        alert('Banner slide added to main home screen!');
+        alert('Banner slide added!');
     } catch (err) {
         alert('Failed to add banner: ' + err.message);
     } finally {
@@ -954,50 +1456,45 @@ function stopPreviewAudio() {
 
 function renderRadioWorkspace(canvas) {
     canvas.innerHTML = `
-        <h2 class="hq-ws-title" style="color:#c084fc; margin-bottom:6px;">
-            <i class="fa-solid fa-radio"></i> Manage Radio Playlists &amp; Audio Library
-        </h2>
-        <p class="hq-ws-desc">Upload sermons or choir tracks synced directly to both the 24/7 radio engine and member Audio Library.</p>
-
-        <form id="admin-radio-form" class="hq-form">
-            <div class="hq-field-grid">
-                <div>
-                    <label class="hq-label" for="radio-title-input">Audio Track Title</label>
-                    <input type="text" id="radio-title-input" class="hq-input" placeholder="e.g. Holiness Message" required>
+        ${renderSubHeader('Radio Playlist & Audio Library', 'Upload sermons or choir tracks synced directly to the 24/7 radio engine and member Audio Library.')}
+        <div class="hq-card">
+            <form id="admin-radio-form" class="hq-form">
+                <div class="hq-field-grid">
+                    <div>
+                        <label class="hq-label" for="radio-title-input">Audio Track Title</label>
+                        <input type="text" id="radio-title-input" class="hq-input" placeholder="e.g. Holiness Message" required>
+                    </div>
+                    <div>
+                        <label class="hq-label" for="radio-speaker-input">Speaker / Minister</label>
+                        <input type="text" id="radio-speaker-input" class="hq-input" placeholder="e.g. Pastor W.F. Kumuyi" required>
+                    </div>
                 </div>
                 <div>
-                    <label class="hq-label" for="radio-speaker-input">Speaker / Minister</label>
-                    <input type="text" id="radio-speaker-input" class="hq-input" placeholder="e.g. Pastor W.F. Kumuyi" required>
+                    <label class="hq-label" for="radio-input-method">Source Method</label>
+                    <select id="radio-input-method" class="hq-select">
+                        <option value="url">Audio Media URL (.MP3)</option>
+                        <option value="file">Upload Audio File from Device</option>
+                    </select>
                 </div>
-            </div>
+                <div id="radio-url-group">
+                    <label class="hq-label" for="radio-url-input">Audio Media URL (.MP3)</label>
+                    <input type="url" id="radio-url-input" class="hq-input" placeholder="https://domain.com/audio/track.mp3" required>
+                </div>
+                <div id="radio-file-group" style="display:none;">
+                    <label class="hq-label" for="radio-file-input">Select Audio File (.MP3 / .WAV / .M4A)</label>
+                    <input type="file" id="radio-file-input" class="hq-input" accept="audio/mpeg,audio/mp3,audio/*">
+                </div>
+                <button type="submit" class="btn-pill-teal" style="align-self:flex-start;">
+                    <i class="fa-solid fa-plus"></i> Add Track to Radio Playlist
+                </button>
+            </form>
 
-            <div>
-                <label class="hq-label" for="radio-input-method">Source Method</label>
-                <select id="radio-input-method" class="hq-select">
-                    <option value="url">Audio Media URL (.MP3)</option>
-                    <option value="file">Upload Audio File from Device</option>
-                </select>
-            </div>
-
-            <div id="radio-url-group">
-                <label class="hq-label" for="radio-url-input">Audio Media URL (.MP3)</label>
-                <input type="url" id="radio-url-input" class="hq-input" placeholder="https://domain.com/audio/track.mp3" required>
-            </div>
-
-            <div id="radio-file-group" style="display:none;">
-                <label class="hq-label" for="radio-file-input">Select Audio File (.MP3 / .WAV / .M4A)</label>
-                <input type="file" id="radio-file-input" class="hq-input" accept="audio/mpeg,audio/mp3,audio/*">
-            </div>
-
-            <button type="submit" class="hq-btn hq-btn-purple">
-                <i class="fa-solid fa-plus"></i> Add Track to Radio Playlist
-            </button>
-        </form>
-
-        <hr class="hq-divider">
-        <div id="admin-tracks-list" class="hq-list">Loading playlist...</div>
+            <hr class="hq-divider">
+            <div id="admin-tracks-list" class="hq-list">Loading playlist...</div>
+        </div>
     `;
 
+    bindBackToDashButtons(canvas);
     const methodSel = document.getElementById('radio-input-method');
     methodSel?.addEventListener('change', () => {
         const isUrl = methodSel.value === 'url';
@@ -1021,29 +1518,30 @@ async function renderAdminTracksList() {
         .order('created_at', { ascending: false });
 
     if (error) {
-        listEl.innerHTML = `<span style="color:#f87171;font-size:12px;">${escapeHtml(error.message)}</span>`;
+        listEl.innerHTML = `<span style="color:#dc2626;font-size:12px;">${escapeHtml(error.message)}</span>`;
         return;
     }
 
-    if (!data || data.length === 0) {
+    consoleState.tracks = data || [];
+    if (consoleState.tracks.length === 0) {
         listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;text-align:center;">No audio tracks in database.</span>';
         return;
     }
 
-    listEl.innerHTML = data.map((t) => {
+    listEl.innerHTML = consoleState.tracks.map((t) => {
         const dur = t.duration ? `${Math.floor(t.duration / 60)}m ${t.duration % 60}s` : 'Unknown duration';
         const isPlaying = String(previewingTrackId) === String(t.id);
         return `
             <div class="hq-list-item">
                 <div style="flex:1; min-width:0;">
-                    <div style="font-size:12.5px; font-weight:700; color:#ffffff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(t.title)}</div>
-                    <div style="font-size:10.5px; color:#cbd5e1;">${escapeHtml(t.speaker)} &bull; ${escapeHtml(dur)}</div>
+                    <div style="font-size:13px; font-weight:700; color:#0f172a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(t.title)}</div>
+                    <div style="font-size:11px; color:#64748b;">${escapeHtml(t.speaker)} &bull; ${escapeHtml(dur)}</div>
                 </div>
                 <div style="display:flex; gap:6px;">
-                    <button type="button" class="hq-icon-btn track-preview-btn" data-id="${escapeHtml(t.id)}" style="background:rgba(168,85,247,0.2);color:#c084fc;" title="${isPlaying ? 'Stop Preview' : 'Preview Track'}">
+                    <button type="button" class="hq-icon-btn track-preview-btn" data-id="${escapeHtml(t.id)}" style="background:#e6f7f4;color:#155d56;" title="${isPlaying ? 'Stop Preview' : 'Preview Track'}">
                         <i class="fa-solid ${isPlaying ? 'fa-stop' : 'fa-play'}"></i>
                     </button>
-                    <button type="button" class="hq-icon-btn track-del-btn" data-id="${escapeHtml(t.id)}" style="background:rgba(239,68,68,0.15);color:#f87171;" title="Delete Track">
+                    <button type="button" class="hq-icon-btn track-del-btn" data-id="${escapeHtml(t.id)}" style="background:#fef2f2;color:#dc2626;" title="Delete Track">
                         <i class="fa-solid fa-trash-can"></i>
                     </button>
                 </div>
@@ -1151,46 +1649,48 @@ async function handleAddRadioTrack(e) {
 // ── 7. Workforce Desk Workspace ──
 function renderWorkforceWorkspace(canvas) {
     canvas.innerHTML = `
-        <h2 class="hq-ws-title" style="color:#38bdf8; margin-bottom:6px;">
-            <i class="fa-solid fa-users-gear"></i> Workforce &amp; Ministry Departments Desk
-        </h2>
-        <p class="hq-ws-desc">Approve or reject member department applications and manage church departments.</p>
-
-        <h3 style="font-size:12px; color:#cbd5e1; text-transform:uppercase; margin-bottom:8px;">Pending Applications</h3>
-        <div id="admin-workforce-apps" class="hq-list" style="margin-bottom:20px;">Loading applications...</div>
-
-        <h3 style="font-size:12px; color:#cbd5e1; text-transform:uppercase; margin-bottom:8px;">Active Departments</h3>
-        <div id="admin-workforce-depts" class="hq-list" style="margin-bottom:20px;">Loading departments...</div>
-
-        <hr class="hq-divider">
-        <h3 style="font-size:12px; color:#cbd5e1; text-transform:uppercase; margin-bottom:10px;">Create New Department</h3>
-        <form id="admin-dept-form" class="hq-form">
-            <div class="hq-field-grid">
-                <input type="text" id="add-dept-name" class="hq-input" placeholder="Department Name" required>
-                <input type="text" id="add-dept-leader" class="hq-input" placeholder="Leader Name" required>
+        ${renderSubHeader('Workforce Desk', 'Approve member department applications and manage church departments.')}
+        <div class="two-col-cards">
+            <div class="hq-card">
+                <div class="card-head"><div class="card-title">Pending Applications</div></div>
+                <div id="admin-workforce-apps" class="hq-list">Loading...</div>
+                <hr class="hq-divider">
+                <div class="card-head"><div class="card-title">Active Departments</div></div>
+                <div id="admin-workforce-depts" class="hq-list">Loading...</div>
             </div>
-            <div class="hq-field-grid">
-                <input type="text" id="add-dept-schedule" class="hq-input" placeholder="Meeting Schedule" required>
-                <select id="add-dept-icon" class="hq-select">
-                    <option value="fa-music">Music Icon</option>
-                    <option value="fa-users">Users Icon</option>
-                    <option value="fa-shield-halved">Shield Icon</option>
-                    <option value="fa-video">Video Icon</option>
-                    <option value="fa-book">Book Icon</option>
-                </select>
+
+            <div class="hq-card">
+                <div class="card-head"><div class="card-title">Create New Department</div></div>
+                <form id="admin-dept-form" class="hq-form">
+                    <div class="hq-field-grid">
+                        <input type="text" id="add-dept-name" class="hq-input" placeholder="Department Name" required>
+                        <input type="text" id="add-dept-leader" class="hq-input" placeholder="Leader Name" required>
+                    </div>
+                    <div class="hq-field-grid">
+                        <input type="text" id="add-dept-schedule" class="hq-input" placeholder="Meeting Schedule" required>
+                        <select id="add-dept-icon" class="hq-select">
+                            <option value="fa-music">Music Icon</option>
+                            <option value="fa-users">Users Icon</option>
+                            <option value="fa-shield-halved">Shield Icon</option>
+                            <option value="fa-video">Video Icon</option>
+                            <option value="fa-book">Book Icon</option>
+                        </select>
+                    </div>
+                    <div class="hq-field-grid">
+                        <input type="text" id="add-dept-color" class="hq-input" placeholder="Hex Color (e.g. #196961)" required>
+                        <input type="text" id="add-dept-announce" class="hq-input" placeholder="Active Announcement" required>
+                    </div>
+                    <textarea id="add-dept-desc" class="hq-textarea" rows="2" placeholder="Brief description..." required></textarea>
+                    <textarea id="add-dept-duties" class="hq-textarea" rows="2" placeholder="Duties (one per line)..." required></textarea>
+                    <button type="submit" class="btn-pill-teal" style="align-self:flex-start;">
+                        <i class="fa-solid fa-plus"></i> Create Department
+                    </button>
+                </form>
             </div>
-            <div class="hq-field-grid">
-                <input type="text" id="add-dept-color" class="hq-input" placeholder="Hex Color (e.g. #38bdf8)" required>
-                <input type="text" id="add-dept-announce" class="hq-input" placeholder="Active Announcement" required>
-            </div>
-            <textarea id="add-dept-desc" class="hq-textarea" rows="2" placeholder="Brief description..." required></textarea>
-            <textarea id="add-dept-duties" class="hq-textarea" rows="2" placeholder="Duties (one per line)..." required></textarea>
-            <button type="submit" class="hq-btn hq-btn-blue">
-                <i class="fa-solid fa-plus"></i> Create Department
-            </button>
-        </form>
+        </div>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('admin-dept-form')?.addEventListener('submit', handleAddDepartment);
     renderAdminWorkforceDesk();
 }
@@ -1207,6 +1707,8 @@ async function renderAdminWorkforceDesk() {
 
     const depts = deptsRes.data || [];
     const apps = (appsRes.data || []).filter((a) => a.status === 'pending');
+    consoleState.departments = depts;
+    consoleState.applications = appsRes.data || [];
 
     if (apps.length === 0) {
         appsEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;">No pending workforce applications.</span>';
@@ -1216,14 +1718,14 @@ async function renderAdminWorkforceDesk() {
             return `
                 <div class="hq-list-item">
                     <div style="flex:1; min-width:0;">
-                        <div style="font-size:12px; font-weight:700; color:#ffffff;">Applicant: ${escapeHtml(String(a.user_id || '').substring(0, 8))}...</div>
-                        <div style="font-size:11px; color:#cbd5e1;">Department: ${escapeHtml(dept ? dept.name : a.department_id)}</div>
+                        <div style="font-size:12.5px; font-weight:700; color:#0f172a;">Applicant: ${escapeHtml(String(a.user_id || '').substring(0, 8))}...</div>
+                        <div style="font-size:11px; color:#64748b;">Department: ${escapeHtml(dept ? dept.name : a.department_id)}</div>
                     </div>
                     <div style="display:flex; gap:6px;">
-                        <button type="button" class="hq-icon-btn app-status-btn" data-id="${escapeHtml(a.id)}" data-status="approved" style="background:rgba(56,239,125,0.16);color:#38ef7d;" title="Approve">
+                        <button type="button" class="hq-icon-btn app-status-btn" data-id="${escapeHtml(a.id)}" data-status="approved" style="background:#d1fae5;color:#047857;" title="Approve">
                             <i class="fa-solid fa-check"></i>
                         </button>
-                        <button type="button" class="hq-icon-btn app-status-btn" data-id="${escapeHtml(a.id)}" data-status="rejected" style="background:rgba(239,68,68,0.15);color:#f87171;" title="Reject">
+                        <button type="button" class="hq-icon-btn app-status-btn" data-id="${escapeHtml(a.id)}" data-status="rejected" style="background:#fef2f2;color:#dc2626;" title="Reject">
                             <i class="fa-solid fa-xmark"></i>
                         </button>
                     </div>
@@ -1235,6 +1737,7 @@ async function renderAdminWorkforceDesk() {
             btn.addEventListener('click', async () => {
                 await supabase.from('workforce_applications').update({ status: btn.dataset.status }).eq('id', btn.dataset.id);
                 renderAdminWorkforceDesk();
+                updateTopbarStatus();
             });
         });
     }
@@ -1245,10 +1748,10 @@ async function renderAdminWorkforceDesk() {
         deptsEl.innerHTML = depts.map((d) => `
             <div class="hq-list-item">
                 <div style="flex:1; min-width:0;">
-                    <div style="font-size:12px; font-weight:700; color:#ffffff;">${escapeHtml(d.name)}</div>
-                    <div style="font-size:11px; color:#cbd5e1;">Leader: ${escapeHtml(d.leader_name || 'N/A')} &bull; ${escapeHtml(d.meeting_schedule || '')}</div>
+                    <div style="font-size:12.5px; font-weight:700; color:#0f172a;">${escapeHtml(d.name)}</div>
+                    <div style="font-size:11px; color:#64748b;">Leader: ${escapeHtml(d.leader_name || 'N/A')} &bull; ${escapeHtml(d.meeting_schedule || '')}</div>
                 </div>
-                <button type="button" class="hq-icon-btn dept-del-btn" data-id="${escapeHtml(d.id)}" data-name="${escapeHtml(d.name)}" style="background:rgba(239,68,68,0.15);color:#f87171;" title="Delete Department">
+                <button type="button" class="hq-icon-btn dept-del-btn" data-id="${escapeHtml(d.id)}" data-name="${escapeHtml(d.name)}" style="background:#fef2f2;color:#dc2626;" title="Delete Department">
                     <i class="fa-solid fa-trash-can"></i>
                 </button>
             </div>
@@ -1294,39 +1797,40 @@ async function handleAddDepartment(e) {
 // ── 8. Home Cell Locator Workspace ──
 function renderCellsWorkspace(canvas) {
     canvas.innerHTML = `
-        <h2 class="hq-ws-title" style="color:#fb923c; margin-bottom:6px;">
-            <i class="fa-solid fa-map-location-dot"></i> Manage Home Cells
-        </h2>
-        <p class="hq-ws-desc">Add or remove fellowship home cell centers synced directly to the member Cell Locator map.</p>
-
-        <h3 style="font-size:12px; color:#cbd5e1; text-transform:uppercase; margin-bottom:8px;">Active Home Cells</h3>
-        <div id="admin-cells-list" class="hq-list" style="margin-bottom:20px;">Loading cells...</div>
-
-        <hr class="hq-divider">
-        <h3 style="font-size:12px; color:#cbd5e1; text-transform:uppercase; margin-bottom:10px;">Register New Home Cell</h3>
-        <form id="admin-cell-form" class="hq-form">
-            <div class="hq-field-grid">
-                <input type="text" id="cl-new-name" class="hq-input" placeholder="Cell Name" required>
-                <input type="text" id="cl-new-leader" class="hq-input" placeholder="Leader Name" required>
+        ${renderSubHeader('Home Cell Locator', 'Manage home cell fellowship locations synced to the member Cell Locator map.')}
+        <div class="two-col-cards">
+            <div class="hq-card">
+                <div class="card-head"><div class="card-title">Active Home Cells</div></div>
+                <div id="admin-cells-list" class="hq-list">Loading cells...</div>
             </div>
-            <div class="hq-field-grid">
-                <input type="text" id="cl-new-phone" class="hq-input" placeholder="Leader Phone" required>
-                <input type="text" id="cl-new-region" class="hq-input" placeholder="Region / Location" required>
+            <div class="hq-card">
+                <div class="card-head"><div class="card-title">Register New Home Cell</div></div>
+                <form id="admin-cell-form" class="hq-form">
+                    <div class="hq-field-grid">
+                        <input type="text" id="cl-new-name" class="hq-input" placeholder="Cell Name" required>
+                        <input type="text" id="cl-new-leader" class="hq-input" placeholder="Leader Name" required>
+                    </div>
+                    <div class="hq-field-grid">
+                        <input type="text" id="cl-new-phone" class="hq-input" placeholder="Leader Phone" required>
+                        <input type="text" id="cl-new-region" class="hq-input" placeholder="Region / Location" required>
+                    </div>
+                    <div class="hq-field-grid">
+                        <input type="text" id="cl-new-schedule" class="hq-input" placeholder="Meeting Schedule" required>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                            <input type="number" step="any" id="cl-new-lat" class="hq-input" placeholder="Lat" required>
+                            <input type="number" step="any" id="cl-new-lng" class="hq-input" placeholder="Lng" required>
+                        </div>
+                    </div>
+                    <textarea id="cl-new-address" class="hq-textarea" rows="2" placeholder="Full meeting address details..." required></textarea>
+                    <button type="submit" class="btn-pill-teal" style="align-self:flex-start;">
+                        <i class="fa-solid fa-plus"></i> Register Home Cell
+                    </button>
+                </form>
             </div>
-            <div class="hq-field-grid">
-                <input type="text" id="cl-new-schedule" class="hq-input" placeholder="Meeting Schedule" required>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                    <input type="number" step="any" id="cl-new-lat" class="hq-input" placeholder="Latitude" required>
-                    <input type="number" step="any" id="cl-new-lng" class="hq-input" placeholder="Longitude" required>
-                </div>
-            </div>
-            <textarea id="cl-new-address" class="hq-textarea" rows="2" placeholder="Full meeting address details..." required></textarea>
-            <button type="submit" class="hq-btn hq-btn-amber">
-                <i class="fa-solid fa-plus"></i> Register Home Cell
-            </button>
-        </form>
+        </div>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('admin-cell-form')?.addEventListener('submit', handleAddCell);
     renderAdminCellsDesk();
 }
@@ -1337,10 +1841,11 @@ async function renderAdminCellsDesk() {
 
     const { data, error } = await supabase.from('cell_locations').select('*').order('name', { ascending: true });
     if (error) {
-        listEl.innerHTML = `<span style="color:#f87171;font-size:12px;">${escapeHtml(error.message)}</span>`;
+        listEl.innerHTML = `<span style="color:#dc2626;font-size:12px;">${escapeHtml(error.message)}</span>`;
         return;
     }
 
+    consoleState.cellsCount = data?.length || 0;
     if (!data || data.length === 0) {
         listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;">No registered home cells.</span>';
         return;
@@ -1349,10 +1854,10 @@ async function renderAdminCellsDesk() {
     listEl.innerHTML = data.map((c) => `
         <div class="hq-list-item">
             <div style="flex:1; min-width:0;">
-                <div style="font-size:12px; font-weight:700; color:#ffffff;">${escapeHtml(c.name)}</div>
-                <div style="font-size:11px; color:#cbd5e1;">Leader: ${escapeHtml(c.leader_name || 'N/A')} (${escapeHtml(c.region || '')})</div>
+                <div style="font-size:12.5px; font-weight:700; color:#0f172a;">${escapeHtml(c.name)}</div>
+                <div style="font-size:11px; color:#64748b;">Leader: ${escapeHtml(c.leader_name || 'N/A')} (${escapeHtml(c.region || '')})</div>
             </div>
-            <button type="button" class="hq-icon-btn cell-del-btn" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" style="background:rgba(239,68,68,0.15);color:#f87171;" title="Delete Cell">
+            <button type="button" class="hq-icon-btn cell-del-btn" data-id="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}" style="background:#fef2f2;color:#dc2626;" title="Delete Cell">
                 <i class="fa-solid fa-trash-can"></i>
             </button>
         </div>
@@ -1396,12 +1901,12 @@ async function handleAddCell(e) {
 // ── 9. Support Desk Workspace ──
 function renderSupportWorkspace(canvas) {
     canvas.innerHTML = `
-        <h2 class="hq-ws-title" style="color:#fb923c; margin-bottom:6px;">
-            <i class="fa-solid fa-envelope-open-text"></i> Support Desk Tickets
-        </h2>
-        <p class="hq-ws-desc">Manage and resolve technical or fellowship inquiries submitted from the public app.</p>
-        <div id="admin-support-tickets" class="hq-list">Loading tickets...</div>
+        ${renderSubHeader('Support Desk Tickets', 'Review and resolve member inquiries submitted from the app.')}
+        <div class="hq-card">
+            <div id="admin-support-tickets" class="hq-list">Loading tickets...</div>
+        </div>
     `;
+    bindBackToDashButtons(canvas);
     renderAdminSupportDesk();
 }
 
@@ -1411,30 +1916,32 @@ async function renderAdminSupportDesk() {
 
     const { data, error } = await supabase.from('support_tickets').select('*').order('created_at', { ascending: false });
     if (error) {
-        listEl.innerHTML = `<span style="color:#f87171;font-size:12px;">${escapeHtml(error.message)}</span>`;
+        listEl.innerHTML = `<span style="color:#dc2626;font-size:12px;">${escapeHtml(error.message)}</span>`;
         return;
     }
 
-    if (!data || data.length === 0) {
+    consoleState.tickets = data || [];
+    updateTopbarStatus();
+
+    if (consoleState.tickets.length === 0) {
         listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;">No support tickets submitted.</span>';
         return;
     }
 
-    listEl.innerHTML = data.map((t) => {
+    listEl.innerHTML = consoleState.tickets.map((t) => {
         const isOpen = t.status === 'open';
-        const color = isOpen ? '#f59e0b' : '#38ef7d';
         return `
             <div class="hq-list-item" style="flex-direction:column; align-items:stretch;">
                 <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <span style="font-size:12.5px; font-weight:700; color:#ffffff;">${escapeHtml(t.issue_type)}</span>
-                    <span style="font-size:10px; font-weight:700; color:${color}; text-transform:uppercase;">${escapeHtml(t.status)}</span>
+                    <span style="font-size:13px; font-weight:700; color:#0f172a;">${escapeHtml(t.issue_type)}</span>
+                    <span class="status-chip ${isOpen ? 'amber' : 'mint'}">${escapeHtml(t.status)}</span>
                 </div>
-                <p style="font-size:11.5px; color:#cbd5e1; margin:4px 0;">${escapeHtml(t.details)}</p>
-                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:6px; border-top:1px solid rgba(255,255,255,0.06);">
-                    <span style="font-size:10px; color:#94a3b8;">User: ${escapeHtml(String(t.user_id || 'Guest').substring(0, 8))} &bull; ${new Date(t.created_at).toLocaleDateString()}</span>
+                <p style="font-size:12px; color:#475569; margin:4px 0;">${escapeHtml(t.details)}</p>
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; border-top:1px solid #e2eeec;">
+                    <span style="font-size:11px; color:#64748b;">User: ${escapeHtml(String(t.user_id || 'Guest').substring(0, 8))} &bull; ${new Date(t.created_at).toLocaleDateString()}</span>
                     <div style="display:flex; gap:6px;">
-                        ${isOpen ? `<button type="button" class="hq-action-btn ticket-resolve-btn" data-id="${escapeHtml(t.id)}" style="padding:4px 10px; font-size:11px; color:#38ef7d;">Resolve</button>` : ''}
-                        <button type="button" class="hq-icon-btn ticket-del-btn" data-id="${escapeHtml(t.id)}" style="background:rgba(239,68,68,0.15);color:#f87171;">
+                        ${isOpen ? `<button type="button" class="btn-pill-teal ticket-resolve-btn" data-id="${escapeHtml(t.id)}" style="height:28px; padding:0 12px; font-size:11px;">Resolve</button>` : ''}
+                        <button type="button" class="hq-icon-btn ticket-del-btn" data-id="${escapeHtml(t.id)}" style="width:28px;height:28px;background:#fef2f2;color:#dc2626;">
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
                     </div>
@@ -1462,18 +1969,17 @@ async function renderAdminSupportDesk() {
 // ── 10. Giving Ledger Workspace ──
 function renderGivingWorkspace(canvas) {
     canvas.innerHTML = `
-        <div class="hq-ws-header">
-            <h2 class="hq-ws-title" style="color:#38ef7d;">
-                <i class="fa-solid fa-hand-holding-dollar"></i> Giving Ledger Records
-            </h2>
-            <button type="button" id="purge-giving-btn" class="hq-btn hq-btn-red" style="padding:8px 14px; font-size:12px;">
-                <i class="fa-solid fa-trash-can"></i> Purge All Records
-            </button>
+        ${renderSubHeader(
+            'Giving Ledger Records',
+            'Review logged tithe & offering contributions across the platform.',
+            `<button type="button" id="purge-giving-btn" class="btn-pill-danger"><i class="fa-solid fa-trash-can"></i> Purge All Records</button>`
+        )}
+        <div class="hq-card">
+            <div id="admin-giving-list" class="hq-list">Loading transactions...</div>
         </div>
-        <p class="hq-ws-desc">Review logged tithe/offering contributions from members across the platform.</p>
-        <div id="admin-giving-list" class="hq-list">Loading transactions...</div>
     `;
 
+    bindBackToDashButtons(canvas);
     document.getElementById('purge-giving-btn')?.addEventListener('click', async () => {
         if (!confirm('CRITICAL WARNING: Purge ALL transaction records from the ledger?')) return;
         await supabase.from('giving_transactions').delete().neq('id', 0);
@@ -1489,22 +1995,23 @@ async function renderAdminGivingDesk() {
 
     const { data, error } = await supabase.from('giving_transactions').select('*').order('created_at', { ascending: false });
     if (error) {
-        listEl.innerHTML = `<span style="color:#f87171;font-size:12px;">${escapeHtml(error.message)}</span>`;
+        listEl.innerHTML = `<span style="color:#dc2626;font-size:12px;">${escapeHtml(error.message)}</span>`;
         return;
     }
 
-    if (!data || data.length === 0) {
+    consoleState.transactions = data || [];
+    if (consoleState.transactions.length === 0) {
         listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;">No transaction records logged.</span>';
         return;
     }
 
-    listEl.innerHTML = data.map((t) => `
+    listEl.innerHTML = consoleState.transactions.map((t) => `
         <div class="hq-list-item">
             <div style="flex:1; min-width:0;">
-                <div style="font-size:12.5px; font-weight:700; color:#38ef7d;">₦${(parseFloat(t.amount) || 0).toLocaleString()} (${escapeHtml(t.type)})</div>
-                <div style="font-size:10.5px; color:#cbd5e1;">Donor: ${escapeHtml(String(t.user_id || 'Guest').substring(0, 8))} &bull; ${new Date(t.created_at).toLocaleDateString()}</div>
+                <div style="font-size:13px; font-weight:700; color:#155d56;">₦${(parseFloat(t.amount) || 0).toLocaleString()} (${escapeHtml(t.type)})</div>
+                <div style="font-size:11px; color:#64748b;">Donor: ${escapeHtml(String(t.user_id || 'Guest').substring(0, 8))} &bull; ${new Date(t.created_at).toLocaleDateString()}</div>
             </div>
-            <button type="button" class="hq-icon-btn giving-del-btn" data-id="${escapeHtml(t.id)}" style="background:rgba(239,68,68,0.15);color:#f87171;" title="Delete Record">
+            <button type="button" class="hq-icon-btn giving-del-btn" data-id="${escapeHtml(t.id)}" style="background:#fef2f2;color:#dc2626;" title="Delete Record">
                 <i class="fa-solid fa-trash-can"></i>
             </button>
         </div>
@@ -1559,6 +2066,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     showSignupBtn?.addEventListener('click', () => setAuthGateMode('signup'));
     showLoginBtn?.addEventListener('click', () => setAuthGateMode('login'));
+
+    // Self-contained login footer icons (stay cleanly inside /admin)
+    const infoMessages = {
+        security: 'Authorized HQ Clearance Only: Both a registered admin phone number and assigned Security ID are verified.',
+        broadcast: 'HQ Console changes sync directly to the member portal in real time via Supabase.',
+        help: 'Need access or a reset? Contact the DCLM OSUN II State Media Coordinator.'
+    };
+    document.querySelectorAll('.footer-info-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            showInlineAlert('admin-login-error', infoMessages[btn.dataset.info] || '', 'info');
+        });
+    });
 
     toggleEyeBtn?.addEventListener('click', () => {
         const input = document.getElementById('admin-login-secret');
