@@ -417,8 +417,16 @@ function initAdminRealtimeSync() {
                 renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
             } else if (currentTask === 'audio' && ['studio_staging', 'live_audio'].includes(changedKey)) {
                 const activeId = document.activeElement?.id || '';
-                const editingAudio = ['canvas-audio-title', 'canvas-audio-announcement', 'canvas-audio-url', 'studio-relay-url'].includes(activeId);
-                if (!editingAudio && !studioAudioState.broadcastActive) {
+                const editingAudio = [
+                    'canvas-audio-title',
+                    'canvas-audio-announcement',
+                    'canvas-audio-banner-url',
+                    'studio-relay-url',
+                    'studio-audio-input-select',
+                    'studio-audio-profile',
+                    'studio-audio-bitrate'
+                ].includes(activeId);
+                if (!editingAudio && !studioAudioState.broadcastActive && !studioAudioState.broadcastConnecting) {
                     renderAudioWorkspace(document.getElementById('admin-workspace-canvas'));
                 } else if (currentTask === 'audio') {
                     updateAudioStudioTelemetryUi();
@@ -1244,17 +1252,18 @@ function deriveWsUrlFromAudioUrl(audioUrl) {
 
 function getCurrentStudioAudioContext() {
     const isLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
-    const staged = consoleState.studioStaging;
-    const isStaged = !isLive && Boolean(staged?.ready && staged?.audioUrl);
-    const inputUrlEl = document.getElementById('canvas-audio-url');
-    const typedUrl = inputUrlEl ? inputUrlEl.value.trim() : '';
-    const streamUrl = typedUrl || (isLive
-        ? (consoleState.liveAudio?.audioUrl || '')
-        : (isStaged ? (staged?.audioUrl || '') : (consoleState.liveAudio?.audioUrl || '')));
+    const typedRelay = document.getElementById('studio-relay-url')?.value?.trim() || '';
+    const effectiveRelay = normalizeRelayBaseUrl(
+        typedRelay || studioAudioState.relayBaseUrl || consoleState.cloudRelayConfig?.relayBaseUrl || ''
+    );
+    const relayStreamUrl = effectiveRelay ? deriveLiveUrlsFromRelay(effectiveRelay).streamUrl : '';
+    const streamUrl = isLive
+        ? (consoleState.liveAudio?.audioUrl || relayStreamUrl)
+        : (relayStreamUrl || consoleState.liveAudio?.audioUrl || '');
 
     return {
         isLive,
-        isStaged,
+        isStaged: false,
         streamUrl,
         liveAudio: consoleState.liveAudio,
         studioTelemetry: consoleState.studioTelemetry
@@ -1349,8 +1358,8 @@ function buildAudioTelemetryGridHtml(health) {
                 <div class="studio-metric-head">
                     <span><i class="fa-solid fa-server"></i> Studio Source</span>
                 </div>
-                <div id="metric-studio-source" class="studio-metric-val">${escapeHtml(health.hostName || 'Local / Cloud Relay')}</div>
-                <div id="metric-studio-source-sub" class="studio-metric-sub">${health.upstreamOnline ? 'Live feed locked cleanly' : 'Icecast port 8000 / 8001'}</div>
+                <div id="metric-studio-source" class="studio-metric-val">${escapeHtml(health.hostName || 'Browser Studio / Cloud Relay')}</div>
+                <div id="metric-studio-source-sub" class="studio-metric-sub">${health.upstreamOnline ? 'Live feed locked cleanly' : 'Cloud Relay Standby'}</div>
             </div>
         </div>
     `;
@@ -1379,7 +1388,18 @@ function buildRecordingsListHtml() {
     `).join('');
 }
 
-function buildBrowserStudioCardHtml() {
+function buildBrowserStudioCardHtml(studioMeta = {}) {
+    const {
+        isLive = false,
+        currentTitle = 'Sunday Worship Service',
+        currentAnnounce = 'Pastor W.F. Kumuyi',
+        presetTitles = [],
+        previewBannerSrc = '/dclm logo.png',
+        selectedBannerUrl = '',
+        isDataBanner = false,
+        urlInputBanner = ''
+    } = studioMeta;
+
     const relayVal = escapeHtml(studioAudioState.relayBaseUrl || consoleState.cloudRelayConfig?.relayBaseUrl || '');
     const inputs = studioAudioState.audioInputs || [];
     const inputOptionsHtml = inputs.length > 0
@@ -1389,6 +1409,10 @@ function buildBrowserStudioCardHtml() {
     const isLiveBrowser = studioAudioState.broadcastActive;
     const isConnecting = studioAudioState.broadcastConnecting;
     const isPreviewing = studioAudioState.inputPreviewActive;
+    const canStopAny = isLiveBrowser || isPreviewing || isLive;
+    const stopBtnLabel = isLiveBrowser
+        ? 'End Live Broadcast'
+        : (isPreviewing ? 'Stop Input Test' : (isLive ? 'End Live Broadcast (All Devices)' : 'End Live Broadcast'));
     const probeClass = studioAudioState.relayProbeStatus === 'ready'
         ? 'mint'
         : (studioAudioState.relayProbeStatus === 'error' ? 'red' : (studioAudioState.relayProbeStatus === 'probing' ? 'amber' : ''));
@@ -1397,12 +1421,70 @@ function buildBrowserStudioCardHtml() {
         <div class="hq-card studio-browser-card">
             <div class="studio-console-head">
                 <div>
-                    <h3 class="card-title"><i class="fa-solid fa-microphone-lines" style="color:var(--teal-primary);"></i> Direct Browser Broadcast Studio (Zero PC App / No Batch File)</h3>
-                    <p class="card-subtitle">Select your microphone, USB mixer, or vMix Virtual Cable directly from this browser. Master Broadcast Volume, Equalizer &amp; Limiter below apply live to all listening devices.</p>
+                    <h3 class="card-title"><i class="fa-solid fa-microphone-lines" style="color:var(--teal-primary);"></i> Direct Browser Broadcast Studio</h3>
+                    <p class="card-subtitle">Set your service title, speaker, live flyer, and audio input below, then go live directly to all web &amp; mobile listeners.</p>
                 </div>
                 <span id="studio-browser-pill" class="status-chip ${isLiveBrowser ? 'red' : (isPreviewing ? 'amber' : 'mint')}">
                     ${escapeHtml(studioAudioState.broadcastStatusText)}
                 </span>
+            </div>
+
+            ${isLive ? `
+                <div class="hq-staging-banner live-active" style="margin:0;">
+                    <div>
+                        <div class="hq-staging-title">
+                            <i class="fa-solid fa-circle fa-beat-fade" style="font-size:10px;"></i> ON AIR NOW: ${currentTitle}
+                        </div>
+                        <div class="hq-staging-sub">
+                            Speaker: <strong>${currentAnnounce}</strong> &bull; You can edit the Title, Speaker, or Flyer below and click <strong>Update Title &amp; Banner Only (Zero Drop)</strong> without interrupting listeners.
+                        </div>
+                    </div>
+                </div>
+            ` : ''}
+
+            <div class="hq-field-grid">
+                <div>
+                    <div class="hq-label-row">
+                        <label class="hq-label" for="canvas-audio-title">Broadcast Service Title</label>
+                        <button type="button" id="edit-audio-title-btn" class="hq-inline-edit-btn">
+                            <i class="fa-solid fa-pen"></i> Edit Title
+                        </button>
+                    </div>
+                    <input type="text" id="canvas-audio-title" class="hq-input" value="${currentTitle}" placeholder="e.g. Sunday Worship Service">
+                    <div class="hq-preset-chips">
+                        ${presetTitles.map((preset) => `<button type="button" class="hq-preset-chip" data-preset-title="${escapeHtml(preset)}">${escapeHtml(preset)}</button>`).join('')}
+                    </div>
+                </div>
+                <div>
+                    <div class="hq-label-row">
+                        <label class="hq-label" for="canvas-audio-announcement">Preacher / Speaker Name</label>
+                    </div>
+                    <input type="text" id="canvas-audio-announcement" class="hq-input" value="${currentAnnounce}" placeholder="e.g. Pastor W.F. Kumuyi">
+                </div>
+            </div>
+
+            <div class="hq-banner-editor">
+                <div class="hq-label-row" style="margin-bottom:10px;">
+                    <label class="hq-label" for="canvas-audio-banner-file">Live Broadcast Flyer / Banner Image <span style="font-weight:500;color:#64748b;">(Shown only while live; 24/7 radio keeps default DCLM logo)</span></label>
+                    <button type="button" id="reset-audio-banner-btn" class="hq-inline-edit-btn">
+                        <i class="fa-solid fa-rotate-left"></i> Use Default Logo
+                    </button>
+                </div>
+                <div class="hq-banner-editor-grid">
+                    <img id="canvas-audio-banner-preview" src="${previewBannerSrc}" alt="Live Broadcast Flyer Preview" class="hq-banner-preview-thumb" onerror="this.onerror=null;this.src='/dclm logo.png';">
+                    <div class="hq-banner-editor-controls">
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                            <label for="canvas-audio-banner-file" class="hq-inline-edit-btn" style="padding:6px 12px;cursor:pointer;">
+                                <i class="fa-solid fa-image"></i> Upload Flyer / Program Image
+                            </label>
+                            <input type="file" id="canvas-audio-banner-file" accept="image/*" style="display:none;">
+                            <span id="canvas-audio-banner-badge" style="font-size:11.5px;color:#0f766e;font-weight:600;">
+                                ${selectedBannerUrl ? (isDataBanner ? 'Custom flyer uploaded' : 'Custom flyer URL active') : 'Default 24/7 DCLM Logo'}
+                            </span>
+                        </div>
+                        <input type="text" id="canvas-audio-banner-url" class="hq-input" value="${urlInputBanner}" placeholder="${isDataBanner ? 'Uploaded flyer active (paste URL to replace or click Use Default Logo)' : 'Optional: paste an image URL or upload a flyer above'}">
+                    </div>
+                </div>
             </div>
 
             <div class="studio-relay-row">
@@ -1452,13 +1534,18 @@ function buildBrowserStudioCardHtml() {
 
             <div class="studio-btn-row" style="align-items:center;">
                 <button type="button" id="studio-browser-golive-btn" class="btn-pill-teal" ${isConnecting || isLiveBrowser ? 'disabled' : ''}>
-                    <i class="fa-solid fa-tower-broadcast"></i> ${isConnecting ? 'Connecting Studio & Relay...' : (isLiveBrowser ? 'Broadcasting Live from Browser' : 'Go Live from Browser Studio')}
+                    <i class="fa-solid fa-tower-broadcast"></i> ${isConnecting ? 'Connecting Studio & Relay...' : (isLiveBrowser ? 'Broadcasting Live' : 'Go Live Broadcast')}
                 </button>
                 <button type="button" id="studio-browser-test-btn" class="btn-pill-mint" ${isLiveBrowser ? 'disabled' : ''}>
                     <i class="fa-solid fa-ear-listen"></i> ${isPreviewing && !isLiveBrowser ? 'Re-Test Input & EQ' : 'Test Input & Equalizer (Offline)'}
                 </button>
-                <button type="button" id="studio-browser-stop-btn" class="btn-pill-danger" ${!(isLiveBrowser || isPreviewing) ? 'disabled' : ''}>
-                    <i class="fa-solid fa-power-off"></i> ${isLiveBrowser ? 'End Browser Broadcast' : 'Stop Input Test'}
+                ${isLive ? `
+                    <button type="button" id="update-live-title-btn" class="btn-pill-outline">
+                        <i class="fa-solid fa-pen-to-square"></i> Update Title &amp; Banner Only (Zero Drop)
+                    </button>
+                ` : ''}
+                <button type="button" id="studio-browser-stop-btn" class="btn-pill-danger" ${canStopAny ? '' : 'disabled'}>
+                    <i class="fa-solid fa-power-off"></i> ${stopBtnLabel}
                 </button>
                 <span id="studio-browser-sent-badge" style="font-size:11.5px;font-weight:700;color:var(--teal-deep);${isLiveBrowser ? '' : 'display:none;'}">
                     Sent: ${formatBytesCompact(studioAudioState.broadcastBytesSent)}
@@ -1703,8 +1790,8 @@ function updateAudioStudioTelemetryUi() {
     setText('metric-net-quality-sub', health.netQualitySub);
     setText('metric-net-speed', health.studioSpeedStr);
     setText('metric-net-speed-sub', health.adminSpeedSub);
-    setText('metric-studio-source', health.hostName || 'Local / Cloud Relay');
-    setText('metric-studio-source-sub', health.upstreamOnline ? 'Live feed locked cleanly' : 'Icecast port 8000 / 8001');
+    setText('metric-studio-source', health.hostName || 'Browser Studio / Cloud Relay');
+    setText('metric-studio-source-sub', health.upstreamOnline ? 'Live feed locked cleanly' : 'Cloud Relay Standby');
 
     // Keep active REC timer & browser sent counter ticking
     const recBadge = document.getElementById('studio-rec-pill');
@@ -1752,10 +1839,12 @@ function syncStudioMonitorAndRecUi() {
         browserErr.style.display = studioAudioState.broadcastError ? 'block' : 'none';
     }
 
+    const isDbLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
+
     const goLiveBtn = document.getElementById('studio-browser-golive-btn');
     if (goLiveBtn) {
         goLiveBtn.disabled = isConnecting || isLiveBrowser;
-        goLiveBtn.innerHTML = `<i class="fa-solid fa-tower-broadcast"></i> ${isConnecting ? 'Connecting Studio & Relay...' : (isLiveBrowser ? 'Broadcasting Live from Browser' : 'Go Live from Browser Studio')}`;
+        goLiveBtn.innerHTML = `<i class="fa-solid fa-tower-broadcast"></i> ${isConnecting ? 'Connecting Studio & Relay...' : (isLiveBrowser ? 'Broadcasting Live' : 'Go Live Broadcast')}`;
     }
 
     const testBtn = document.getElementById('studio-browser-test-btn');
@@ -1766,8 +1855,8 @@ function syncStudioMonitorAndRecUi() {
 
     const stopInputBtn = document.getElementById('studio-browser-stop-btn');
     if (stopInputBtn) {
-        stopInputBtn.disabled = !(isLiveBrowser || isPreviewing);
-        stopInputBtn.innerHTML = `<i class="fa-solid fa-power-off"></i> ${isLiveBrowser ? 'End Browser Broadcast' : 'Stop Input Test'}`;
+        stopInputBtn.disabled = !(isLiveBrowser || isPreviewing || isDbLive);
+        stopInputBtn.innerHTML = `<i class="fa-solid fa-power-off"></i> ${isLiveBrowser ? 'End Live Broadcast' : (isPreviewing ? 'Stop Input Test' : (isDbLive ? 'End Live Broadcast (All Devices)' : 'End Live Broadcast'))}`;
     }
 
     const monitorBtn = document.getElementById('studio-toggle-monitor-btn');
@@ -2106,8 +2195,6 @@ function bindAudioStudioConsole(getBannerUrl) {
         const title = document.getElementById('canvas-audio-title')?.value?.trim() || 'Sunday Worship Service';
         const speaker = document.getElementById('canvas-audio-announcement')?.value?.trim() || 'Pastor W.F. Kumuyi';
         const bannerUrl = getBannerUrl ? getBannerUrl() : '';
-        const urlInput = document.getElementById('canvas-audio-url');
-        if (urlInput) urlInput.value = urls.streamUrl;
 
         try {
             await publishLiveAudioRecord({
@@ -2124,13 +2211,24 @@ function bindAudioStudioConsole(getBannerUrl) {
         }
     });
 
-    // End Browser Broadcast / Input Test
+    // End Live Broadcast / Input Test
     document.getElementById('studio-browser-stop-btn')?.addEventListener('click', async () => {
-        const wasLive = studioAudioState.broadcastActive;
-        if (wasLive && !confirm('End Browser Live Broadcast for all listener devices?')) return;
-        stopBrowserBroadcast(syncStudioMonitorAndRecUi, { keepInputTest: false });
-        if (wasLive) {
+        const wasLiveBrowser = studioAudioState.broadcastActive;
+        const wasPreview = studioAudioState.inputPreviewActive;
+        const wasDbLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
+
+        if (wasLiveBrowser) {
+            if (!confirm('End Live Broadcast for all listener devices?')) return;
+            stopBrowserBroadcast(syncStudioMonitorAndRecUi, { keepInputTest: false });
             await setAudioStreamOffline({ skipConfirm: true });
+            return;
+        }
+        if (wasPreview) {
+            stopBrowserBroadcast(syncStudioMonitorAndRecUi, { keepInputTest: false });
+            return;
+        }
+        if (wasDbLive) {
+            await setAudioStreamOffline();
         }
     });
 
@@ -2248,35 +2346,32 @@ function bindAudioStudioConsole(getBannerUrl) {
 
 function renderAudioWorkspace(canvas, options = {}) {
     const isLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
-    const staged = consoleState.studioStaging;
-    const isStagedReady = !isLive && Boolean(staged?.ready && staged?.audioUrl);
+    if (!studioAudioState.relayBaseUrl && consoleState.cloudRelayConfig?.relayBaseUrl) {
+        studioAudioState.relayBaseUrl = consoleState.cloudRelayConfig.relayBaseUrl;
+    }
 
-    const defaultRelayStream = studioAudioState.relayBaseUrl
-        ? deriveLiveUrlsFromRelay(studioAudioState.relayBaseUrl).streamUrl
-        : '';
+    const effectiveRelay = normalizeRelayBaseUrl(
+        studioAudioState.relayBaseUrl || consoleState.cloudRelayConfig?.relayBaseUrl || ''
+    );
+    const defaultRelayStream = effectiveRelay ? deriveLiveUrlsFromRelay(effectiveRelay).streamUrl : '';
     const rawUrl = isLive
-        ? (consoleState.liveAudio?.audioUrl || '')
-        : (isStagedReady ? (staged?.audioUrl || '') : (defaultRelayStream || consoleState.liveAudio?.audioUrl || ''));
+        ? (consoleState.liveAudio?.audioUrl || defaultRelayStream)
+        : (defaultRelayStream || consoleState.liveAudio?.audioUrl || '');
     const rawTitle = isLive
         ? (consoleState.liveAudio?.title || 'DCLM OSUN II LIVE SANCTUARY BROADCAST')
-        : (staged?.suggestedTitle && staged.suggestedTitle !== 'DCLM OSUN II LIVE SANCTUARY BROADCAST'
-            ? staged.suggestedTitle
-            : (consoleState.liveAudio?.title || consoleState.liveAudio?.lastTitle || 'Sunday Worship Service'));
+        : (consoleState.liveAudio?.title || consoleState.liveAudio?.lastTitle || 'Sunday Worship Service');
     const fallbackOfflineSpeaker = consoleState.liveAudio?.speaker || consoleState.liveAudio?.lastSpeaker ||
         (consoleState.liveAudio?.announcement && !/offline/i.test(consoleState.liveAudio.announcement) ? consoleState.liveAudio.announcement : '');
     const rawAnnounce = isLive
         ? (consoleState.liveAudio?.speaker || consoleState.liveAudio?.announcement || 'Pastor W.F. Kumuyi')
-        : (staged?.suggestedSpeaker && !/offline/i.test(staged.suggestedSpeaker)
-            ? staged.suggestedSpeaker
-            : (fallbackOfflineSpeaker || 'Pastor W.F. Kumuyi'));
+        : (fallbackOfflineSpeaker || 'Pastor W.F. Kumuyi');
     const rawBanner = isLive
         ? (consoleState.liveAudio?.bannerUrl || '')
-        : (staged?.suggestedBannerUrl || consoleState.liveAudio?.bannerUrl || consoleState.liveAudio?.lastBannerUrl || '');
+        : (consoleState.liveAudio?.bannerUrl || consoleState.liveAudio?.lastBannerUrl || '');
 
     let selectedBannerUrl = (rawBanner || '').trim();
     const isDataBanner = selectedBannerUrl.startsWith('data:');
 
-    const currentUrl = escapeHtml(rawUrl);
     const currentAnnounce = escapeHtml(rawAnnounce);
     const currentTitle = escapeHtml(rawTitle);
     const previewBannerSrc = escapeHtml(selectedBannerUrl || '/dclm logo.png');
@@ -2291,7 +2386,7 @@ function renderAudioWorkspace(canvas, options = {}) {
 
     const initialHealth = evaluateStreamHealth({
         isLive,
-        isStaged: isStagedReady,
+        isStaged: false,
         streamUrl: rawUrl,
         liveAudio: consoleState.liveAudio,
         studioTelemetry: consoleState.studioTelemetry
@@ -2300,108 +2395,22 @@ function renderAudioWorkspace(canvas, options = {}) {
     canvas.innerHTML = `
         ${renderSubHeader(
             'Live Audio Broadcast Studio',
-            'Real-time stream health telemetry, studio mixer, equalizer, recorder, and multi-device go-live controls.',
-            `<span class="status-chip ${isLive ? 'red' : (isStagedReady ? 'amber' : 'mint')}">${isLive ? 'LIVE STREAM ON AIR' : (isStagedReady ? 'STAGED — EDIT TITLE TO GO LIVE' : '24/7 PLAYLIST ACTIVE')}</span>`
+            'Configure your service title, speaker, live flyer, audio input, and studio DSP mixer directly from this browser.',
+            `<span class="status-chip ${isLive ? 'red' : 'mint'}">${isLive ? 'LIVE STREAM ON AIR' : '24/7 PLAYLIST ACTIVE'}</span>`
         )}
         ${buildAudioHealthBannerHtml(initialHealth)}
         ${buildAudioTelemetryGridHtml(initialHealth)}
-        ${buildBrowserStudioCardHtml()}
+        ${buildBrowserStudioCardHtml({
+            isLive,
+            currentTitle,
+            currentAnnounce,
+            presetTitles,
+            previewBannerSrc,
+            selectedBannerUrl,
+            isDataBanner,
+            urlInputBanner
+        })}
         ${buildAudioStudioMixerHtml()}
-        ${isStagedReady ? `
-            <div class="hq-staging-banner">
-                <div>
-                    <div class="hq-staging-title">
-                        <i class="fa-solid fa-satellite-dish"></i> Studio Tunnel Ready on ${escapeHtml(staged?.hostName || 'Studio PC')} (Standby — Not Yet Public)
-                    </div>
-                    <div class="hq-staging-sub">
-                        Stream detected &amp; pre-filled below. Verify or edit the <strong>Broadcast Service Title</strong>, then click <strong>Confirm &amp; Go Live (All Devices)</strong> when ready.
-                    </div>
-                </div>
-            </div>
-        ` : ''}
-        ${isLive ? `
-            <div class="hq-staging-banner live-active">
-                <div>
-                    <div class="hq-staging-title">
-                        <i class="fa-solid fa-circle fa-beat-fade" style="font-size:10px;"></i> ON AIR NOW: ${currentTitle}
-                    </div>
-                    <div class="hq-staging-sub">
-                        Speaker: <strong>${currentAnnounce}</strong> &bull; Edit the Program Title below and click <strong>Update Title &amp; Banner Only</strong> without dropping listeners.
-                    </div>
-                </div>
-            </div>
-        ` : ''}
-        <div class="hq-card">
-            <form id="admin-audio-stream-form" class="hq-form">
-                <div>
-                    <label class="hq-label" for="canvas-audio-url">Audio Stream URL</label>
-                    <input type="text" id="canvas-audio-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://your-tunnel.trycloudflare.com/live or https://stream.zeno.fm/..." required>
-                </div>
-                <div class="hq-field-grid">
-                    <div>
-                        <div class="hq-label-row">
-                            <label class="hq-label" for="canvas-audio-title">Broadcast Service Title</label>
-                            <button type="button" id="edit-audio-title-btn" class="hq-inline-edit-btn">
-                                <i class="fa-solid fa-pen"></i> Edit Title
-                            </button>
-                        </div>
-                        <input type="text" id="canvas-audio-title" class="hq-input" value="${currentTitle}" placeholder="e.g. Sunday Worship Service">
-                        <div class="hq-preset-chips">
-                            ${presetTitles.map((preset) => `<button type="button" class="hq-preset-chip" data-preset-title="${escapeHtml(preset)}">${escapeHtml(preset)}</button>`).join('')}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="hq-label-row">
-                            <label class="hq-label" for="canvas-audio-announcement">Preacher / Speaker Name</label>
-                        </div>
-                        <input type="text" id="canvas-audio-announcement" class="hq-input" value="${currentAnnounce}" placeholder="e.g. Pastor W.F. Kumuyi">
-                    </div>
-                </div>
-                <div class="hq-banner-editor">
-                    <div class="hq-label-row" style="margin-bottom:10px;">
-                        <label class="hq-label" for="canvas-audio-banner-file">Live Broadcast Flyer / Banner Image <span style="font-weight:500;color:#64748b;">(Shown only while live; 24/7 radio keeps default DCLM logo)</span></label>
-                        <button type="button" id="reset-audio-banner-btn" class="hq-inline-edit-btn">
-                            <i class="fa-solid fa-rotate-left"></i> Use Default Logo
-                        </button>
-                    </div>
-                    <div class="hq-banner-editor-grid">
-                        <img id="canvas-audio-banner-preview" src="${previewBannerSrc}" alt="Live Broadcast Flyer Preview" class="hq-banner-preview-thumb" onerror="this.onerror=null;this.src='/dclm logo.png';">
-                        <div class="hq-banner-editor-controls">
-                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                                <label for="canvas-audio-banner-file" class="hq-inline-edit-btn" style="padding:6px 12px;cursor:pointer;">
-                                    <i class="fa-solid fa-image"></i> Upload Flyer / Program Image
-                                </label>
-                                <input type="file" id="canvas-audio-banner-file" accept="image/*" style="display:none;">
-                                <span id="canvas-audio-banner-badge" style="font-size:11.5px;color:#0f766e;font-weight:600;">
-                                    ${selectedBannerUrl ? (isDataBanner ? 'Custom flyer uploaded' : 'Custom flyer URL active') : 'Default 24/7 DCLM Logo'}
-                                </span>
-                            </div>
-                            <input type="text" id="canvas-audio-banner-url" class="hq-input" value="${urlInputBanner}" placeholder="${isDataBanner ? 'Uploaded flyer active (paste URL to replace or click Use Default Logo)' : 'Optional: paste an image URL or upload a flyer above'}">
-                        </div>
-                    </div>
-                </div>
-                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:4px;">
-                    <button type="submit" class="btn-pill-teal">
-                        <i class="fa-solid fa-tower-broadcast"></i> ${isLive ? 'Re-Sync &amp; Publish Live Audio' : 'Confirm &amp; Go Live (All Devices)'}
-                    </button>
-                    ${isLive ? `
-                        <button type="button" id="update-live-title-btn" class="btn-pill-mint">
-                            <i class="fa-solid fa-pen-to-square"></i> Update Title &amp; Banner Only (Zero Drop)
-                        </button>
-                    ` : ''}
-                    <button type="button" id="force-kill-audio-btn" class="btn-pill-danger">
-                        <i class="fa-solid fa-power-off"></i> Force End &amp; Kill All Streams
-                    </button>
-                </div>
-            </form>
-
-            <div class="hq-guide-box">
-                <div style="font-weight:700;"><i class="fa-solid fa-sliders"></i> Multi-Device &amp; Studio Workflow</div>
-                <div><strong>1. Direct Browser Studio (Recommended):</strong> Paste your Render Relay URL once, select your Mic / USB Mixer / vMix Virtual Cable above, dial in EQ &amp; Master Volume, and click <b>Go Live from Browser Studio</b> — zero <code>.bat</code> files required on any computer.</div>
-                <div><strong>2. Local Studio PC Backup (START_RADIO_STUDIO.bat):</strong> Still works anytime if you prefer desktop BUTT + Icecast + Cloudflare Tunnel.</div>
-                <div><strong>3. Zero-Drop Title &amp; Banner Edits:</strong> Use <b>Edit Title</b>, <b>Upload Flyer</b>, and <b>Update Title &amp; Banner Only</b> while live to swap program artwork/titles without disconnecting listeners.</div>
-            </div>
-        </div>
     `;
 
     bindBackToDashButtons(canvas);
@@ -2495,24 +2504,30 @@ function renderAudioWorkspace(canvas, options = {}) {
         });
     });
 
-    document.getElementById('force-kill-audio-btn')?.addEventListener('click', setAudioStreamOffline);
-
     document.getElementById('update-live-title-btn')?.addEventListener('click', async () => {
         const btn = document.getElementById('update-live-title-btn');
-        const url = document.getElementById('canvas-audio-url').value.trim();
-        const title = document.getElementById('canvas-audio-title').value.trim();
-        const speaker = document.getElementById('canvas-audio-announcement').value.trim() || 'Osun State HQ Pulpit';
+        const title = document.getElementById('canvas-audio-title')?.value?.trim() || '';
+        const speaker = document.getElementById('canvas-audio-announcement')?.value?.trim() || 'Osun State HQ Pulpit';
         if (!title) {
             alert('Please enter a Program Title.');
             focusTitleInput();
             return;
         }
+
+        const relayInputVal = normalizeRelayBaseUrl(
+            document.getElementById('studio-relay-url')?.value?.trim() ||
+            studioAudioState.relayBaseUrl ||
+            consoleState.cloudRelayConfig?.relayBaseUrl ||
+            ''
+        );
+        const derivedUrls = relayInputVal ? deriveLiveUrlsFromRelay(relayInputVal) : { streamUrl: '', wsUrl: '' };
+        const url = consoleState.liveAudio?.audioUrl || derivedUrls.streamUrl;
+        const wsUrl = consoleState.liveAudio?.wsUrl || derivedUrls.wsUrl || deriveWsUrlFromAudioUrl(url);
         if (!url) {
-            alert('Stream URL is missing.');
+            alert('Cloud Relay URL is missing. Enter your Cloud Relay URL above first.');
             return;
         }
 
-        const wsUrl = deriveWsUrlFromAudioUrl(url);
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating Title & Banner...';
         try {
@@ -2524,29 +2539,6 @@ function renderAudioWorkspace(canvas, options = {}) {
         } finally {
             btn.disabled = false;
             btn.innerHTML = '<i class="fa-solid fa-pen-to-square"></i> Update Title & Banner Only (Zero Drop)';
-        }
-    });
-
-    document.getElementById('admin-audio-stream-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const url = document.getElementById('canvas-audio-url').value.trim();
-        const title = document.getElementById('canvas-audio-title').value.trim() || 'Sunday Worship Service';
-        const speaker = document.getElementById('canvas-audio-announcement').value.trim() || 'Osun State HQ Pulpit';
-        const wsUrl = deriveWsUrlFromAudioUrl(url);
-        const btn = e.target.querySelector("button[type='submit']");
-
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Publishing Audio...';
-
-        try {
-            await publishLiveAudioRecord({ url, wsUrl, title, speaker, bannerUrl: selectedBannerUrl });
-            alert(`Live Audio Broadcast ("${title}") is now active across all listener devices!`);
-            switchAdminTask('audio');
-        } catch (err) {
-            alert('Publish failed: ' + err.message);
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fa-solid fa-tower-broadcast"></i> Confirm & Go Live (All Devices)';
         }
     });
 }

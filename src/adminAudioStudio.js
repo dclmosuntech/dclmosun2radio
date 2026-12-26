@@ -1127,7 +1127,7 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
     let level = 'offline';
     let badgeText = 'STANDBY / 24-7 RADIO';
     let alertTitle = 'Studio Offline — 24/7 Playlist Active';
-    let alertMessage = 'Select an Audio Input below to stream directly from this browser, or connect your Cloud Relay / Studio URL.';
+    let alertMessage = 'Set your broadcast title, flyer, and audio input below, then click Go Live Broadcast.';
     let strengthPct = 0;
 
     const hasStudioEndpoint = Boolean(deriveStatusEndpointUrl(streamUrl) || studioAudioState.relayBaseUrl);
@@ -1150,7 +1150,7 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
         level = isLive ? 'critical' : 'weak';
         badgeText = 'NOT RECEIVING AUDIO DATA';
         alertTitle = 'Relay Online — Waiting for Audio Input';
-        alertMessage = 'Select your Mic/Mixer below and click Go Live from Browser Studio (or connect BUTT encoder).';
+        alertMessage = 'Select your Mic/Mixer below and click Go Live Broadcast.';
         strengthPct = 20;
     } else {
         strengthPct = 100;
