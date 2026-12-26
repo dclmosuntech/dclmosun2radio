@@ -701,17 +701,33 @@ function switchAdminTask(task, options = {}) {
     const canvas = document.getElementById('admin-workspace-canvas');
     if (!canvas) return;
 
-    if (task === 'dashboard') renderDashboardWorkspace(canvas);
-    else if (task === 'video') renderVideoWorkspace(canvas);
-    else if (task === 'audio') renderAudioWorkspace(canvas, options);
-    else if (task === 'offline') renderOfflineWorkspace(canvas);
-    else if (task === 'chat') renderChatWorkspace(canvas);
-    else if (task === 'carousel') renderCarouselWorkspace(canvas);
-    else if (task === 'radio') renderRadioWorkspace(canvas);
-    else if (task === 'workforce') renderWorkforceWorkspace(canvas);
-    else if (task === 'cells') renderCellsWorkspace(canvas);
-    else if (task === 'support') renderSupportWorkspace(canvas);
-    else if (task === 'giving') renderGivingWorkspace(canvas);
+    try {
+        if (task === 'dashboard') renderDashboardWorkspace(canvas);
+        else if (task === 'video') renderVideoWorkspace(canvas);
+        else if (task === 'audio') renderAudioWorkspace(canvas, options);
+        else if (task === 'offline') renderOfflineWorkspace(canvas);
+        else if (task === 'chat') renderChatWorkspace(canvas);
+        else if (task === 'carousel') renderCarouselWorkspace(canvas);
+        else if (task === 'radio') renderRadioWorkspace(canvas);
+        else if (task === 'workforce') renderWorkforceWorkspace(canvas);
+        else if (task === 'cells') renderCellsWorkspace(canvas);
+        else if (task === 'support') renderSupportWorkspace(canvas);
+        else if (task === 'giving') renderGivingWorkspace(canvas);
+    } catch (err) {
+        console.error(`[AdminConsole] Failed rendering workspace "${task}":`, err);
+        canvas.innerHTML = `
+            ${renderSubHeader('Workspace Render Issue', 'Something unexpected interrupted loading this panel.', '')}
+            <div class="hq-card" style="max-width:620px;">
+                <div class="wave-inline-alert error" style="display:block; margin-bottom:12px;">
+                    ${escapeHtml(err?.message || 'Unable to load workspace.')}
+                </div>
+                <button type="button" id="retry-workspace-btn" class="btn-pill-teal">
+                    <i class="fa-solid fa-rotate-right"></i> Retry Section
+                </button>
+            </div>
+        `;
+        document.getElementById('retry-workspace-btn')?.addEventListener('click', () => switchAdminTask(task, options));
+    }
 }
 
 // ── Helper: Real Dynamic Calendar Grid ──
@@ -2381,7 +2397,7 @@ function renderAudioWorkspace(canvas, options = {}) {
 
             <div class="hq-guide-box">
                 <div style="font-weight:700;"><i class="fa-solid fa-sliders"></i> Multi-Device &amp; Studio Workflow</div>
-                <div><strong>1. Direct Browser Studio (Recommended):</strong> Paste your Render Relay URL once, select your Mic / USB Mixer / vMix Virtual Cable above, dial in EQ &amp; Master Volume, and click <b>Go Live from Browser Studio</b> — zero `.bat` files required on any computer.</div>
+                <div><strong>1. Direct Browser Studio (Recommended):</strong> Paste your Render Relay URL once, select your Mic / USB Mixer / vMix Virtual Cable above, dial in EQ &amp; Master Volume, and click <b>Go Live from Browser Studio</b> — zero <code>.bat</code> files required on any computer.</div>
                 <div><strong>2. Local Studio PC Backup (START_RADIO_STUDIO.bat):</strong> Still works anytime if you prefer desktop BUTT + Icecast + Cloudflare Tunnel.</div>
                 <div><strong>3. Zero-Drop Title &amp; Banner Edits:</strong> Use <b>Edit Title</b>, <b>Upload Flyer</b>, and <b>Update Title &amp; Banner Only</b> while live to swap program artwork/titles without disconnecting listeners.</div>
             </div>

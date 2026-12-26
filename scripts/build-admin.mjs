@@ -33,6 +33,24 @@ async function buildStandaloneAdmin() {
     cleanUrls: true,
     headers: [
       {
+        source: '/',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'no-cache, no-store, must-revalidate',
+          },
+        ],
+      },
+      {
+        source: '/index.html',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'no-cache, no-store, must-revalidate',
+          },
+        ],
+      },
+      {
         source: '/assets/(.*)',
         headers: [
           {
