@@ -101,6 +101,11 @@ export const studioAudioState = {
     ingestWs: null,
     ingestAuthConfig: null,
     ingestReconnectTimer: null,
+    ingestReconnectAttempts: 0,
+    ingestOutageQueue: [],
+    ingestOutageQueueBytes: 0,
+    ingestFlushQueue: null,
+    monitorWatchdogTimer: null,
     mediaRecorder: null,
     recChunks: []
 };
@@ -203,7 +208,12 @@ function ensureSharedDspGraph() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return false;
 
-    const ctx = new AudioCtx({ sampleRate: 44100 });
+    let ctx;
+    try {
+        ctx = new AudioCtx({ sampleRate: 44100, latencyHint: 'balanced' });
+    } catch (_) {
+        ctx = new AudioCtx({ sampleRate: 44100 });
+    }
     const dspInput = ctx.createGain();
     dspInput.gain.value = 1.0;
 
@@ -643,24 +653,31 @@ function openIngestWebSocket({ ingestWsUrl, adminAuth, sampleRate, bitrateKbps, 
             if (studioAudioState.ingestWs === ws) {
                 studioAudioState.ingestWs = null;
             }
-            // Unexpected drop while broadcast is active -> auto-reconnect within relay's 8s grace window
+            // Unexpected drop while broadcast is active -> fast progressive reconnect within relay's 10s grace window
             if (studioAudioState.broadcastActive && ev.code !== 1000) {
                 studioAudioState.broadcastStatusText = 'Network blip — reconnecting studio stream...';
                 if (onUiSync) onUiSync();
                 if (studioAudioState.ingestReconnectTimer) clearTimeout(studioAudioState.ingestReconnectTimer);
+                const attempt = studioAudioState.ingestReconnectAttempts || 0;
+                const retryDelayMs = attempt === 0 ? 450 : (attempt === 1 ? 950 : 1600);
+                studioAudioState.ingestReconnectAttempts = Math.min(8, attempt + 1);
                 studioAudioState.ingestReconnectTimer = setTimeout(async () => {
                     if (!studioAudioState.broadcastActive || !studioAudioState.ingestAuthConfig) return;
                     try {
                         const freshWs = await openIngestWebSocket(studioAudioState.ingestAuthConfig);
                         studioAudioState.ingestWs = freshWs;
+                        studioAudioState.ingestReconnectAttempts = 0;
                         studioAudioState.broadcastStatusText = 'LIVE FROM BROWSER STUDIO';
                         studioAudioState.broadcastError = '';
+                        if (typeof studioAudioState.ingestFlushQueue === 'function') {
+                            studioAudioState.ingestFlushQueue();
+                        }
                         if (onUiSync) onUiSync();
                     } catch (reErr) {
                         studioAudioState.broadcastError = `Reconnecting: ${reErr.message}`;
                         if (onUiSync) onUiSync();
                     }
-                }, 1800);
+                }, retryDelayMs);
             }
         };
 
@@ -722,19 +739,108 @@ export async function startBrowserBroadcast({
         const ws = await openIngestWebSocket(ingestConfig);
         studioAudioState.ingestWs = ws;
 
-        // 4. Start Master DSP -> MP3 Web Worker -> WebSocket stream
+        // 4. Start Master DSP -> MP3 Web Worker -> Batched Zero-Drop WebSocket Uplink
         studioAudioState.broadcastActive = true;
         studioAudioState.broadcastConnecting = false;
         studioAudioState.broadcastBytesSent = 0;
         studioAudioState.broadcastStartedAt = Date.now();
+        studioAudioState.ingestReconnectAttempts = 0;
+        studioAudioState.ingestOutageQueue = [];
+        studioAudioState.ingestOutageQueueBytes = 0;
         studioAudioState.broadcastStatusText = 'LIVE FROM BROWSER STUDIO';
         applySoundSettingsToGraph();
 
-        await attachPcmTapAndEncoder(studioAudioState.broadcastBitrateKbps, (mp3ArrayBuffer) => {
+        const MAX_OUTAGE_QUEUE_BYTES = 16384; // ~2.7s outage cushion at 48 kbps
+        const MAX_WS_SEND_BACKLOG = 20480;    // ~3.4s TCP send cushion before trimming drift
+        const SEVERE_WS_CONGESTION = 40960;   // Recycle stalled TCP upload socket
+        let frameAcc = [];
+        let frameAccBytes = 0;
+        let flushTimer = null;
+        let congestionHighSince = 0;
+
+        const pushToOutageQueue = (u8) => {
+            studioAudioState.ingestOutageQueue.push(u8);
+            studioAudioState.ingestOutageQueueBytes += u8.byteLength;
+            while (studioAudioState.ingestOutageQueueBytes > MAX_OUTAGE_QUEUE_BYTES && studioAudioState.ingestOutageQueue.length > 1) {
+                const dropped = studioAudioState.ingestOutageQueue.shift();
+                studioAudioState.ingestOutageQueueBytes -= dropped.byteLength;
+            }
+        };
+
+        const drainOutageQueue = () => {
             const sock = studioAudioState.ingestWs;
-            if (studioAudioState.broadcastActive && sock && sock.readyState === 1) {
-                sock.send(mp3ArrayBuffer);
-                studioAudioState.broadcastBytesSent += mp3ArrayBuffer.byteLength;
+            if (!studioAudioState.broadcastActive || !sock || sock.readyState !== 1) return;
+            while (studioAudioState.ingestOutageQueue.length > 0 && sock.bufferedAmount < MAX_WS_SEND_BACKLOG) {
+                const nextBuf = studioAudioState.ingestOutageQueue.shift();
+                studioAudioState.ingestOutageQueueBytes -= nextBuf.byteLength;
+                sock.send(nextBuf);
+                studioAudioState.broadcastBytesSent += nextBuf.byteLength;
+            }
+        };
+
+        const flushFrameBatch = () => {
+            if (flushTimer) {
+                clearTimeout(flushTimer);
+                flushTimer = null;
+            }
+            if (frameAcc.length === 0) return;
+            let payload;
+            if (frameAcc.length === 1) {
+                payload = frameAcc[0];
+            } else {
+                payload = new Uint8Array(frameAccBytes);
+                let offset = 0;
+                for (const part of frameAcc) {
+                    payload.set(part, offset);
+                    offset += part.byteLength;
+                }
+            }
+            frameAcc = [];
+            frameAccBytes = 0;
+
+            const sock = studioAudioState.ingestWs;
+            if (!studioAudioState.broadcastActive) return;
+
+            if (sock && sock.readyState === 1) {
+                if (sock.bufferedAmount > SEVERE_WS_CONGESTION) {
+                    if (!congestionHighSince) congestionHighSince = Date.now();
+                    if (Date.now() - congestionHighSince > 3500) {
+                        congestionHighSince = 0;
+                        pushToOutageQueue(payload);
+                        try { sock.close(4009, 'Reset congested uplink'); } catch (_) {}
+                        return;
+                    }
+                } else {
+                    congestionHighSince = 0;
+                }
+
+                drainOutageQueue();
+                if (sock.bufferedAmount < MAX_WS_SEND_BACKLOG && studioAudioState.ingestOutageQueue.length === 0) {
+                    sock.send(payload);
+                    studioAudioState.broadcastBytesSent += payload.byteLength;
+                } else {
+                    pushToOutageQueue(payload);
+                }
+            } else {
+                pushToOutageQueue(payload);
+            }
+        };
+
+        studioAudioState.ingestFlushQueue = () => {
+            flushFrameBatch();
+            drainOutageQueue();
+        };
+
+        await attachPcmTapAndEncoder(studioAudioState.broadcastBitrateKbps, (mp3ArrayBuffer) => {
+            if (!studioAudioState.broadcastActive) return;
+            const part = new Uint8Array(mp3ArrayBuffer);
+            if (!part.byteLength) return;
+            frameAcc.push(part);
+            frameAccBytes += part.byteLength;
+            if (frameAcc.length >= 3 || frameAccBytes >= 512) {
+                flushFrameBatch();
+            } else if (!flushTimer) {
+                flushTimer = setTimeout(flushFrameBatch, 85);
             }
         });
 
@@ -762,6 +868,10 @@ export function stopBrowserBroadcast(onUiSync, { keepInputTest = false } = {}) {
     studioAudioState.broadcastActive = false;
     studioAudioState.broadcastConnecting = false;
     studioAudioState.ingestAuthConfig = null;
+    studioAudioState.ingestReconnectAttempts = 0;
+    studioAudioState.ingestOutageQueue = [];
+    studioAudioState.ingestOutageQueueBytes = 0;
+    studioAudioState.ingestFlushQueue = null;
 
     if (studioAudioState.mp3Worker) {
         try {
@@ -859,10 +969,48 @@ export async function startStudioMonitor(streamUrl, onUiSync) {
         }
         applySoundSettingsToGraph();
 
+        if ('preservesPitch' in el) el.preservesPitch = true;
+        el.playbackRate = 1.0;
+
         await el.play();
         studioAudioState.monitorActive = true;
         studioAudioState.monitorLoading = false;
         studioAudioState.monitorStatusText = 'Local Monitor Active';
+
+        if (studioAudioState.monitorWatchdogTimer) {
+            clearInterval(studioAudioState.monitorWatchdogTimer);
+        }
+        let stallSince = 0;
+        studioAudioState.monitorWatchdogTimer = setInterval(() => {
+            if (!studioAudioState.monitorActive || studioAudioState.corsFallbackActive) return;
+            const player = studioAudioState.audioEl;
+            if (!player || player.paused) return;
+
+            if (player.buffered && player.buffered.length > 0) {
+                const ahead = player.buffered.end(player.buffered.length - 1) - (player.currentTime || 0);
+                if (ahead > 4.5) {
+                    player.playbackRate = 1.05;
+                } else if (ahead < 0.65 && player.readyState < 4) {
+                    player.playbackRate = 0.97;
+                } else if (player.playbackRate !== 1.0) {
+                    player.playbackRate = 1.0;
+                }
+            }
+
+            if (player.readyState < 3) {
+                if (!stallSince) stallSince = Date.now();
+                if (Date.now() - stallSince > 6500) {
+                    stallSince = Date.now();
+                    const s = targetUrl.includes('?') ? '&' : '?';
+                    player.src = `${targetUrl}${s}studio_mon=${Date.now()}`;
+                    player.load();
+                    player.play().catch(() => {});
+                }
+            } else {
+                stallSince = 0;
+            }
+        }, 700);
+
         if (onUiSync) onUiSync();
         return true;
     } catch (err) {
@@ -902,6 +1050,10 @@ export async function startStudioMonitor(streamUrl, onUiSync) {
 }
 
 export function stopStudioMonitor(onUiSync) {
+    if (studioAudioState.monitorWatchdogTimer) {
+        clearInterval(studioAudioState.monitorWatchdogTimer);
+        studioAudioState.monitorWatchdogTimer = null;
+    }
     if (studioAudioState.audioEl) {
         try {
             studioAudioState.audioEl.pause();

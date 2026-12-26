@@ -735,18 +735,25 @@ window._liveAudioEngine = {
     wsFallbackTimer: null,
     latencyTimer: null,
     lastByteAt: 0,
+    jitterScoreMs: 150,
+    stutterBoostMs: 0,
+    wsReconnectAttempt: 0,
     destroyed: false
 };
 
 function supportsStudioWsStream(httpUrl) {
     if (!httpUrl || typeof httpUrl !== 'string') return false;
     const lower = httpUrl.toLowerCase();
-    return lower.includes('.trycloudflare.com') ||
+    return lower.includes('.onrender.com') ||
+           lower.includes('.railway.app') ||
+           lower.includes('.fly.dev') ||
+           lower.includes('.trycloudflare.com') ||
            lower.includes('.lhr.life') ||
            lower.includes(':8001') ||
            lower.includes(':8000') ||
            lower.includes('localhost') ||
            lower.includes('127.0.0.1') ||
+           /\/live(\/|$)/i.test(lower) ||
            Boolean(window._liveAudioSettings?.wsUrl);
 }
 
@@ -852,6 +859,16 @@ function getPlayerBufferedAheadSec(player) {
     return Math.max(0, player.buffered.end(player.buffered.length - 1) - nowTime);
 }
 
+function setPitchPreservedRate(player, rate) {
+    if (!player) return;
+    if ('preservesPitch' in player) player.preservesPitch = true;
+    else if ('mozPreservesPitch' in player) player.mozPreservesPitch = true;
+    else if ('webkitPreservesPitch' in player) player.webkitPreservesPitch = true;
+    if (Math.abs((player.playbackRate || 1) - rate) > 0.005) {
+        player.playbackRate = rate;
+    }
+}
+
 function applyLiveAdaptiveRateLock(player, isWsMse) {
     if (!player || player.paused || !window.isAudioPlaying) return;
     const ahead = getPlayerBufferedAheadSec(player);
@@ -859,29 +876,36 @@ function applyLiveAdaptiveRateLock(player, isWsMse) {
 
     const engine = window._liveAudioEngine;
     const canSnapSeek = isWsMse || (engine?.mode === 'hls' && !_radioHlsInstance);
+    const effectiveJitterMs = Math.min(2400, (engine?.jitterScoreMs || 150) + (engine?.stutterBoostMs || 0));
+
+    // Adaptive cushion: tight (~0.6s-1.2s) on stable connections, expands cleanly (~1.6s-2.4s) during jitter
+    const targetLowSec = Math.min(1.85, Math.max(0.55, 0.45 + effectiveJitterMs / 1600));
+    const targetIdealSec = targetLowSec + 0.55;
+    const snapCeilingSec = Math.max(4.5, targetIdealSec + 3.0);
 
     if (canSnapSeek) {
-        // Resilient live-edge lock: keep a healthy 1.6s-6.5s cellular jitter buffer before snapping
-        if (ahead > 6.5 && player.buffered && player.buffered.length > 0) {
+        if (ahead > snapCeilingSec && player.buffered && player.buffered.length > 0) {
             try {
                 const bufEnd = player.buffered.end(player.buffered.length - 1);
-                player.currentTime = Math.max(0, bufEnd - 1.6);
-                player.playbackRate = 1.0;
+                player.currentTime = Math.max(0, bufEnd - targetIdealSec);
+                setPitchPreservedRate(player, 1.0);
                 return;
             } catch (e) {}
         }
-        if (ahead > 3.2) {
-            player.playbackRate = 1.04;
-        } else if (ahead > 2.2) {
-            player.playbackRate = 1.02;
-        } else if (ahead < 0.4 && player.readyState < 4) {
-            player.playbackRate = 0.98;
-        } else if (player.playbackRate !== 1.0) {
-            player.playbackRate = 1.0;
+        if (ahead > targetIdealSec + 1.5) {
+            setPitchPreservedRate(player, 1.06);
+        } else if (ahead > targetIdealSec + 0.65) {
+            setPitchPreservedRate(player, 1.03);
+        } else if (ahead < targetLowSec * 0.72) {
+            setPitchPreservedRate(player, 0.96);
+        } else if (ahead < targetLowSec) {
+            setPitchPreservedRate(player, 0.98);
+        } else {
+            setPitchPreservedRate(player, 1.0);
         }
     } else {
-        // Progressive HTTP /live lag protection with low-network tolerance: avoid premature resets on cellular jitter
-        if (ahead > 10.5) {
+        // Progressive HTTP fallback tolerance: smooth glide during cellular spikes, catch up gradually
+        if (ahead > Math.max(9.0, snapCeilingSec + 3.5)) {
             player._httpLagTicks = (player._httpLagTicks || 0) + 1;
             if (player._httpLagTicks >= 5 && engine?.httpUrl) {
                 player._httpLagTicks = 0;
@@ -894,14 +918,14 @@ function applyLiveAdaptiveRateLock(player, isWsMse) {
             player._httpLagTicks = 0;
         }
 
-        if (ahead > 4.5) {
-            player.playbackRate = 1.06;
-        } else if (ahead > 2.6) {
-            player.playbackRate = 1.03;
-        } else if (ahead < 0.4 && player.readyState < 4) {
-            player.playbackRate = 0.98;
-        } else if (player.playbackRate !== 1.0) {
-            player.playbackRate = 1.0;
+        if (ahead > targetIdealSec + 2.4) {
+            setPitchPreservedRate(player, 1.06);
+        } else if (ahead > targetIdealSec + 1.0) {
+            setPitchPreservedRate(player, 1.03);
+        } else if (ahead < targetLowSec * 0.85) {
+            setPitchPreservedRate(player, 0.96);
+        } else {
+            setPitchPreservedRate(player, 1.0);
         }
     }
 }
@@ -1008,9 +1032,12 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
     engine.httpUrl = cleanUrl;
     engine.wsUrl = wsUrl;
     engine.lastByteAt = Date.now();
+    engine.jitterScoreMs = 150;
+    engine.stutterBoostMs = 0;
+    engine.wsReconnectAttempt = 0;
 
     delete player.pendingSeekTime;
-    player.playbackRate = 1.0;
+    setPitchPreservedRate(player, 1.0);
 
     const mediaSource = new MediaSource();
     const mseObjectUrl = URL.createObjectURL(mediaSource);
@@ -1113,8 +1140,18 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
             if (engine.destroyed || engine.ws !== ws) return;
             if (typeof event.data === 'string') return; // Metadata JSON frame
 
+            const now = Date.now();
+            if (engine.hasReceivedAudio && engine.lastByteAt) {
+                const gapMs = Math.max(0, now - engine.lastByteAt);
+                if (gapMs > 180) {
+                    engine.jitterScoreMs = Math.max((engine.jitterScoreMs || 150) * 0.85, Math.min(2200, gapMs));
+                } else {
+                    engine.jitterScoreMs = Math.max(120, (engine.jitterScoreMs || 150) * 0.96);
+                }
+            }
             engine.hasReceivedAudio = true;
-            engine.lastByteAt = Date.now();
+            engine.wsReconnectAttempt = 0;
+            engine.lastByteAt = now;
             if (engine.wsFallbackTimer) {
                 clearTimeout(engine.wsFallbackTimer);
                 engine.wsFallbackTimer = null;
@@ -1128,7 +1165,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
 
             if (!startedPlayback && window.isAudioPlaying) {
                 const ahead = getPlayerBufferedAheadSec(player);
-                if (ahead !== null && ahead >= 0.20) {
+                if (ahead !== null && ahead >= 0.14) {
                     startedPlayback = true;
                     player.play().catch(err => {
                         console.warn("[Live Engine] MSE play waiting for interaction:", err);
@@ -1148,11 +1185,15 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
             }
             // SourceBuffer cushion keeps playing smoothly while WS silently reconnects!
             if (window.isAudioPlaying && !engine.wsReconnectTimer) {
-                console.log("[Live Engine] WS dropped cleanly — silently reconnecting while audio buffer plays...");
+                const attempt = engine.wsReconnectAttempt || 0;
+                const retryDelayMs = attempt === 0 ? 280 : (attempt === 1 ? 650 : 1300);
+                engine.wsReconnectAttempt = Math.min(6, attempt + 1);
+                engine.stutterBoostMs = Math.min(1200, (engine.stutterBoostMs || 0) + 350);
+                console.log(`[Live Engine] WS dropped (${ev.code}) — silently reconnecting in ${retryDelayMs}ms while buffer plays...`);
                 engine.wsReconnectTimer = setTimeout(() => {
                     engine.wsReconnectTimer = null;
                     connectWs();
-                }, 700);
+                }, retryDelayMs);
             }
         };
 
@@ -1172,7 +1213,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
             sb.addEventListener('updateend', () => {
                 if (!startedPlayback && window.isAudioPlaying) {
                     const ahead = getPlayerBufferedAheadSec(player);
-                    if (ahead !== null && ahead >= 0.20) {
+                    if (ahead !== null && ahead >= 0.14) {
                         startedPlayback = true;
                         player.play().catch((err) => {
                             console.warn("[Live Engine] MSE play waiting for interaction:", err);
@@ -1199,11 +1240,16 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
     engine.latencyTimer = setInterval(() => {
         if (engine.destroyed || !window.isAudioPlaying || player.paused) return;
 
+        if (engine.stutterBoostMs > 0) {
+            engine.stutterBoostMs = Math.max(0, engine.stutterBoostMs - 45);
+        }
+
         applyLiveAdaptiveRateLock(player, true);
 
-        // Detect stalled silent WS TCP socket quickly and silently cycle it
-        if (engine.hasReceivedAudio && (Date.now() - engine.lastByteAt) > 3500 && !engine.wsReconnectTimer) {
-            console.warn("[Live Engine] No audio bytes received for 3.5s — cycling WS connection without stopping playback...");
+        // Detect stalled silent WS TCP socket cleanly without resetting buffered playback
+        if (engine.hasReceivedAudio && (Date.now() - engine.lastByteAt) > 5000 && !engine.wsReconnectTimer) {
+            console.warn("[Live Engine] No audio bytes received for 5.0s — silently cycling WS connection without stopping playback...");
+            engine.stutterBoostMs = Math.min(1200, (engine.stutterBoostMs || 0) + 400);
             engine.lastByteAt = Date.now();
             connectWs();
         }
@@ -1442,14 +1488,7 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
 
             if (appleDevice && studioHlsUrl && player.canPlayType('application/vnd.apple.mpegurl')) {
                 startStudioHlsLive(player, cleanUrl, studioHlsUrl);
-            } else if (preferProgressiveOnMobile) {
-                if (window._preferMobileHlsLive && studioHlsUrl && typeof Hls !== 'undefined' && Hls.isSupported()) {
-                    startStudioHlsLive(player, cleanUrl, studioHlsUrl);
-                } else {
-                    // Direct progressive HTTP preserves single-tap gesture and uses mobile hardware decoder reliably
-                    startHttpProgressiveLive(player, cleanUrl);
-                }
-            } else if (canUseMse && wsUrl) {
+            } else if (canUseMse && wsUrl && !window._preferMobileHttpFallback) {
                 startWsMseLive(player, cleanUrl, wsUrl);
             } else if (studioHlsUrl && ((typeof Hls !== 'undefined' && Hls.isSupported()) || player.canPlayType('application/vnd.apple.mpegurl'))) {
                 startStudioHlsLive(player, cleanUrl, studioHlsUrl);
@@ -1458,16 +1497,16 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
             }
 
             // Live lock retry guard: NEVER fall back to 24/7 radio while Admin keeps live_audio.isLive === true.
-            // If slow/offline network stalls playback for >12s, keep LIVE status and cycle resilient HLS/HTTP reconnects.
+            // If slow/offline network stalls playback for >10s, keep LIVE status and cycle resilient WS/HLS/HTTP reconnects.
             window._liveFailoverCheckTimer = setTimeout(() => {
                 window._liveFailoverCheckTimer = null;
                 if (!window.isAudioPlaying || window._userPausedRadio || window.currentPlaybackMode !== 'live') return;
                 if (window._liveAudioSettings?.isLive !== true) return;
                 const ahead = getPlayerBufferedAheadSec(player);
                 if ((player.paused || player.readyState < 2) && (ahead === null || ahead < 0.05)) {
-                    console.warn("[Live Engine] Live signal stalled (>12s) — staying on LIVE mode and reconnecting cleanly...");
+                    console.warn("[Live Engine] Live signal stalled (>10s) — staying on LIVE mode and cycling transport cleanly...");
                     if (studioHlsUrl && preferProgressiveOnMobile) {
-                        window._preferMobileHlsLive = !window._preferMobileHlsLive;
+                        window._preferMobileHttpFallback = !window._preferMobileHttpFallback;
                     }
                     const bannerEl = document.getElementById("radio-live-status-banner");
                     const bannerSpan = bannerEl?.querySelector("span");
@@ -1476,7 +1515,7 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
                     window._forceLiveReconnect = true;
                     window.syncPlayerWithGlobalBroadcast?.(true);
                 }
-            }, 12000);
+            }, 10000);
         } else {
             console.log("[Live Engine] Retaining active low-latency live audio stream.");
         }
@@ -2975,11 +3014,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
         globalPlayer.addEventListener("waiting", () => {
             console.log("[Audio Engine] Buffering incoming audio stream frames...");
+            if (window._liveAudioEngine?.active) {
+                window._liveAudioEngine.stutterBoostMs = Math.min(1200, (window._liveAudioEngine.stutterBoostMs || 0) + 450);
+            }
             triggerLiveStallRecoveryIfNeeded();
         });
 
         globalPlayer.addEventListener("stalled", () => {
             console.warn("[Audio Engine] Stream stalled (low network throughput). Waiting for buffer fill...");
+            if (window._liveAudioEngine?.active) {
+                window._liveAudioEngine.stutterBoostMs = Math.min(1200, (window._liveAudioEngine.stutterBoostMs || 0) + 450);
+            }
             triggerLiveStallRecoveryIfNeeded();
         });
 

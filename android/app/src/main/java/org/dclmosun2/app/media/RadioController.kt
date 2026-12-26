@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -66,7 +67,7 @@ class RadioController(
     @Volatile private var playbackGeneration: Long = 0L
     private var pendingPlaybackAction: (() -> Unit)? = null
     @Volatile private var liveRetryCount: Int = 0
-    @Volatile private var preferHlsOnRetry: Boolean = false
+    @Volatile private var liveTransportTier: Int = 0 // 0=WS(/ws-live), 1=HTTP(/live), 2=HLS(/live.m3u8)
 
     private var progressJob: Job? = null
     private var trackResolveJob: Job? = null
@@ -148,7 +149,7 @@ class RadioController(
         if (autoSwitchIfListening && !userManuallyPaused && currentState.activeSession && inBroadcastMode) {
             if (nowLive && (!wasLive || prevUrl != settings.audioUrl || currentState.mode != PlaybackMode.LIVE)) {
                 liveRetryCount = 0
-                preferHlsOnRetry = false
+                liveTransportTier = 0
                 playRadioOrLive(forceLiveReconnect = true)
                 return
             } else if (!nowLive && wasLive && currentState.mode == PlaybackMode.LIVE) {
@@ -165,7 +166,7 @@ class RadioController(
     fun handleForceEndLive() {
         liveSettings = LiveAudioSettings(isLive = false)
         liveRetryCount = 0
-        preferHlsOnRetry = false
+        liveTransportTier = 0
         liveRetryJob?.cancel()
         liveWatchdogJob?.cancel()
         val currentState = _playerState.value
@@ -182,17 +183,49 @@ class RadioController(
         return liveSettings.isLive && liveSettings.audioUrl.trim().isNotEmpty()
     }
 
+    private fun isStudioRelayUrl(httpUrl: String): Boolean {
+        return try {
+            val u = Uri.parse(httpUrl)
+            val host = u.host.orEmpty()
+            val path = u.path.orEmpty()
+            host.contains("onrender.com", true) ||
+                host.contains("railway.app", true) ||
+                host.contains("fly.dev", true) ||
+                host.contains("trycloudflare.com", true) ||
+                host.contains("serveousercontent.com", true) ||
+                host.contains("loca.lt", true) ||
+                path.endsWith("/live", true) ||
+                path.endsWith("/live/", true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun deriveLiveWsUrl(httpUrl: String): String? {
+        val explicitWs = liveSettings.wsUrl.trim()
+        if (explicitWs.startsWith("ws://", true) || explicitWs.startsWith("wss://", true)) {
+            return explicitWs
+        }
+        return try {
+            if (!isStudioRelayUrl(httpUrl)) return null
+            val u = Uri.parse(httpUrl)
+            val wsScheme = if (u.scheme.equals("https", true)) "wss" else "ws"
+            Uri.Builder()
+                .scheme(wsScheme)
+                .encodedAuthority(u.encodedAuthority)
+                .path("/ws-live")
+                .build()
+                .toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun deriveStudioHlsUrl(httpUrl: String): String? {
         return try {
             val u = Uri.parse(httpUrl)
-            val host = u.host ?: return null
             val path = u.path.orEmpty()
-            val isStudioRelay = host.contains("trycloudflare.com", true) ||
-                host.contains("serveousercontent.com", true) ||
-                host.contains("loca.lt", true) ||
-                path.endsWith("/live") ||
-                path.endsWith("/live/")
-            if (!isStudioRelay || path.endsWith(".m3u8")) return null
+            if (!isStudioRelayUrl(httpUrl) || path.endsWith(".m3u8", true)) return null
             Uri.Builder()
                 .scheme(u.scheme ?: "https")
                 .encodedAuthority(u.encodedAuthority)
@@ -272,12 +305,18 @@ class RadioController(
         liveRetryJob?.cancel()
         if (forceLiveReconnect) {
             liveRetryCount = 0
+            liveTransportTier = 0
         }
         val online = isLiveEffectivelyOnline()
         if (online) {
             val primaryUrl = repo.normalizeDirectMediaUrl(liveSettings.audioUrl)
+            val wsUrl = deriveLiveWsUrl(primaryUrl)
             val hlsUrl = deriveStudioHlsUrl(primaryUrl)
-            val chosenUrl = if (preferHlsOnRetry && !hlsUrl.isNullOrBlank()) hlsUrl else primaryUrl
+            val chosenUrl = when (liveTransportTier) {
+                0 -> wsUrl ?: primaryUrl
+                2 -> hlsUrl ?: primaryUrl
+                else -> primaryUrl
+            }
             val title = liveSettings.title.ifBlank { "DCLM OSUN II LIVE BROADCAST" }.uppercase()
             val speaker = liveSettings.speaker.ifBlank { "Osun State HQ Pulpit" }
             playUriInternal(
@@ -429,17 +468,21 @@ class RadioController(
 
         if (uriString.contains(".m3u8", ignoreCase = true)) {
             itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        } else if (isLiveStream || uriString.startsWith("ws://", true) || uriString.startsWith("wss://", true)) {
+            itemBuilder.setMimeType(MimeTypes.AUDIO_MPEG)
         }
 
         if (isLiveStream) {
             itemBuilder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(4500L)
-                    .setMaxOffsetMs(12000L)
-                    .setMinPlaybackSpeed(0.98f)
-                    .setMaxPlaybackSpeed(1.03f)
+                    .setTargetOffsetMs(2000L)
+                    .setMaxOffsetMs(8000L)
+                    .setMinPlaybackSpeed(0.97f)
+                    .setMaxPlaybackSpeed(1.04f)
                     .build()
             )
+        } else {
+            ctrl.playbackParameters = PlaybackParameters.DEFAULT
         }
 
         ctrl.setMediaItem(itemBuilder.build(), seekMs.coerceAtLeast(0L))
@@ -629,7 +672,7 @@ class RadioController(
     private fun startLiveWatchdog() {
         liveWatchdogJob?.cancel()
         liveWatchdogJob = scope.launch {
-            delay(10_000)
+            delay(7_000)
             val ctrl = mediaController ?: return@launch
             if (_playerState.value.mode == PlaybackMode.LIVE &&
                 _playerState.value.activeSession &&
@@ -637,7 +680,7 @@ class RadioController(
                 !ctrl.isPlaying &&
                 isLiveEffectivelyOnline()
             ) {
-                scheduleLiveReconnect("Slow network detected — switching to resilient live buffer...")
+                scheduleLiveReconnect("Slow network detected — switching to resilient live transport...")
             }
         }
     }
@@ -647,17 +690,21 @@ class RadioController(
         liveWatchdogJob?.cancel()
         liveRetryJob?.cancel()
 
-        // Alternate between progressive HTTP (/live) and finite-segment HLS (/live.m3u8) on retries
-        val hlsAvailable = deriveStudioHlsUrl(repo.normalizeDirectMediaUrl(liveSettings.audioUrl)) != null
-        if (hlsAvailable) {
-            preferHlsOnRetry = !preferHlsOnRetry
+        val primaryUrl = repo.normalizeDirectMediaUrl(liveSettings.audioUrl)
+        val hasWs = deriveLiveWsUrl(primaryUrl) != null
+        val hasHls = deriveStudioHlsUrl(primaryUrl) != null
+        liveTransportTier = when {
+            liveTransportTier == 0 -> 1
+            liveTransportTier == 1 && hasHls -> 2
+            hasWs -> 0
+            else -> 1
         }
 
         val waitMs = when (liveRetryCount) {
-            0 -> 2000L
-            1 -> 3500L
-            2 -> 5000L
-            else -> 8000L
+            0 -> 700L
+            1 -> 1500L
+            2 -> 3000L
+            else -> 5000L
         }
         liveRetryCount = (liveRetryCount + 1).coerceAtMost(10)
 
@@ -686,12 +733,25 @@ class RadioController(
                 delay(1000)
                 val ctrl = mediaController
                 val cur = _playerState.value
-                if (ctrl != null && cur.activeSession && cur.mode != PlaybackMode.LIVE) {
-                    _playerState.update {
-                        it.copy(
-                            currentPositionMs = ctrl.currentPosition.coerceAtLeast(0L),
-                            durationMs = if (ctrl.duration > 0) ctrl.duration else it.durationMs
-                        )
+                if (ctrl != null && cur.activeSession) {
+                    if (cur.mode == PlaybackMode.LIVE && ctrl.isPlaying) {
+                        val aheadMs = (ctrl.bufferedPosition - ctrl.currentPosition).coerceAtLeast(0L)
+                        val targetSpeed = when {
+                            aheadMs < 550L -> 0.97f
+                            aheadMs > 4200L -> 1.05f
+                            aheadMs > 2600L -> 1.02f
+                            else -> 1.0f
+                        }
+                        if (kotlin.math.abs(ctrl.playbackParameters.speed - targetSpeed) > 0.005f) {
+                            ctrl.playbackParameters = PlaybackParameters(targetSpeed, 1.0f)
+                        }
+                    } else if (cur.mode != PlaybackMode.LIVE) {
+                        _playerState.update {
+                            it.copy(
+                                currentPositionMs = ctrl.currentPosition.coerceAtLeast(0L),
+                                durationMs = if (ctrl.duration > 0) ctrl.duration else it.durationMs
+                            )
+                        }
                     }
                 }
             }

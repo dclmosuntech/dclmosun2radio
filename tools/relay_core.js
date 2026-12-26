@@ -12,10 +12,10 @@ import { HlsAudioSegmenter } from './hls_muxer.js';
 const DEFAULT_SUPABASE_URL = 'https://tllrbrrvhslwcqioguxy.supabase.co';
 const DEFAULT_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbHJicnJ2aHNsd2NxaW9ndXh5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzODY0MzgsImV4cCI6MjA5Njk2MjQzOH0.qSPUCzF-sSEpDQhxrlR6oE0aHk9r9gbKI27B9NsCxCE';
 
-const HTTP_BURST_BYTES = 24576;
-const WS_BURST_BYTES = 6144;
-const MAX_HTTP_BACKLOG = 262144;
-const MAX_WS_BACKLOG = 131072;
+const HTTP_BURST_BYTES = 6144;
+const WS_BURST_BYTES = 3584;
+const MAX_HTTP_BACKLOG = 98304;
+const MAX_WS_BACKLOG = 49152;
 const INGRESS_WINDOW_MS = 5000;
 const DROP_WINDOW_MS = 60000;
 
@@ -37,7 +37,7 @@ export function createBroadcastRelay({
     const mp3Parser = new Mp3FrameParser();
     const httpBurst = new FrameBurstRing(HTTP_BURST_BYTES);
     const wsBurst = new FrameBurstRing(WS_BURST_BYTES);
-    const hlsSegmenter = new HlsAudioSegmenter({ targetSec: 2.0, maxRetained: 24, playlistWindow: 5 });
+    const hlsSegmenter = new HlsAudioSegmenter({ targetSec: 1.0, maxRetained: 20, playlistWindow: 4 });
 
     let upstreamActive = false;
     let upstreamSource = 'standby'; // 'icecast' | 'browser-studio' | 'standby'
@@ -713,14 +713,14 @@ export function createBroadcastRelay({
             }
             if (explicitStop) return;
 
-            // Give 8s grace period so brief studio Wi-Fi/cellular blips don't drop listeners
+            // Give 10s grace period so brief studio Wi-Fi/cellular blips don't drop listeners
             ingestGraceTimer = setTimeout(() => {
                 ingestGraceTimer = null;
                 if (!activeIngestWs && upstreamSource === 'browser-studio') {
                     teardownUpstreamListeners('Browser Studio connection lost');
                     scheduleUpstreamConnect(1200);
                 }
-            }, 8000);
+            }, 10000);
         });
 
         ws.on('error', () => {

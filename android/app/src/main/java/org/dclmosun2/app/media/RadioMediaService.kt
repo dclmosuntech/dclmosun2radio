@@ -2,11 +2,15 @@ package org.dclmosun2.app.media
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -31,8 +35,9 @@ class RadioMediaService : MediaSessionService() {
         super.onCreate()
 
         val streamHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .pingInterval(10, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
@@ -40,22 +45,42 @@ class RadioMediaService : MediaSessionService() {
             .build()
 
         val okHttpFactory = OkHttpDataSource.Factory(streamHttpClient)
-            .setUserAgent("DCLM-Osun-II-Android/2.0")
-        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
+            .setUserAgent("DCLM-Osun-II-Android/2.2")
+        val httpAndLocalFactory = DefaultDataSource.Factory(this, okHttpFactory)
+        val wsDataSourceFactory = LiveWebSocketDataSource.Factory(streamHttpClient)
+        val routingDataSourceFactory = DataSource.Factory {
+            val standardDs = httpAndLocalFactory.createDataSource()
+            val wsDs = wsDataSourceFactory.createDataSource()
+            object : DataSource {
+                private var active: DataSource = standardDs
+                override fun addTransferListener(transferListener: TransferListener) {
+                    standardDs.addTransferListener(transferListener)
+                    wsDs.addTransferListener(transferListener)
+                }
+                override fun open(dataSpec: DataSpec): Long {
+                    val scheme = dataSpec.uri.scheme?.lowercase()
+                    active = if (scheme == "ws" || scheme == "wss") wsDs else standardDs
+                    return active.open(dataSpec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = active.read(buffer, offset, length)
+                override fun getUri(): Uri? = active.uri
+                override fun close() = active.close()
+            }
+        }
 
-        // Low-network resilient buffer profile: starts quickly (~1.5s) while maintaining a
-        // 4s-30s cushion so cellular packet jitter and 2G/3G drops do not stutter playback.
+        // Low-latency + resilient buffer profile: fast 0.7s live start with smooth 2.2s-14s cushion
+        // so cellular packet jitter never freezes playback or builds 30s+ delay.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 4000,
-                /* maxBufferMs = */ 30000,
-                /* bufferForPlaybackMs = */ 1500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3500
+                /* minBufferMs = */ 2200,
+                /* maxBufferMs = */ 14000,
+                /* bufferForPlaybackMs = */ 700,
+                /* bufferForPlaybackAfterRebufferMs = */ 1600
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(routingDataSourceFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
 
         val audioAttributes = AudioAttributes.Builder()

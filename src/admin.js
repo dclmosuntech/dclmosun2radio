@@ -1524,7 +1524,8 @@ function buildBrowserStudioCardHtml(studioMeta = {}) {
                 <div>
                     <label class="hq-label" for="studio-audio-bitrate">Upload Bitrate</label>
                     <select id="studio-audio-bitrate" class="hq-input">
-                        <option value="48" ${studioAudioState.broadcastBitrateKbps === 48 ? 'selected' : ''}>48 kbps Mono (Best for Low Networks)</option>
+                        <option value="32" ${studioAudioState.broadcastBitrateKbps === 32 ? 'selected' : ''}>32 kbps Mono (Ultra-Low / Weak Network)</option>
+                        <option value="48" ${studioAudioState.broadcastBitrateKbps === 48 ? 'selected' : ''}>48 kbps Mono (Best Low-Latency Balance)</option>
                         <option value="64" ${studioAudioState.broadcastBitrateKbps === 64 ? 'selected' : ''}>64 kbps Mono (Higher Crispness)</option>
                     </select>
                 </div>
