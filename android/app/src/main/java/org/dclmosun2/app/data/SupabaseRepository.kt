@@ -437,6 +437,12 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
         }
     }
 
+    private fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
+        if (!has(key) || isNull(key)) return fallback
+        val value = optString(key, fallback)
+        return if (value == "null") fallback else value
+    }
+
     private fun getPhoneFormats(rawPhone: String): List<String> {
         val cleaned = rawPhone.replace("[^+\\d]".toRegex(), "")
         val list = linkedSetOf(rawPhone.trim(), cleaned)
@@ -444,10 +450,16 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             val local = cleaned.substring(4)
             list.add("0$local")
             list.add(local)
+            list.add("234$local")
         } else if (cleaned.startsWith("0") && cleaned.length >= 10) {
             val bare = cleaned.substring(1)
             list.add("+234$bare")
             list.add("234$bare")
+            list.add(bare)
+        } else if (cleaned.length == 10 && !cleaned.startsWith("+")) {
+            list.add("+234$cleaned")
+            list.add("0$cleaned")
+            list.add("234$cleaned")
         }
         return list.filter { it.isNotBlank() }
     }
@@ -465,13 +477,13 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             }
             val d = arr.getJSONObject(0)
             val profile = UserProfile(
-                uid = d.optString("id"),
-                firstName = d.optString("first_name"),
-                lastName = d.optString("last_name"),
-                phone = d.optString("phone"),
-                region = d.optString("region"),
-                group = d.optString("group_name"),
-                profileImage = d.optString("profile_image"),
+                uid = d.optCleanString("id"),
+                firstName = d.optCleanString("first_name"),
+                lastName = d.optCleanString("last_name"),
+                phone = d.optCleanString("phone"),
+                region = d.optCleanString("region"),
+                group = d.optCleanString("group_name"),
+                profileImage = d.optCleanString("profile_image"),
                 isAdmin = d.optBoolean("is_admin", false),
                 isLoggedIn = true
             )
@@ -487,7 +499,8 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
         lastName: String,
         rawPhone: String,
         region: String,
-        group: String
+        group: String,
+        profileImageBase64: String = ""
     ): Result<UserProfile> = withContext(Dispatchers.IO) {
         try {
             val digits = rawPhone.replace("\\D".toRegex(), "")
@@ -498,6 +511,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 "+234$bare"
             }
             val uid = prefs.getOrCreateAnonUid()
+            val avatarPayload = profileImageBase64.trim().ifBlank { "/dclm logo.png" }
             val payload = JSONObject().apply {
                 put("id", uid)
                 put("first_name", firstName.trim())
@@ -505,7 +519,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 put("phone", normalizedPhone)
                 put("region", region.trim())
                 put("group_name", group.trim())
-                put("profile_image", "/dclm logo.png")
+                put("profile_image", avatarPayload)
                 put("is_admin", false)
                 put("role", "member")
             }
@@ -520,7 +534,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 phone = normalizedPhone,
                 region = region.trim(),
                 group = group.trim(),
-                profileImage = "/dclm logo.png",
+                profileImage = avatarPayload,
                 isAdmin = false,
                 isLoggedIn = true
             )
@@ -538,13 +552,13 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             if (arr.length() == 0) return@withContext null
             val d = arr.getJSONObject(0)
             val profile = UserProfile(
-                uid = d.optString("id", uid),
-                firstName = d.optString("first_name"),
-                lastName = d.optString("last_name"),
-                phone = d.optString("phone"),
-                region = d.optString("region"),
-                group = d.optString("group_name"),
-                profileImage = d.optString("profile_image"),
+                uid = d.optCleanString("id", uid),
+                firstName = d.optCleanString("first_name"),
+                lastName = d.optCleanString("last_name"),
+                phone = d.optCleanString("phone"),
+                region = d.optCleanString("region"),
+                group = d.optCleanString("group_name"),
+                profileImage = d.optCleanString("profile_image"),
                 isAdmin = d.optBoolean("is_admin", false),
                 isLoggedIn = true
             )

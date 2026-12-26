@@ -58,6 +58,9 @@ class RadioController(
     @Volatile private var liveUnreachableUntilMs: Long = 0L
     @Volatile private var hymnFallbackAttempted: Boolean = false
     @Volatile private var currentHymnFallbackUrl: String = ""
+    @Volatile var userManuallyPaused: Boolean = false
+        private set
+    private var pendingPlaybackAction: (() -> Unit)? = null
 
     private var progressJob: Job? = null
     private var liveWatchdogJob: Job? = null
@@ -73,7 +76,13 @@ class RadioController(
                 val ctrl = future.get()
                 mediaController = ctrl
                 attachPlayerListener(ctrl)
-                syncBroadcastMetadata()
+                val queued = pendingPlaybackAction
+                pendingPlaybackAction = null
+                if (queued != null) {
+                    queued.invoke()
+                } else {
+                    syncBroadcastMetadata()
+                }
             } catch (_: Exception) {
             }
         }, ContextCompat.getMainExecutor(appContext))
@@ -97,7 +106,7 @@ class RadioController(
         val currentState = _playerState.value
         val inBroadcastMode = currentState.mode == PlaybackMode.LIVE || currentState.mode == PlaybackMode.RADIO
 
-        if (autoSwitchIfListening && currentState.activeSession && currentState.isPlaying && inBroadcastMode) {
+        if (autoSwitchIfListening && !userManuallyPaused && currentState.activeSession && currentState.isPlaying && inBroadcastMode) {
             if (nowLive && (!wasLive || prevUrl != settings.audioUrl)) {
                 liveUnreachableUntilMs = 0L
                 playRadioOrLive()
@@ -188,6 +197,7 @@ class RadioController(
     }
 
     fun playRadioOrLive(forceLiveReconnect: Boolean = false) {
+        userManuallyPaused = false
         if (forceLiveReconnect) {
             liveUnreachableUntilMs = 0L
         }
@@ -283,7 +293,30 @@ class RadioController(
         isLiveStream: Boolean,
         bannerUrl: String
     ) {
-        val ctrl = mediaController ?: return
+        _playerState.update {
+            it.copy(
+                activeSession = true,
+                isPlaying = true,
+                isBuffering = true,
+                mode = mode,
+                trackId = trackId,
+                title = title,
+                speaker = speaker,
+                audioUrl = uriString,
+                bannerUrl = bannerUrl,
+                isLiveActive = isLiveEffectivelyOnline(),
+                statusNote = ""
+            )
+        }
+
+        val ctrl = mediaController
+        if (ctrl == null) {
+            pendingPlaybackAction = {
+                playUriInternal(uriString, title, speaker, trackId, mode, seekMs, isLiveStream, bannerUrl)
+            }
+            connect()
+            return
+        }
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(speaker)
@@ -328,16 +361,19 @@ class RadioController(
     }
 
     fun togglePlayPause() {
-        val ctrl = mediaController ?: return
+        val ctrl = mediaController
         val cur = _playerState.value
-        if (!cur.activeSession || ctrl.mediaItemCount == 0) {
+        if (ctrl == null || !cur.activeSession || ctrl.mediaItemCount == 0) {
+            userManuallyPaused = false
             playRadioOrLive()
             return
         }
         if (ctrl.isPlaying) {
+            userManuallyPaused = true
             ctrl.pause()
             repo.setRadioListeningPresence(false)
         } else {
+            userManuallyPaused = false
             if (cur.mode == PlaybackMode.LIVE) {
                 playRadioOrLive(forceLiveReconnect = true)
             } else {
@@ -348,12 +384,15 @@ class RadioController(
     }
 
     fun pauseForExternalMedia() {
+        userManuallyPaused = false
         val ctrl = mediaController ?: return
         if (ctrl.isPlaying) ctrl.pause()
         repo.setRadioListeningPresence(false)
     }
 
     fun stopSession() {
+        userManuallyPaused = false
+        pendingPlaybackAction = null
         liveWatchdogJob?.cancel()
         val ctrl = mediaController
         if (ctrl != null) {
@@ -424,6 +463,11 @@ class RadioController(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    userManuallyPaused = false
+                } else if (!ctrl.playWhenReady && _playerState.value.activeSession) {
+                    userManuallyPaused = true
+                }
                 _playerState.update { it.copy(isPlaying = isPlaying, isBuffering = if (isPlaying) false else it.isBuffering) }
                 repo.setRadioListeningPresence(isPlaying)
             }
@@ -505,7 +549,7 @@ class RadioController(
                 if (cur.mode == PlaybackMode.RADIO && (!cur.activeSession || cur.isPlaying)) {
                     val sched = calculateVirtualSchedule()
                     if (sched != null && cur.trackId != sched.track.id) {
-                        if (cur.activeSession && cur.isPlaying) {
+                        if (cur.activeSession && cur.isPlaying && !userManuallyPaused) {
                             playTrackSynced(sched.track, sched.offsetSec * 1000L, PlaybackMode.RADIO)
                         } else {
                             syncBroadcastMetadata()

@@ -72,13 +72,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import org.dclmosun2.app.data.CellLocation
 import org.dclmosun2.app.data.DepartmentItem
 import org.dclmosun2.app.data.DeptApplicationItem
 import org.dclmosun2.app.data.DeptMessage
 import org.dclmosun2.app.data.SupportTicket
 import org.dclmosun2.app.data.UserProfile
+import org.dclmosun2.app.ui.components.DclmSmartImage
 import org.dclmosun2.app.ui.theme.DclmColors
 
 @Composable
@@ -151,16 +151,15 @@ fun AccountScreen(
                         .border(3.dp, DclmColors.EmeraldAccent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (profile.isLoggedIn && profile.profileImage.isNotBlank()) {
-                        AsyncImage(
-                            model = profile.profileImage,
-                            contentDescription = "Avatar",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.matchParentSize()
-                        )
-                    } else {
-                        Icon(Icons.Rounded.Person, contentDescription = null, tint = DclmColors.TextSecondary, modifier = Modifier.size(34.dp))
-                    }
+                    DclmSmartImage(
+                        source = if (profile.isLoggedIn) profile.profileImage else "",
+                        contentDescription = "Avatar",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                        fallback = {
+                            Icon(Icons.Rounded.Person, contentDescription = null, tint = DclmColors.TextSecondary, modifier = Modifier.size(34.dp))
+                        }
+                    )
                 }
                 Spacer(modifier = Modifier.width(18.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -364,7 +363,26 @@ fun AccountScreen(
             textContentColor = DclmColors.TextSecondary,
             title = { Text("Member Profile", fontWeight = FontWeight.ExtraBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(80.dp)
+                            .align(Alignment.CenterHorizontally)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0A1628))
+                            .border(3.dp, DclmColors.EmeraldAccent, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DclmSmartImage(
+                            source = if (profile.isLoggedIn) profile.profileImage else "",
+                            contentDescription = "Member Avatar",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize(),
+                            fallback = {
+                                Icon(Icons.Rounded.Person, contentDescription = null, tint = DclmColors.TextSecondary, modifier = Modifier.size(40.dp))
+                            }
+                        )
+                    }
                     Text("Name: ${profile.firstName} ${profile.lastName}", color = Color.White)
                     Text("Phone: ${profile.phone}", color = Color.White)
                     Text("Region: ${profile.region.ifBlank { "Osun State II" }}", color = Color.White)

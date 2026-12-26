@@ -1562,6 +1562,7 @@ function updateMediaSession(title, speaker) {
 
 function closeAudioBar() {
     window._closingAudioBar = true;
+    window._userPausedRadio = false;
     const player = document.getElementById("global-radio-player");
     stopLiveAudioEngine();
     if (player) {
@@ -1593,9 +1594,12 @@ function closeAudioBar() {
     window._closingAudioBar = false;
 }
 
-function pauseGlobalRadioPlayback() {
+function pauseGlobalRadioPlayback(isManualUserPause = false) {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
+    if (isManualUserPause) {
+        window._userPausedRadio = true;
+    }
 
     // Disconnect live socket/MSE/HLS so resuming later lands cleanly on live edge
     const wasLiveMode = player.playbackMode === 'live' ||
@@ -1676,6 +1680,7 @@ function toggleSermonAudio() {
         }
 
         // 2. If 24/7 radio or live broadcast:
+        window._userPausedRadio = false;
         if (window.syncPlayerWithGlobalBroadcast) {
             window.syncPlayerWithGlobalBroadcast(true);
         } else if (player.src) {
@@ -1685,7 +1690,7 @@ function toggleSermonAudio() {
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
         }
     } else {
-        pauseGlobalRadioPlayback();
+        pauseGlobalRadioPlayback(true);
     }
 }
 
@@ -1897,7 +1902,7 @@ function switchTab(clickedElement, targetView, skipInit = false) {
         if (window.initRadioPlaylist) window.initRadioPlaylist();
     } else if (targetView === 'radio') {
         document.getElementById("radio-view").classList.add("active");
-        if (window.syncPlayerWithGlobalBroadcast) {
+        if (!window._pendingAutoPlayRadio && window.syncPlayerWithGlobalBroadcast) {
             window.syncPlayerWithGlobalBroadcast(false);
         }
         if (window.initRadioPlaylist) window.initRadioPlaylist();
@@ -2089,9 +2094,38 @@ function handleGridClick(featureName) {
     }
 }
 
+function primeRadioAudioGesture(player) {
+    if (!player) return;
+    try {
+        if (player.paused) {
+            const attrSrc = player.getAttribute('src') || '';
+            if (!attrSrc) {
+                player.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+            }
+            const p = player.play();
+            if (p && p.catch) p.catch(() => {});
+        }
+    } catch (e) {}
+}
+
 window.startRadioPlayback = function() {
+    window._userPausedRadio = false;
     window._pendingAutoPlayRadio = true;
+
+    const liveVideo = document.getElementById("live-video-player");
+    if (liveVideo && !liveVideo.paused) liveVideo.pause();
+    if (window.stopHymnAudio) window.stopHymnAudio();
+
+    const player = document.getElementById("global-radio-player");
+    if (player && player.playbackMode && player.playbackMode !== 'live' && player.playbackMode !== 'radio') {
+        const isLiveNow = Boolean(window._liveAudioSettings?.audioUrl && window._liveAudioSettings?.audioUrl.trim().length > 0 && window._liveAudioSettings?.isLive === true);
+        player.playbackMode = isLiveNow ? 'live' : 'radio';
+        window.currentPlaybackMode = player.playbackMode;
+    }
+    primeRadioAudioGesture(player);
+
     switchTab(null, 'radio');
+    window._pendingAutoPlayRadio = false;
 
     if (window.syncPlayerWithGlobalBroadcast) {
         window.syncPlayerWithGlobalBroadcast(true);
@@ -2414,6 +2448,11 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
     const shouldPlay = isAudioPlaying || forcePlay;
     
     if (shouldPlay) {
+        window._userPausedRadio = false;
+        const liveVideoEl = document.getElementById("live-video-player");
+        if (liveVideoEl && !liveVideoEl.paused) liveVideoEl.pause();
+        if (window.stopHymnAudio) window.stopHymnAudio();
+
         const audioBar = document.getElementById("global-audio-bar");
         if (audioBar) audioBar.classList.add("visible");
         

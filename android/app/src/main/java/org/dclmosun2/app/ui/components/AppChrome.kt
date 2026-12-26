@@ -1,6 +1,9 @@
 package org.dclmosun2.app.ui.components
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,10 +44,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +64,73 @@ import org.dclmosun2.app.data.PlayerUiState
 import org.dclmosun2.app.data.UserProfile
 import org.dclmosun2.app.ui.AppScreen
 import org.dclmosun2.app.ui.theme.DclmColors
+
+private fun decodeDataUriBitmap(raw: String): ImageBitmap? {
+    val idx = raw.indexOf("base64,", ignoreCase = true)
+    if (idx == -1) return null
+    val payload = raw.substring(idx + 7).replace("\\s".toRegex(), "")
+    return try {
+        val bytes = Base64.decode(payload, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@Composable
+fun DclmSmartImage(
+    source: String?,
+    contentDescription: String?,
+    contentScale: ContentScale,
+    modifier: Modifier = Modifier,
+    onBitmapAspectRatio: ((Float) -> Unit)? = null,
+    fallback: @Composable () -> Unit = {}
+) {
+    val clean = source?.trim().orEmpty()
+    if (clean.isEmpty() || clean == "null" || clean == "undefined") {
+        fallback()
+        return
+    }
+
+    if (clean.startsWith("data:image", ignoreCase = true)) {
+        val decoded = remember(clean) { decodeDataUriBitmap(clean) }
+        if (decoded != null) {
+            if (onBitmapAspectRatio != null && decoded.height > 0) {
+                onBitmapAspectRatio(decoded.width.toFloat() / decoded.height.toFloat())
+            }
+            Image(
+                bitmap = decoded,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                modifier = modifier
+            )
+        } else {
+            fallback()
+        }
+        return
+    }
+
+    val modelUri = if (clean.startsWith("/dclm", ignoreCase = true)) {
+        "file:///android_asset/dclm_logo.png"
+    } else {
+        clean
+    }
+
+    AsyncImage(
+        model = modelUri,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        onSuccess = { result ->
+            if (onBitmapAspectRatio != null) {
+                val d = result.result.drawable
+                if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                    onBitmapAspectRatio(d.intrinsicWidth.toFloat() / d.intrinsicHeight.toFloat())
+                }
+            }
+        },
+        modifier = modifier
+    )
+}
 
 @Composable
 fun DclmHeaderBar(
@@ -96,21 +169,21 @@ fun DclmHeaderBar(
                             .border(2.dp, DclmColors.CyanAccent.copy(alpha = 0.30f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (profile.isLoggedIn && profile.profileImage.isNotBlank()) {
-                            AsyncImage(
-                                model = profile.profileImage,
-                                contentDescription = "Profile",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.matchParentSize()
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = "Guest",
-                                tint = DclmColors.TextSecondary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
+                        val avatarSrc = if (profile.isLoggedIn) profile.profileImage else ""
+                        DclmSmartImage(
+                            source = avatarSrc,
+                            contentDescription = "Profile",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize(),
+                            fallback = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = "Guest",
+                                    tint = DclmColors.TextSecondary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -214,8 +287,8 @@ fun MiniAudioPlayerBar(
                             .background(Color(0xFF1A3556)),
                         contentAlignment = Alignment.Center
                     ) {
-                        AsyncImage(
-                            model = player.bannerUrl.ifBlank { "file:///android_asset/dclm_logo.png" },
+                        DclmSmartImage(
+                            source = player.bannerUrl.ifBlank { "file:///android_asset/dclm_logo.png" },
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

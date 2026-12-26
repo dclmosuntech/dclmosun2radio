@@ -58,6 +58,7 @@ import kotlinx.coroutines.delay
 import org.dclmosun2.app.data.BannerItem
 import org.dclmosun2.app.data.LiveAudioSettings
 import org.dclmosun2.app.ui.AppScreen
+import org.dclmosun2.app.ui.components.DclmSmartImage
 import org.dclmosun2.app.ui.theme.DclmColors
 
 private enum class CardArtType {
@@ -343,8 +344,8 @@ private fun HeroBannerCarousel(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
-                    AsyncImage(
-                        model = banners[page].imageUrl,
+                    DclmSmartImage(
+                        source = banners[page].imageUrl,
                         contentDescription = "Church Banner",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -68,6 +68,7 @@ import org.dclmosun2.app.data.LiveAudioSettings
 import org.dclmosun2.app.data.PlaybackMode
 import org.dclmosun2.app.data.PlayerUiState
 import org.dclmosun2.app.data.RadioTrack
+import org.dclmosun2.app.ui.components.DclmSmartImage
 import org.dclmosun2.app.ui.theme.DclmColors
 
 @Composable
@@ -204,16 +205,11 @@ fun RadioScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         if (activeBannerUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = activeBannerUrl,
+                            DclmSmartImage(
+                                source = activeBannerUrl,
                                 contentDescription = "Broadcast Flyer",
                                 contentScale = if (isLandscapeBanner) ContentScale.Crop else ContentScale.Fit,
-                                onSuccess = { result ->
-                                    val d = result.result.drawable
-                                    if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
-                                        detectedAspect = d.intrinsicWidth.toFloat() / d.intrinsicHeight.toFloat()
-                                    }
-                                },
+                                onBitmapAspectRatio = { ratio -> detectedAspect = ratio },
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {

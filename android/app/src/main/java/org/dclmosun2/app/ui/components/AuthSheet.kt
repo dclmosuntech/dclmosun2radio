@@ -1,7 +1,16 @@
 package org.dclmosun2.app.ui.components
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,13 +21,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,15 +52,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.dclmosun2.app.ui.theme.DclmColors
+import java.io.ByteArrayOutputStream
 
 private val OSUN_II_REGIONS = listOf(
     "IFE REGION",
@@ -58,6 +79,28 @@ private val OSUN_II_REGIONS = listOf(
     "ILESA REGION"
 )
 
+private fun compressPickedAvatarToBase64(context: Context, uri: Uri): String {
+    return try {
+        val stream = context.contentResolver.openInputStream(uri) ?: return ""
+        val decoded = stream.use { BitmapFactory.decodeStream(it) } ?: return ""
+        val maxDim = 200
+        val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height, 1f)
+        val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
+        val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = if (w != decoded.width || h != decoded.height) {
+            Bitmap.createScaledBitmap(decoded, w, h, true)
+        } else {
+            decoded
+        }
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
+        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        "data:image/jpeg;base64,$b64"
+    } catch (_: Exception) {
+        ""
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AuthBottomSheet(
@@ -65,9 +108,11 @@ fun AuthBottomSheet(
     isLoading: Boolean,
     errorMessage: String?,
     onSignIn: (phone: String) -> Unit,
-    onSignUp: (firstName: String, lastName: String, phone: String, region: String, group: String) -> Unit,
+    onSignUp: (firstName: String, lastName: String, phone: String, region: String, group: String, profileImageBase64: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isSignup by remember(initialSignup) { mutableStateOf(initialSignup) }
     var phone by remember { mutableStateOf("") }
@@ -75,7 +120,21 @@ fun AuthBottomSheet(
     var lastName by remember { mutableStateOf("") }
     var region by remember { mutableStateOf("IFE REGION") }
     var group by remember { mutableStateOf("") }
+    var profileImageBase64 by remember { mutableStateOf("") }
     var regionMenuOpen by remember { mutableStateOf(false) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val compressed = withContext(Dispatchers.IO) { compressPickedAvatarToBase64(context, uri) }
+                if (compressed.isNotBlank()) {
+                    profileImageBase64 = compressed
+                }
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -180,6 +239,52 @@ fun AuthBottomSheet(
 
             if (isSignup) {
                 Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DclmColors.CardDark)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                        .clickable { photoPickerLauncher.launch("image/*") }
+                        .padding(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0A1628))
+                            .border(2.dp, DclmColors.EmeraldAccent, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        DclmSmartImage(
+                            source = profileImageBase64,
+                            contentDescription = "Chosen photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize(),
+                            fallback = {
+                                Icon(Icons.Rounded.Person, contentDescription = null, tint = DclmColors.TextSecondary)
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (profileImageBase64.isBlank()) "Add Profile Picture (Optional)" else "Profile Picture Selected",
+                            color = DclmColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Tap to choose a photo from your device",
+                            color = DclmColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, tint = DclmColors.EmeraldAccent)
+                }
+
+                Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -281,7 +386,7 @@ fun AuthBottomSheet(
 
             Button(
                 onClick = {
-                    if (isSignup) onSignUp(firstName, lastName, phone, region, group)
+                    if (isSignup) onSignUp(firstName, lastName, phone, region, group, profileImageBase64)
                     else onSignIn(phone)
                 },
                 enabled = !isLoading,

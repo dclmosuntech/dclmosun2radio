@@ -449,6 +449,18 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openRadio(autoStart: Boolean = true) {
+        navigateTo(AppScreen.RADIO, checkGuestGate = false)
+        if (!autoStart) return
+
+        val cur = playerState.value
+        val alreadyPlayingBroadcast = cur.activeSession && cur.isPlaying &&
+            (cur.mode == PlaybackMode.LIVE || cur.mode == PlaybackMode.RADIO)
+        if (!alreadyPlayingBroadcast) {
+            radioController.playRadioOrLive(forceLiveReconnect = false)
+        }
+    }
+
     fun playRadioOrLive(forceLiveReconnect: Boolean = false) {
         radioController.playRadioOrLive(forceLiveReconnect)
     }
@@ -514,11 +526,12 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
         lastName: String,
         rawPhone: String,
         region: String,
-        group: String
+        group: String,
+        profileImageBase64: String = ""
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingAuth = true, authError = null) }
-            val result = supabaseRepo.signUpMember(firstName, lastName, rawPhone, region, group)
+            val result = supabaseRepo.signUpMember(firstName, lastName, rawPhone, region, group, profileImageBase64)
             result.onSuccess { user ->
                 _uiState.update {
                     it.copy(

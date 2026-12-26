@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
                             liveAudio = uiState.liveAudio,
                             onBackClick = { viewModel.navigateBackOrHome() },
                             onAvatarClick = { viewModel.navigateTo(AppScreen.ACCOUNT, checkGuestGate = false) },
-                            onLogoClick = { viewModel.navigateTo(AppScreen.RADIO, checkGuestGate = false) }
+                            onLogoClick = { viewModel.openRadio(autoStart = true) }
                         )
                     },
                     bottomBar = {
@@ -155,7 +155,7 @@ class MainActivity : ComponentActivity() {
                                         if (playerState.mode == PlaybackMode.HYMN) {
                                             viewModel.navigateTo(AppScreen.HYMNS, checkGuestGate = false)
                                         } else {
-                                            viewModel.navigateTo(AppScreen.RADIO, checkGuestGate = false)
+                                            viewModel.openRadio(autoStart = false)
                                         }
                                     },
                                     onTogglePlayPause = { viewModel.radioController.togglePlayPause() },
@@ -164,7 +164,10 @@ class MainActivity : ComponentActivity() {
                             }
                             DclmBottomNavBar(
                                 currentScreen = uiState.currentScreen,
-                                onSelect = { screen -> viewModel.navigateTo(screen) }
+                                onSelect = { screen ->
+                                    if (screen == AppScreen.RADIO) viewModel.openRadio(autoStart = true)
+                                    else viewModel.navigateTo(screen)
+                                }
                             )
                         }
                     }
@@ -178,7 +181,10 @@ class MainActivity : ComponentActivity() {
                             AppScreen.HOME -> HomeScreen(
                                 banners = uiState.banners,
                                 liveAudio = uiState.liveAudio,
-                                onNavigate = { screen -> viewModel.navigateTo(screen) }
+                                onNavigate = { screen ->
+                                    if (screen == AppScreen.RADIO) viewModel.openRadio(autoStart = true)
+                                    else viewModel.navigateTo(screen)
+                                }
                             )
                             AppScreen.RADIO -> RadioScreen(
                                 player = playerState,
@@ -309,8 +315,8 @@ class MainActivity : ComponentActivity() {
                         isLoading = uiState.isLoadingAuth,
                         errorMessage = uiState.authError,
                         onSignIn = { phone -> viewModel.signInByPhone(phone) },
-                        onSignUp = { fn, ln, ph, reg, grp ->
-                            viewModel.signUpMember(fn, ln, ph, reg, grp)
+                        onSignUp = { fn, ln, ph, reg, grp, avatar ->
+                            viewModel.signUpMember(fn, ln, ph, reg, grp, avatar)
                         },
                         onDismiss = { viewModel.closeAuthSheet() }
                     )
