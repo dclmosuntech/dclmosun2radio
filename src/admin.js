@@ -5,6 +5,25 @@
 // ============================================================================
 
 import { createClient } from '@supabase/supabase-js';
+import {
+    EQ_BANDS,
+    EQ_PRESETS,
+    studioAudioState,
+    formatDurationHms,
+    formatBytesCompact,
+    applySoundSettingsToGraph,
+    setEqBandGain,
+    applyEqPreset,
+    startStudioMonitor,
+    stopStudioMonitor,
+    startStudioRecording,
+    togglePauseStudioRecording,
+    stopStudioRecording,
+    deleteStudioRecording,
+    getActiveRecordingElapsedSec,
+    pollStudioRelayStatus,
+    evaluateStreamHealth
+} from './adminAudioStudio.js';
 
 const rawUrl = import.meta.env.VITE_SUPABASE_URL || 'https://tllrbrrvhslwcqioguxy.supabase.co';
 const rawKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbHJicnJ2aHNsd2NxaW9ndXh5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzODY0MzgsImV4cCI6MjA5Njk2MjQzOH0.qSPUCzF-sSEpDQhxrlR6oE0aHk9r9gbKI27B9NsCxCE';
@@ -22,11 +41,15 @@ let previewAudioElement = null;
 let previewingTrackId = null;
 let calendarCursor = new Date();
 let searchQuery = '';
+let studioTelemetryPollTimer = null;
+let studioTickTimer = null;
+let studioFftRafId = null;
 
 const consoleState = {
     liveVideo: null,
     liveAudio: null,
     studioStaging: null,
+    studioTelemetry: null,
     tracks: [],
     bannersCount: 0,
     chatCount: 0,
@@ -299,6 +322,7 @@ async function refreshConsoleOverviewData() {
         videoRes,
         audioRes,
         stagingRes,
+        telemetryRes,
         tracksRes,
         bannersCountRes,
         chatCountRes,
@@ -311,6 +335,7 @@ async function refreshConsoleOverviewData() {
         supabase.from('app_settings').select('*').eq('key', 'live_video').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'studio_staging').maybeSingle(),
+        supabase.from('app_settings').select('*').eq('key', 'studio_telemetry').maybeSingle(),
         supabase.from('radio_tracks').select('id, title, speaker, duration, created_at').order('created_at', { ascending: false }).limit(20),
         supabase.from('carousel_banners').select('id', { count: 'exact', head: true }),
         supabase.from('live_chat_messages').select('id', { count: 'exact', head: true }),
@@ -324,6 +349,7 @@ async function refreshConsoleOverviewData() {
     if (videoRes.data?.value) consoleState.liveVideo = videoRes.data.value;
     if (audioRes.data?.value) consoleState.liveAudio = audioRes.data.value;
     if (stagingRes.data?.value) consoleState.studioStaging = stagingRes.data.value;
+    if (telemetryRes.data?.value) consoleState.studioTelemetry = telemetryRes.data.value;
     consoleState.tracks = tracksRes.data || [];
     consoleState.bannersCount = bannersCountRes.count || 0;
     consoleState.chatCount = chatCountRes.count || 0;
@@ -356,8 +382,16 @@ function initAdminRealtimeSync() {
                 consoleState.liveAudio = payload.new.value;
             } else if (payload.new?.key === 'studio_staging') {
                 consoleState.studioStaging = payload.new.value;
+            } else if (payload.new?.key === 'studio_telemetry') {
+                consoleState.studioTelemetry = payload.new.value;
             }
             updateTopbarStatus();
+            if (changedKey === 'studio_telemetry') {
+                if (currentTask === 'audio') {
+                    updateAudioStudioTelemetryUi();
+                }
+                return;
+            }
             if (currentTask === 'dashboard') {
                 renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
             } else if (currentTask === 'audio' && ['studio_staging', 'live_audio'].includes(changedKey)) {
@@ -471,8 +505,26 @@ async function enterAuthorizedConsole(adminProfile) {
     switchAdminTask('dashboard');
 }
 
+function stopAudioStudioUiLoops() {
+    if (studioTelemetryPollTimer) {
+        clearInterval(studioTelemetryPollTimer);
+        studioTelemetryPollTimer = null;
+    }
+    if (studioTickTimer) {
+        clearInterval(studioTickTimer);
+        studioTickTimer = null;
+    }
+    if (studioFftRafId) {
+        cancelAnimationFrame(studioFftRafId);
+        studioFftRafId = null;
+    }
+}
+
 function logoutAdmin() {
     stopPreviewAudio();
+    stopAudioStudioUiLoops();
+    stopStudioRecording();
+    stopStudioMonitor();
     localStorage.removeItem(ADMIN_SESSION_KEY);
     showUnauthorizedGate();
 }
@@ -613,6 +665,9 @@ function renderConsoleShell(root) {
 function switchAdminTask(task, options = {}) {
     currentTask = task;
     stopPreviewAudio();
+    if (task !== 'audio') {
+        stopAudioStudioUiLoops();
+    }
 
     document.querySelectorAll('.hq-nav-item').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.task === task);
@@ -1146,6 +1201,578 @@ function deriveWsUrlFromAudioUrl(audioUrl) {
     return '';
 }
 
+function getCurrentStudioAudioContext() {
+    const isLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
+    const staged = consoleState.studioStaging;
+    const isStaged = !isLive && Boolean(staged?.ready && staged?.audioUrl);
+    const inputUrlEl = document.getElementById('canvas-audio-url');
+    const typedUrl = inputUrlEl ? inputUrlEl.value.trim() : '';
+    const streamUrl = typedUrl || (isLive
+        ? (consoleState.liveAudio?.audioUrl || '')
+        : (isStaged ? (staged?.audioUrl || '') : (consoleState.liveAudio?.audioUrl || '')));
+
+    return {
+        isLive,
+        isStaged,
+        streamUrl,
+        liveAudio: consoleState.liveAudio,
+        studioTelemetry: consoleState.studioTelemetry
+    };
+}
+
+function buildAudioHealthBannerHtml(health) {
+    const iconMap = {
+        excellent: 'fa-circle-check',
+        good: 'fa-signal',
+        weak: 'fa-triangle-exclamation',
+        critical: 'fa-circle-exclamation',
+        offline: 'fa-radio'
+    };
+    const icon = iconMap[health.level] || 'fa-radio';
+    return `
+        <div id="studio-health-banner" class="studio-health-banner level-${escapeHtml(health.level)}">
+            <div class="studio-health-main">
+                <div class="studio-health-icon"><i class="fa-solid ${icon}"></i></div>
+                <div>
+                    <div class="studio-health-title-row">
+                        <strong id="studio-health-title">${escapeHtml(health.alertTitle)}</strong>
+                        <span id="studio-health-badge" class="studio-health-pill">${escapeHtml(health.badgeText)}</span>
+                    </div>
+                    <div id="studio-health-msg" class="studio-health-msg">${escapeHtml(health.alertMessage)}</div>
+                </div>
+            </div>
+            <div class="studio-health-right">
+                <div class="studio-health-pill-meta">
+                    <span class="meta-label">Encoder Upstream</span>
+                    <strong id="studio-upstream-state">${health.upstreamOnline ? 'ONLINE' : 'STANDBY'}</strong>
+                </div>
+                <div class="studio-health-pill-meta">
+                    <span class="meta-label">Listeners</span>
+                    <strong id="studio-listener-count">${health.listeners} (${health.wsListeners} WS / ${health.httpListeners} HTTP)</strong>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+function buildAudioTelemetryGridHtml(health) {
+    return `
+        <div class="studio-telemetry-grid">
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-regular fa-clock"></i> Stream Time</span>
+                    <span class="studio-metric-tag">${health.isLive || health.upstreamOnline ? 'ACTIVE' : 'IDLE'}</span>
+                </div>
+                <div id="metric-stream-time" class="studio-metric-val mono">${formatDurationHms(health.elapsedSec)}</div>
+                <div id="metric-stream-time-sub" class="studio-metric-sub">${health.upstreamOnline ? 'Continuous session uptime' : 'Starts when stream connects'}</div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-signal"></i> Stream Strength</span>
+                    <strong id="metric-strength-pct" class="studio-metric-pct">${health.strengthPct}%</strong>
+                </div>
+                <div class="studio-strength-bar-track">
+                    <div id="metric-strength-bar" class="studio-strength-bar-fill level-${escapeHtml(health.level)}" style="width:${health.strengthPct}%"></div>
+                </div>
+                <div id="metric-strength-sub" class="studio-metric-sub">
+                    ${health.lastAudioAgeMs !== null ? `Packet gap: ${health.lastAudioAgeMs} ms` : 'Waiting for MP3 frames'}
+                </div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-wave-square"></i> Stream Quality</span>
+                </div>
+                <div id="metric-quality-title" class="studio-metric-val">${escapeHtml(health.qualityTitle)}</div>
+                <div id="metric-quality-sub" class="studio-metric-sub">${escapeHtml(health.qualitySub)}</div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-globe"></i> Internet Quality</span>
+                </div>
+                <div id="metric-net-quality" class="studio-metric-val">${escapeHtml(health.netQualityLabel)}</div>
+                <div id="metric-net-quality-sub" class="studio-metric-sub">${escapeHtml(health.netQualitySub)}</div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-gauge-high"></i> Internet Speed</span>
+                </div>
+                <div id="metric-net-speed" class="studio-metric-val">${escapeHtml(health.studioSpeedStr)}</div>
+                <div id="metric-net-speed-sub" class="studio-metric-sub">${escapeHtml(health.adminSpeedSub)}</div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-server"></i> Studio Source</span>
+                </div>
+                <div id="metric-studio-source" class="studio-metric-val">${escapeHtml(health.hostName || 'Local / Cloud Relay')}</div>
+                <div id="metric-studio-source-sub" class="studio-metric-sub">${health.upstreamOnline ? 'Live feed locked cleanly' : 'Icecast port 8000 / 8001'}</div>
+            </div>
+        </div>
+    `;
+}
+
+function buildRecordingsListHtml() {
+    if (!studioAudioState.recordings.length) {
+        return `<div class="studio-rec-empty">No session recordings yet. Click <b>Record</b> while audio is active to capture &amp; download a copy.</div>`;
+    }
+    return studioAudioState.recordings.map((rec) => `
+        <div class="studio-rec-item">
+            <div class="studio-rec-meta">
+                <strong>${escapeHtml(rec.title)}</strong>
+                <span>${formatDurationHms(rec.durationSec)} &bull; ${formatBytesCompact(rec.sizeBytes)} &bull; ${escapeHtml(rec.createdAt)}</span>
+            </div>
+            <audio controls preload="metadata" src="${rec.url}" class="studio-rec-audio"></audio>
+            <div class="studio-rec-actions">
+                <a href="${rec.url}" download="${escapeHtml(rec.filename)}" class="hq-inline-edit-btn" style="text-decoration:none;">
+                    <i class="fa-solid fa-download"></i> Save
+                </a>
+                <button type="button" class="hq-inline-edit-btn danger" data-del-rec="${escapeHtml(rec.id)}">
+                    <i class="fa-solid fa-trash"></i>
+                </button>
+            </div>
+        </div>
+    `).join('');
+}
+
+function buildAudioStudioMixerHtml() {
+    const recSec = getActiveRecordingElapsedSec();
+    const isRec = studioAudioState.recStatus === 'recording';
+    const isPaused = studioAudioState.recStatus === 'paused';
+    const preampDb = ((studioAudioState.preampGain - 1) * 12).toFixed(1);
+    const panText = studioAudioState.pan === 0
+        ? 'Center'
+        : (studioAudioState.pan < 0 ? `L ${Math.round(Math.abs(studioAudioState.pan) * 100)}%` : `R ${Math.round(studioAudioState.pan * 100)}%`);
+
+    return `
+        <div class="hq-card studio-console-card">
+            <div class="studio-console-head">
+                <div>
+                    <h3 class="card-title"><i class="fa-solid fa-sliders" style="color:var(--teal-primary);"></i> Broadcast Audio Console &amp; Studio Mixer</h3>
+                    <p class="card-subtitle">Real-time Web Audio DSP Monitor, 5-Band Equalizer, Sound Limiter &amp; Session Recorder (Mute speakers anytime while recording cleanly).</p>
+                </div>
+                <div class="studio-console-status-pills">
+                    <span id="studio-monitor-pill" class="status-chip ${studioAudioState.monitorActive ? 'mint' : ''}">
+                        ${escapeHtml(studioAudioState.monitorStatusText)}
+                    </span>
+                    <span id="studio-rec-pill" class="studio-rec-badge ${isRec ? 'is-recording' : (isPaused ? 'is-paused' : '')}" style="${isRec || isPaused ? '' : 'display:none;'}">
+                        <i class="fa-solid fa-circle"></i>
+                        <span id="studio-rec-timer">${formatDurationHms(recSec)}</span>
+                        <span id="studio-rec-bytes" style="opacity:0.85;">(${formatBytesCompact(studioAudioState.recBytes)})</span>
+                    </span>
+                </div>
+            </div>
+
+            <div class="studio-fft-wrap">
+                <canvas id="studio-fft-canvas" height="68"></canvas>
+                <div id="studio-fft-caption" class="studio-fft-caption">
+                    ${studioAudioState.monitorActive ? 'Live Audio Spectrum (Post-EQ & Limiter)' : 'Click "Start Monitor" or "Record" below to activate live audio waveform'}
+                </div>
+            </div>
+
+            <div id="studio-dsp-error" class="wave-inline-alert error" style="${studioAudioState.monitorError ? 'display:block;' : 'display:none;'}">${escapeHtml(studioAudioState.monitorError)}</div>
+
+            <div class="studio-mixer-grid">
+                <!-- Column 1: Monitor & Live Recorder -->
+                <div class="studio-panel">
+                    <div class="studio-panel-title"><i class="fa-solid fa-headphones"></i> Monitor &amp; Broadcast Record</div>
+                    <div class="studio-btn-row">
+                        <button type="button" id="studio-toggle-monitor-btn" class="${studioAudioState.monitorActive ? 'btn-pill-danger' : 'btn-pill-teal'}" ${studioAudioState.monitorLoading ? 'disabled' : ''}>
+                            <i class="fa-solid ${studioAudioState.monitorActive ? 'fa-stop' : 'fa-play'}"></i>
+                            ${studioAudioState.monitorLoading ? 'Connecting...' : (studioAudioState.monitorActive ? 'Stop Monitor' : 'Start Monitor')}
+                        </button>
+                        <button type="button" id="studio-mute-monitor-btn" class="btn-pill-outline">
+                            <i class="fa-solid ${studioAudioState.muted ? 'fa-volume-xmark' : 'fa-volume-high'}"></i>
+                            ${studioAudioState.muted ? 'Unmute' : 'Mute'}
+                        </button>
+                    </div>
+
+                    <div class="studio-slider-row">
+                        <div class="studio-slider-label">
+                            <span>Monitor Speaker Volume</span>
+                            <strong id="studio-vol-readout">${Math.round(studioAudioState.volume * 100)}%</strong>
+                        </div>
+                        <input type="range" id="studio-vol-slider" min="0" max="100" value="${Math.round(studioAudioState.volume * 100)}" class="studio-range">
+                    </div>
+
+                    <div class="studio-divider"></div>
+
+                    <div class="studio-panel-subtitle"><i class="fa-solid fa-record-vinyl" style="color:#dc2626;"></i> Session Recorder</div>
+                    <div class="studio-btn-row">
+                        <button type="button" id="studio-rec-start-btn" class="btn-pill-danger" ${isRec || isPaused ? 'disabled' : ''}>
+                            <i class="fa-solid fa-circle"></i> Record Broadcast
+                        </button>
+                        <button type="button" id="studio-rec-pause-btn" class="btn-pill-outline" ${!(isRec || isPaused) ? 'disabled' : ''}>
+                            <i class="fa-solid ${isPaused ? 'fa-play' : 'fa-pause'}"></i> ${isPaused ? 'Resume' : 'Pause'}
+                        </button>
+                        <button type="button" id="studio-rec-stop-btn" class="btn-pill-mint" ${!(isRec || isPaused) ? 'disabled' : ''}>
+                            <i class="fa-solid fa-square"></i> Stop &amp; Save
+                        </button>
+                    </div>
+
+                    <div id="studio-recordings-list" class="studio-rec-list">
+                        ${buildRecordingsListHtml()}
+                    </div>
+                </div>
+
+                <!-- Column 2: 5-Band Broadcast Equalizer -->
+                <div class="studio-panel">
+                    <div class="studio-panel-head-row">
+                        <div class="studio-panel-title"><i class="fa-solid fa-sliders"></i> 5-Band Broadcast Equalizer</div>
+                        <button type="button" id="studio-eq-reset-btn" class="hq-inline-edit-btn">Flat Reset</button>
+                    </div>
+                    <div class="studio-preset-row">
+                        ${Object.entries(EQ_PRESETS).map(([key, p]) => `
+                            <button type="button" class="hq-preset-chip ${studioAudioState.activePreset === key ? 'active' : ''}" data-eq-preset="${key}">${escapeHtml(p.label)}</button>
+                        `).join('')}
+                    </div>
+                    <div class="studio-eq-bands">
+                        ${EQ_BANDS.map((band, idx) => {
+                            const val = studioAudioState.eqGains[idx] || 0;
+                            const valLabel = `${val > 0 ? '+' : ''}${val.toFixed(1)} dB`;
+                            return `
+                                <div class="studio-eq-row">
+                                    <div class="studio-eq-meta">
+                                        <strong>${band.label}</strong>
+                                        <span>${band.role}</span>
+                                    </div>
+                                    <input type="range" class="studio-range studio-eq-slider" data-eq-idx="${idx}" min="-12" max="12" step="0.5" value="${val}">
+                                    <span class="studio-eq-val" id="studio-eq-val-${idx}">${valLabel}</span>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+
+                <!-- Column 3: Broadcast Sound Settings -->
+                <div class="studio-panel">
+                    <div class="studio-panel-title"><i class="fa-solid fa-wave-square"></i> Sound Settings &amp; Processing</div>
+
+                    <div class="studio-slider-row">
+                        <div class="studio-slider-label">
+                            <span>Input Preamp Trim</span>
+                            <strong id="studio-preamp-readout">${studioAudioState.preampGain.toFixed(2)}x (${Number(preampDb) > 0 ? '+' : ''}${preampDb} dB)</strong>
+                        </div>
+                        <input type="range" id="studio-preamp-slider" min="50" max="200" step="5" value="${Math.round(studioAudioState.preampGain * 100)}" class="studio-range">
+                    </div>
+
+                    <div class="studio-slider-row">
+                        <div class="studio-slider-label">
+                            <span>Stereo Balance (Pan)</span>
+                            <strong id="studio-pan-readout">${panText}</strong>
+                        </div>
+                        <input type="range" id="studio-pan-slider" min="-100" max="100" step="5" value="${Math.round(studioAudioState.pan * 100)}" class="studio-range">
+                    </div>
+
+                    <div class="studio-divider"></div>
+
+                    <label class="studio-toggle-row">
+                        <div>
+                            <strong>Broadcast Speech Limiter</strong>
+                            <span>Dynamics compressor keeps sermon volume balanced &amp; prevents clipping</span>
+                        </div>
+                        <input type="checkbox" id="studio-comp-toggle" ${studioAudioState.compressorEnabled ? 'checked' : ''}>
+                    </label>
+
+                    <label class="studio-toggle-row">
+                        <div>
+                            <strong>85Hz Low-Cut Rumble Filter</strong>
+                            <span>Reduces microphone stand thumps, AC hum &amp; wind noise</span>
+                        </div>
+                        <input type="checkbox" id="studio-lowcut-toggle" ${studioAudioState.lowCutEnabled ? 'checked' : ''}>
+                    </label>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+function updateAudioStudioTelemetryUi() {
+    if (currentTask !== 'audio') return;
+    const ctx = getCurrentStudioAudioContext();
+    const health = evaluateStreamHealth(ctx);
+
+    const bannerEl = document.getElementById('studio-health-banner');
+    if (bannerEl) {
+        bannerEl.className = `studio-health-banner level-${health.level}`;
+        const iconEl = bannerEl.querySelector('.studio-health-icon i');
+        const iconMap = {
+            excellent: 'fa-circle-check',
+            good: 'fa-signal',
+            weak: 'fa-triangle-exclamation',
+            critical: 'fa-circle-exclamation',
+            offline: 'fa-radio'
+        };
+        if (iconEl) iconEl.className = `fa-solid ${iconMap[health.level] || 'fa-radio'}`;
+    }
+
+    const setText = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
+    };
+
+    setText('studio-health-title', health.alertTitle);
+    setText('studio-health-badge', health.badgeText);
+    setText('studio-health-msg', health.alertMessage);
+    setText('studio-upstream-state', health.upstreamOnline ? 'ONLINE' : 'STANDBY');
+    setText('studio-listener-count', `${health.listeners} (${health.wsListeners} WS / ${health.httpListeners} HTTP)`);
+    setText('metric-stream-time', formatDurationHms(health.elapsedSec));
+    setText('metric-stream-time-sub', health.upstreamOnline ? 'Continuous session uptime' : 'Starts when stream connects');
+    setText('metric-strength-pct', `${health.strengthPct}%`);
+    setText('metric-strength-sub', health.lastAudioAgeMs !== null ? `Packet gap: ${health.lastAudioAgeMs} ms` : 'Waiting for MP3 frames');
+
+    const barEl = document.getElementById('metric-strength-bar');
+    if (barEl) {
+        barEl.className = `studio-strength-bar-fill level-${health.level}`;
+        barEl.style.width = `${health.strengthPct}%`;
+    }
+
+    setText('metric-quality-title', health.qualityTitle);
+    setText('metric-quality-sub', health.qualitySub);
+    setText('metric-net-quality', health.netQualityLabel);
+    setText('metric-net-quality-sub', health.netQualitySub);
+    setText('metric-net-speed', health.studioSpeedStr);
+    setText('metric-net-speed-sub', health.adminSpeedSub);
+    setText('metric-studio-source', health.hostName || 'Local / Cloud Relay');
+    setText('metric-studio-source-sub', health.upstreamOnline ? 'Live feed locked cleanly' : 'Icecast port 8000 / 8001');
+
+    // Also keep active REC timer & byte counter ticking
+    const recBadge = document.getElementById('studio-rec-pill');
+    if (recBadge) {
+        const active = studioAudioState.recStatus === 'recording' || studioAudioState.recStatus === 'paused';
+        recBadge.style.display = active ? 'inline-flex' : 'none';
+        recBadge.className = `studio-rec-badge ${studioAudioState.recStatus === 'recording' ? 'is-recording' : (studioAudioState.recStatus === 'paused' ? 'is-paused' : '')}`;
+        setText('studio-rec-timer', formatDurationHms(getActiveRecordingElapsedSec()));
+        setText('studio-rec-bytes', `(${formatBytesCompact(studioAudioState.recBytes)})`);
+    }
+}
+
+function syncStudioMonitorAndRecUi() {
+    if (currentTask !== 'audio') return;
+    const monitorBtn = document.getElementById('studio-toggle-monitor-btn');
+    const muteBtn = document.getElementById('studio-mute-monitor-btn');
+    const monitorPill = document.getElementById('studio-monitor-pill');
+    const errEl = document.getElementById('studio-dsp-error');
+    const fftCap = document.getElementById('studio-fft-caption');
+    const recStartBtn = document.getElementById('studio-rec-start-btn');
+    const recPauseBtn = document.getElementById('studio-rec-pause-btn');
+    const recStopBtn = document.getElementById('studio-rec-stop-btn');
+    const recListEl = document.getElementById('studio-recordings-list');
+
+    if (monitorBtn) {
+        monitorBtn.disabled = studioAudioState.monitorLoading;
+        monitorBtn.className = studioAudioState.monitorActive ? 'btn-pill-danger' : 'btn-pill-teal';
+        monitorBtn.innerHTML = `<i class="fa-solid ${studioAudioState.monitorActive ? 'fa-stop' : 'fa-play'}"></i> ${studioAudioState.monitorLoading ? 'Connecting...' : (studioAudioState.monitorActive ? 'Stop Monitor' : 'Start Monitor')}`;
+    }
+    if (muteBtn) {
+        muteBtn.innerHTML = `<i class="fa-solid ${studioAudioState.muted ? 'fa-volume-xmark' : 'fa-volume-high'}"></i> ${studioAudioState.muted ? 'Unmute' : 'Mute'}`;
+    }
+    if (monitorPill) {
+        monitorPill.className = `status-chip ${studioAudioState.monitorActive ? 'mint' : ''}`;
+        monitorPill.textContent = studioAudioState.monitorStatusText;
+    }
+    if (errEl) {
+        errEl.textContent = studioAudioState.monitorError || '';
+        errEl.style.display = studioAudioState.monitorError ? 'block' : 'none';
+    }
+    if (fftCap) {
+        fftCap.textContent = studioAudioState.monitorActive
+            ? 'Live Audio Spectrum (Post-EQ & Limiter)'
+            : 'Click "Start Monitor" or "Record" below to activate live audio waveform';
+    }
+
+    const isRec = studioAudioState.recStatus === 'recording';
+    const isPaused = studioAudioState.recStatus === 'paused';
+    if (recStartBtn) recStartBtn.disabled = isRec || isPaused;
+    if (recPauseBtn) {
+        recPauseBtn.disabled = !(isRec || isPaused);
+        recPauseBtn.innerHTML = `<i class="fa-solid ${isPaused ? 'fa-play' : 'fa-pause'}"></i> ${isPaused ? 'Resume' : 'Pause'}`;
+    }
+    if (recStopBtn) recStopBtn.disabled = !(isRec || isPaused);
+    if (recListEl) {
+        recListEl.innerHTML = buildRecordingsListHtml();
+        recListEl.querySelectorAll('[data-del-rec]').forEach((btn) => {
+            btn.addEventListener('click', () => deleteStudioRecording(btn.dataset.delRec, syncStudioMonitorAndRecUi));
+        });
+    }
+    updateAudioStudioTelemetryUi();
+}
+
+function startAudioStudioUiLoops() {
+    stopAudioStudioUiLoops();
+
+    const runPoll = async () => {
+        if (currentTask !== 'audio') return;
+        const { streamUrl } = getCurrentStudioAudioContext();
+        await pollStudioRelayStatus(streamUrl);
+        updateAudioStudioTelemetryUi();
+    };
+    runPoll();
+    studioTelemetryPollTimer = setInterval(runPoll, 2500);
+    studioTickTimer = setInterval(updateAudioStudioTelemetryUi, 1000);
+
+    const drawSpectrum = () => {
+        if (currentTask !== 'audio') {
+            studioFftRafId = null;
+            return;
+        }
+        const canvasEl = document.getElementById('studio-fft-canvas');
+        if (canvasEl) {
+            const width = canvasEl.clientWidth || 600;
+            if (canvasEl.width !== width) canvasEl.width = width;
+            const ctx = canvasEl.getContext('2d');
+            const h = canvasEl.height;
+            ctx.clearRect(0, 0, width, h);
+
+            const analyser = studioAudioState.analyserNode;
+            if (studioAudioState.monitorActive && analyser && !studioAudioState.corsFallbackActive) {
+                const bins = new Uint8Array(analyser.frequencyBinCount);
+                analyser.getByteFrequencyData(bins);
+                const barCount = Math.min(64, bins.length);
+                const gap = 3;
+                const barW = Math.max(3, (width - gap * barCount) / barCount);
+
+                for (let i = 0; i < barCount; i++) {
+                    const ratio = bins[i] / 255;
+                    const barH = Math.max(4, ratio * (h - 10));
+                    const x = i * (barW + gap);
+                    const y = h - barH;
+                    ctx.fillStyle = ratio > 0.78 ? '#f59e0b' : (ratio > 0.45 ? '#2ee5c2' : '#1c736a');
+                    ctx.beginPath();
+                    if (ctx.roundRect) ctx.roundRect(x, y, barW, barH, 2);
+                    else ctx.rect(x, y, barW, barH);
+                    ctx.fill();
+                }
+            } else {
+                // Idle baseline bars
+                const barCount = 48;
+                const gap = 4;
+                const barW = Math.max(3, (width - gap * barCount) / barCount);
+                ctx.fillStyle = '#d1fae5';
+                for (let i = 0; i < barCount; i++) {
+                    ctx.fillRect(i * (barW + gap), h - 6, barW, 4);
+                }
+            }
+        }
+        studioFftRafId = requestAnimationFrame(drawSpectrum);
+    };
+    studioFftRafId = requestAnimationFrame(drawSpectrum);
+}
+
+function bindAudioStudioConsole() {
+    document.getElementById('studio-toggle-monitor-btn')?.addEventListener('click', async () => {
+        if (studioAudioState.monitorActive) {
+            stopStudioMonitor(syncStudioMonitorAndRecUi);
+        } else {
+            const { streamUrl } = getCurrentStudioAudioContext();
+            await startStudioMonitor(streamUrl, syncStudioMonitorAndRecUi);
+        }
+    });
+
+    document.getElementById('studio-mute-monitor-btn')?.addEventListener('click', () => {
+        studioAudioState.muted = !studioAudioState.muted;
+        applySoundSettingsToGraph();
+        syncStudioMonitorAndRecUi();
+    });
+
+    document.getElementById('studio-vol-slider')?.addEventListener('input', (ev) => {
+        studioAudioState.volume = Math.max(0, Math.min(1, Number(ev.target.value) / 100));
+        if (studioAudioState.volume > 0 && studioAudioState.muted) {
+            studioAudioState.muted = false;
+        }
+        applySoundSettingsToGraph();
+        const el = document.getElementById('studio-vol-readout');
+        if (el) el.textContent = `${Math.round(studioAudioState.volume * 100)}%`;
+        const muteBtn = document.getElementById('studio-mute-monitor-btn');
+        if (muteBtn) {
+            muteBtn.innerHTML = `<i class="fa-solid ${studioAudioState.muted ? 'fa-volume-xmark' : 'fa-volume-high'}"></i> ${studioAudioState.muted ? 'Unmute' : 'Mute'}`;
+        }
+    });
+
+    document.getElementById('studio-rec-start-btn')?.addEventListener('click', async () => {
+        const { streamUrl } = getCurrentStudioAudioContext();
+        const title = document.getElementById('canvas-audio-title')?.value?.trim() || 'DCLM Broadcast';
+        await startStudioRecording(streamUrl, title, syncStudioMonitorAndRecUi);
+    });
+
+    document.getElementById('studio-rec-pause-btn')?.addEventListener('click', () => {
+        togglePauseStudioRecording(syncStudioMonitorAndRecUi);
+    });
+
+    document.getElementById('studio-rec-stop-btn')?.addEventListener('click', () => {
+        stopStudioRecording(syncStudioMonitorAndRecUi);
+    });
+
+    document.querySelectorAll('[data-del-rec]').forEach((btn) => {
+        btn.addEventListener('click', () => deleteStudioRecording(btn.dataset.delRec, syncStudioMonitorAndRecUi));
+    });
+
+    const syncEqSlidersDom = () => {
+        EQ_BANDS.forEach((_, idx) => {
+            const slider = document.querySelector(`.studio-eq-slider[data-eq-idx="${idx}"]`);
+            const readout = document.getElementById(`studio-eq-val-${idx}`);
+            const g = studioAudioState.eqGains[idx] || 0;
+            if (slider) slider.value = String(g);
+            if (readout) readout.textContent = `${g > 0 ? '+' : ''}${g.toFixed(1)} dB`;
+        });
+        document.querySelectorAll('[data-eq-preset]').forEach((chip) => {
+            chip.classList.toggle('active', chip.dataset.eqPreset === studioAudioState.activePreset);
+        });
+    };
+
+    document.querySelectorAll('.studio-eq-slider').forEach((slider) => {
+        slider.addEventListener('input', (ev) => {
+            const idx = Number(ev.target.dataset.eqIdx);
+            setEqBandGain(idx, Number(ev.target.value));
+            syncEqSlidersDom();
+        });
+    });
+
+    document.querySelectorAll('[data-eq-preset]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            applyEqPreset(chip.dataset.eqPreset);
+            syncEqSlidersDom();
+        });
+    });
+
+    document.getElementById('studio-eq-reset-btn')?.addEventListener('click', () => {
+        applyEqPreset('flat');
+        syncEqSlidersDom();
+    });
+
+    document.getElementById('studio-preamp-slider')?.addEventListener('input', (ev) => {
+        studioAudioState.preampGain = Math.max(0.5, Math.min(2.0, Number(ev.target.value) / 100));
+        applySoundSettingsToGraph();
+        const db = ((studioAudioState.preampGain - 1) * 12).toFixed(1);
+        const out = document.getElementById('studio-preamp-readout');
+        if (out) out.textContent = `${studioAudioState.preampGain.toFixed(2)}x (${Number(db) > 0 ? '+' : ''}${db} dB)`;
+    });
+
+    document.getElementById('studio-pan-slider')?.addEventListener('input', (ev) => {
+        studioAudioState.pan = Math.max(-1, Math.min(1, Number(ev.target.value) / 100));
+        applySoundSettingsToGraph();
+        const out = document.getElementById('studio-pan-readout');
+        if (out) {
+            out.textContent = studioAudioState.pan === 0
+                ? 'Center'
+                : (studioAudioState.pan < 0 ? `L ${Math.round(Math.abs(studioAudioState.pan) * 100)}%` : `R ${Math.round(studioAudioState.pan * 100)}%`);
+        }
+    });
+
+    document.getElementById('studio-comp-toggle')?.addEventListener('change', (ev) => {
+        studioAudioState.compressorEnabled = Boolean(ev.target.checked);
+        applySoundSettingsToGraph();
+    });
+
+    document.getElementById('studio-lowcut-toggle')?.addEventListener('change', (ev) => {
+        studioAudioState.lowCutEnabled = Boolean(ev.target.checked);
+        applySoundSettingsToGraph();
+    });
+}
+
 function renderAudioWorkspace(canvas, options = {}) {
     const isLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
     const staged = consoleState.studioStaging;
@@ -1186,12 +1813,22 @@ function renderAudioWorkspace(canvas, options = {}) {
         'Workers & Leaders Training'
     ];
 
+    const initialHealth = evaluateStreamHealth({
+        isLive,
+        isStaged: isStagedReady,
+        streamUrl: rawUrl,
+        liveAudio: consoleState.liveAudio,
+        studioTelemetry: consoleState.studioTelemetry
+    });
+
     canvas.innerHTML = `
         ${renderSubHeader(
             'Live Audio Broadcast Studio',
-            'Review or edit the Program Title before going live, update titles seamlessly mid-stream, or connect any remote studio stream URL.',
+            'Real-time stream health telemetry, studio mixer, equalizer, recorder, and multi-device go-live controls.',
             `<span class="status-chip ${isLive ? 'red' : (isStagedReady ? 'amber' : 'mint')}">${isLive ? 'LIVE STREAM ON AIR' : (isStagedReady ? 'STAGED — EDIT TITLE TO GO LIVE' : '24/7 PLAYLIST ACTIVE')}</span>`
         )}
+        ${buildAudioHealthBannerHtml(initialHealth)}
+        ${buildAudioTelemetryGridHtml(initialHealth)}
         ${isStagedReady ? `
             <div class="hq-staging-banner">
                 <div>
@@ -1211,7 +1848,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                         <i class="fa-solid fa-circle fa-beat-fade" style="font-size:10px;"></i> ON AIR NOW: ${currentTitle}
                     </div>
                     <div class="hq-staging-sub">
-                        Speaker: <strong>${currentAnnounce}</strong> &bull; Edit the Program Title below and click <strong>Update Program Title Only</strong> without dropping listeners.
+                        Speaker: <strong>${currentAnnounce}</strong> &bull; Edit the Program Title below and click <strong>Update Title &amp; Banner Only</strong> without dropping listeners.
                     </div>
                 </div>
             </div>
@@ -1287,9 +1924,12 @@ function renderAudioWorkspace(canvas, options = {}) {
                 <div><strong>3. Zero-Drop Title &amp; Banner Edits:</strong> Use <b>Edit Title</b>, <b>Upload Flyer</b>, and <b>Update Title &amp; Banner Only</b> while live to swap program artwork/titles without disconnecting listeners.</div>
             </div>
         </div>
+        ${buildAudioStudioMixerHtml()}
     `;
 
     bindBackToDashButtons(canvas);
+    bindAudioStudioConsole();
+    startAudioStudioUiLoops();
 
     const bannerPreviewEl = document.getElementById('canvas-audio-banner-preview');
     const bannerBadgeEl = document.getElementById('canvas-audio-banner-badge');
@@ -1369,7 +2009,7 @@ function renderAudioWorkspace(canvas, options = {}) {
     }
 
     document.getElementById('edit-audio-title-btn')?.addEventListener('click', focusTitleInput);
-    canvas.querySelectorAll('.hq-preset-chip').forEach((chip) => {
+    canvas.querySelectorAll('.hq-preset-chip[data-preset-title]').forEach((chip) => {
         chip.addEventListener('click', () => {
             if (titleInputEl) {
                 titleInputEl.value = chip.dataset.presetTitle || '';
@@ -1409,6 +2049,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                 bannerUrl: selectedBannerUrl,
                 announcement: speaker,
                 isLive: true,
+                startedAt: consoleState.liveAudio?.startedAt || Date.now(),
                 lastUpdated: new Date().toISOString(),
                 updatedBy: adminName
             };
@@ -1423,7 +2064,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                     key: 'radio_broadcast',
                     value: {
                         activeTrackId: 'live',
-                        startedAt: Date.now(),
+                        startedAt: payload.startedAt,
                         title,
                         speaker,
                         bannerUrl: selectedBannerUrl,
@@ -1470,6 +2111,9 @@ function renderAudioWorkspace(canvas, options = {}) {
 
         try {
             const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
+            const startedAt = consoleState.liveAudio?.isLive && consoleState.liveAudio?.startedAt
+                ? consoleState.liveAudio.startedAt
+                : Date.now();
             const payload = {
                 audioUrl: url,
                 wsUrl,
@@ -1478,6 +2122,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                 bannerUrl: selectedBannerUrl,
                 announcement: speaker,
                 isLive: true,
+                startedAt,
                 lastUpdated: new Date().toISOString(),
                 updatedBy: adminName
             };
@@ -1494,7 +2139,7 @@ function renderAudioWorkspace(canvas, options = {}) {
                 key: 'radio_broadcast',
                 value: {
                     activeTrackId: 'live',
-                    startedAt: Date.now(),
+                    startedAt,
                     title,
                     speaker,
                     bannerUrl: selectedBannerUrl,

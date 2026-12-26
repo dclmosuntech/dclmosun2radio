@@ -14,33 +14,52 @@ const SAMPLE_RATES = {
 };
 
 /**
- * Computes exact byte length of an MPEG Layer III audio frame starting at offset,
- * or -1 if the 4-byte header is not a valid MPEG Layer III frame header.
+ * Parses an MPEG Layer III frame header starting at offset and returns full metadata,
+ * or null if invalid.
  */
-export function parseMp3FrameLength(buf, offset) {
-    if (offset + 4 > buf.length) return -1;
+export function parseMp3FrameHeader(buf, offset) {
+    if (!buf || offset + 4 > buf.length) return null;
 
     const b0 = buf[offset];
     const b1 = buf[offset + 1];
-    if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) return -1;
+    if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) return null;
 
     const versionId = (b1 >> 3) & 0x03; // 0=2.5, 1=reserved, 2=2, 3=1
     const layer = (b1 >> 1) & 0x03;     // 1=Layer III
-    if (versionId === 1 || layer !== 1) return -1;
+    if (versionId === 1 || layer !== 1) return null;
 
     const b2 = buf[offset + 2];
     const bitrateIdx = (b2 >> 4) & 0x0f;
     const sampleRateIdx = (b2 >> 2) & 0x03;
     const padding = (b2 >> 1) & 0x01;
 
-    if (bitrateIdx === 0 || bitrateIdx === 15 || sampleRateIdx === 3) return -1;
+    if (bitrateIdx === 0 || bitrateIdx === 15 || sampleRateIdx === 3) return null;
 
     const bitrateKbps = versionId === 3 ? MPEG1_BITRATES[bitrateIdx] : MPEG2_BITRATES[bitrateIdx];
     const sampleRate = SAMPLE_RATES[versionId][sampleRateIdx];
-    if (!bitrateKbps || !sampleRate) return -1;
+    if (!bitrateKbps || !sampleRate) return null;
 
+    const channelMode = (buf[offset + 3] >> 6) & 0x03; // 3 = Single channel (Mono)
+    const channels = channelMode === 3 ? 1 : 2;
     const multiplier = versionId === 3 ? 144000 : 72000;
-    return Math.floor((multiplier * bitrateKbps) / sampleRate) + padding;
+    const frameLength = Math.floor((multiplier * bitrateKbps) / sampleRate) + padding;
+
+    return {
+        frameLength,
+        bitrateKbps,
+        sampleRate,
+        channels,
+        version: versionId === 3 ? 'MPEG-1 Layer III' : (versionId === 2 ? 'MPEG-2 Layer III' : 'MPEG-2.5 Layer III'),
+    };
+}
+
+/**
+ * Computes exact byte length of an MPEG Layer III audio frame starting at offset,
+ * or -1 if the 4-byte header is not a valid MPEG Layer III frame header.
+ */
+export function parseMp3FrameLength(buf, offset) {
+    const info = parseMp3FrameHeader(buf, offset);
+    return info ? info.frameLength : -1;
 }
 
 /**

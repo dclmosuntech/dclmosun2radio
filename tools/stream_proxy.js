@@ -7,7 +7,7 @@
  */
 import http from 'http';
 import { WebSocketServer } from 'ws';
-import { Mp3FrameParser, FrameBurstRing } from './mp3_framer.js';
+import { Mp3FrameParser, FrameBurstRing, parseMp3FrameHeader } from './mp3_framer.js';
 import { HlsAudioSegmenter } from './hls_muxer.js';
 
 const ICECAST_HOST = '127.0.0.1';
@@ -34,6 +34,108 @@ let upstreamReq = null;
 let reconnectTimer = null;
 let lastStatusLog = null;
 let lastAudioAt = 0;
+let upstreamStartedAt = 0;
+let upstreamDrops = 0;
+let totalBytesIn = 0;
+let streamMeta = {
+    bitrateKbps: 0,
+    sampleRate: 0,
+    channels: 0,
+    codec: 'MP3',
+};
+
+const INGRESS_WINDOW_MS = 5000;
+const DROP_WINDOW_MS = 60000;
+const ingressSamples = [];
+const recentDropEvents = [];
+
+function recordIngressSample(bytes) {
+    const now = Date.now();
+    totalBytesIn += bytes;
+    ingressSamples.push({ ts: now, bytes });
+    const cutoff = now - INGRESS_WINDOW_MS;
+    while (ingressSamples.length > 0 && ingressSamples[0].ts < cutoff) {
+        ingressSamples.shift();
+    }
+}
+
+function recordDropEvent() {
+    const now = Date.now();
+    recentDropEvents.push(now);
+    const cutoff = now - DROP_WINDOW_MS;
+    while (recentDropEvents.length > 0 && recentDropEvents[0] < cutoff) {
+        recentDropEvents.shift();
+    }
+}
+
+function getTelemetrySnapshot() {
+    const now = Date.now();
+    const ingressCutoff = now - INGRESS_WINDOW_MS;
+    while (ingressSamples.length > 0 && ingressSamples[0].ts < ingressCutoff) {
+        ingressSamples.shift();
+    }
+    const dropCutoff = now - DROP_WINDOW_MS;
+    while (recentDropEvents.length > 0 && recentDropEvents[0] < dropCutoff) {
+        recentDropEvents.shift();
+    }
+
+    const windowBytes = ingressSamples.reduce((sum, s) => sum + s.bytes, 0);
+    const oldestTs = ingressSamples.length > 0 ? ingressSamples[0].ts : now;
+    const elapsedSec = Math.max(0.5, (now - oldestTs) / 1000);
+    const bytesPerSec = upstreamActive && ingressSamples.length > 0 ? Math.round(windowBytes / elapsedSec) : 0;
+    const measuredKbps = upstreamActive && ingressSamples.length > 0 ? Number(((bytesPerSec * 8) / 1000).toFixed(1)) : 0;
+    const lastAudioAgeMs = lastAudioAt ? Math.max(0, now - lastAudioAt) : null;
+    const uptimeSec = upstreamActive && upstreamStartedAt ? Math.max(0, Math.floor((now - upstreamStartedAt) / 1000)) : 0;
+
+    let health = 'offline';
+    let healthReason = 'Standby — waiting for BUTT / encoder stream on Icecast port 8000';
+
+    if (upstreamActive) {
+        if (lastAudioAgeMs === null || lastAudioAgeMs > 4000) {
+            health = 'critical';
+            healthReason = lastAudioAgeMs === null
+                ? 'Encoder connected but no audio frames received yet'
+                : `Not receiving enough audio data (${(lastAudioAgeMs / 1000).toFixed(1)}s silence)`;
+        } else if (lastAudioAgeMs > 1800) {
+            health = 'weak';
+            healthReason = `Weak encoder feed — packet jitter (${lastAudioAgeMs}ms gap)`;
+        } else if (streamMeta.bitrateKbps > 0 && uptimeSec >= 6 && measuredKbps < streamMeta.bitrateKbps * 0.65) {
+            health = 'weak';
+            healthReason = `Low incoming bitrate (${measuredKbps} kbps vs ${streamMeta.bitrateKbps} kbps encoder target)`;
+        } else if (recentDropEvents.length >= 3) {
+            health = 'good';
+            healthReason = `Upstream healthy (${recentDropEvents.length} slow listener sockets cycled in last 60s)`;
+        } else {
+            health = 'excellent';
+            healthReason = 'Stream ingress steady & healthy';
+        }
+    }
+
+    return {
+        status: upstreamActive ? 'ONLINE' : 'STANDBY',
+        contentType: upstreamContentType,
+        codec: streamMeta.codec,
+        bitrateKbps: streamMeta.bitrateKbps || 0,
+        measuredKbps,
+        bytesPerSec,
+        sampleRate: streamMeta.sampleRate || 0,
+        channels: streamMeta.channels || 0,
+        upstreamStartedAt: upstreamStartedAt || null,
+        uptimeSec,
+        lastAudioAgeMs,
+        listeners: httpListeners.size + wsListeners.size,
+        httpListeners: httpListeners.size,
+        wsListeners: wsListeners.size,
+        recentDrops: recentDropEvents.length,
+        upstreamDrops,
+        totalBytesIn,
+        wsSupported: true,
+        hlsSupported: true,
+        hlsReady: hlsSegmenter.isReady(),
+        health,
+        healthReason,
+    };
+}
 
 function logStateOnce(state, message) {
     if (lastStatusLog !== state) {
@@ -46,6 +148,16 @@ function broadcastAudioBuffer(alignedChunk) {
     if (!alignedChunk || alignedChunk.length === 0) return;
 
     lastAudioAt = Date.now();
+    recordIngressSample(alignedChunk.length);
+
+    const frameInfo = parseMp3FrameHeader(alignedChunk, 0);
+    if (frameInfo) {
+        streamMeta.bitrateKbps = frameInfo.bitrateKbps;
+        streamMeta.sampleRate = frameInfo.sampleRate;
+        streamMeta.channels = frameInfo.channels;
+        streamMeta.codec = 'MP3';
+    }
+
     httpBurst.push(alignedChunk);
     wsBurst.push(alignedChunk);
     if (upstreamContentType.toLowerCase().includes('mpeg') || upstreamContentType.toLowerCase().includes('mp3')) {
@@ -59,7 +171,8 @@ function broadcastAudioBuffer(alignedChunk) {
                 continue;
             }
             if (res.socket && res.socket.writableLength > MAX_HTTP_BACKLOG) {
-                console.warn('[Proxy] Reaping unresponsive HTTP listener (>2MB backlog).');
+                console.warn('[Proxy] Reaping unresponsive HTTP listener (>256KB backlog).');
+                recordDropEvent();
                 httpListeners.delete(res);
                 try { res.destroy(); } catch (e) {}
                 continue;
@@ -77,7 +190,8 @@ function broadcastAudioBuffer(alignedChunk) {
                 continue;
             }
             if (ws.bufferedAmount > MAX_WS_BACKLOG) {
-                console.warn('[Proxy] Cycling severely stalled WS listener (>512KB backlog).');
+                console.warn('[Proxy] Cycling severely stalled WS listener (>128KB backlog).');
+                recordDropEvent();
                 wsListeners.delete(ws);
                 try { ws.close(4008, 'Backpressure reconnect'); } catch (e) {}
                 continue;
@@ -128,6 +242,15 @@ function connectToIcecastUpstream() {
 
         upstreamContentType = res.headers['content-type'] || 'audio/mpeg';
         upstreamActive = true;
+        upstreamStartedAt = Date.now();
+        totalBytesIn = 0;
+        ingressSamples.length = 0;
+        streamMeta = {
+            bitrateKbps: 0,
+            sampleRate: 0,
+            channels: 0,
+            codec: upstreamContentType.toLowerCase().includes('aac') ? 'AAC' : 'MP3',
+        };
         mp3Parser.reset();
         httpBurst.clear();
         wsBurst.clear();
@@ -163,6 +286,8 @@ function connectToIcecastUpstream() {
             if (upstreamReq !== req) return;
             upstreamReq = null;
             upstreamActive = false;
+            upstreamStartedAt = 0;
+            upstreamDrops += 1;
             httpBurst.clear();
             wsBurst.clear();
             hlsSegmenter.reset();
@@ -201,6 +326,7 @@ const server = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Range, Accept, Icy-MetaData, Content-Type');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
     res.setHeader('Access-Control-Expose-Headers', '*');
 
     if (req.socket) {
@@ -217,17 +343,7 @@ const server = http.createServer((req, res) => {
     const reqPath = (req.url || '/').split('?')[0];
 
     if (reqPath === '/status' || reqPath === '/stats' || reqPath === '/status-json.xsl') {
-        const body = JSON.stringify({
-            status: upstreamActive ? 'ONLINE' : 'STANDBY',
-            contentType: upstreamContentType,
-            listeners: httpListeners.size + wsListeners.size,
-            httpListeners: httpListeners.size,
-            wsListeners: wsListeners.size,
-            lastAudioAgeMs: lastAudioAt ? Date.now() - lastAudioAt : null,
-            wsSupported: true,
-            hlsSupported: true,
-            hlsReady: hlsSegmenter.isReady(),
-        });
+        const body = JSON.stringify(getTelemetrySnapshot());
         res.writeHead(200, {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-cache, no-store, max-age=0',

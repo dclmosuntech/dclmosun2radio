@@ -157,6 +157,15 @@ let isShuttingDown = false;
 let cloudflareFallbackTimer = null;
 let activeReadline = null;
 let interactivePromptShown = false;
+let telemetryTimer = null;
+let tunnelEdgeDrops = 0;
+let tunnelClientDisconnects = 0;
+let tunnelState = 'CONNECTING';
+let lastTunnelError = '';
+let lastTunnelErrorAt = null;
+let lastTelemetryPushKey = '';
+let lastTelemetryPushAt = 0;
+let lastSupabaseRttMs = null;
 
 const DEFAULT_PROGRAM_TITLE = 'DCLM OSUN II LIVE SANCTUARY BROADCAST';
 const DEFAULT_SPEAKER_NAME = 'PASTOR W.F. KUMUYI / SANCTUARY FEED';
@@ -408,15 +417,18 @@ function startCloudflareTunnel() {
     capturedUrl = null;
     echo('📡 [4/4] Establishing Cloudflare HTTP/2 Streaming Tunnel (HTTPS + WSS)...');
 
-    // --protocol http2 uses TCP port 443 cleanly even when ISPs/OpenDNS throttle UDP QUIC
+    // --protocol http2 + --edge-ip-version 4 uses stable IPv4 TCP/443 and avoids ISP UDP/IPv6 resets
     const proc = spawn(cloudflaredPath, [
         'tunnel',
         '--protocol', 'http2',
+        '--edge-ip-version', '4',
+        '--retries', '15',
         '--no-autoupdate',
         '--url', 'http://127.0.0.1:8001'
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
 
     activeTunnel = proc;
+    tunnelState = 'CONNECTING';
 
     // Fallback to SSH if Cloudflare does not assign a URL within 25 seconds
     if (cloudflareFallbackTimer) clearTimeout(cloudflareFallbackTimer);
@@ -431,8 +443,23 @@ function startCloudflareTunnel() {
     const onOutput = (chunk) => {
         const text = chunk.toString();
         process.stdout.write(text);
+
+        if (/connection with edge closed|Serve tunnel error|Connection terminated/i.test(text)) {
+            tunnelEdgeDrops += 1;
+            tunnelState = 'RECONNECTING';
+            lastTunnelError = 'Cloudflare edge connection dropped — auto-retrying';
+            lastTunnelErrorAt = new Date().toISOString();
+        } else if (/client disconnected|context canceled/i.test(text)) {
+            tunnelClientDisconnects += 1;
+        } else if (/Registered tunnel connection/i.test(text)) {
+            tunnelState = 'CONNECTED';
+        }
+
         const match = text.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/i);
-        if (match) handleTunnelUrl(match[0]);
+        if (match) {
+            tunnelState = 'CONNECTED';
+            handleTunnelUrl(match[0]);
+        }
     };
 
     proc.stdout.on('data', onOutput);
@@ -445,13 +472,80 @@ function startCloudflareTunnel() {
         }
         if (isShuttingDown) return;
         if (activeTunnel !== proc) return;
+        tunnelState = 'DOWN';
         echo(`\n⚠️ Cloudflare Tunnel exited (code ${code}). Reconnecting in 3s...`);
         capturedUrl = null;
         setTimeout(startCloudflareTunnel, 3000);
     });
 }
 
+function startStudioTelemetryReporter() {
+    if (telemetryTimer) return;
+    telemetryTimer = setInterval(async () => {
+        if (isShuttingDown) return;
+        try {
+            const localRes = await fetch('http://127.0.0.1:8001/status', { signal: AbortSignal.timeout(2500) });
+            if (!localRes.ok) return;
+            const stats = await localRes.json();
+
+            const summaryKey = [
+                stats.status,
+                stats.health,
+                tunnelState,
+                tunnelEdgeDrops,
+                stats.listeners,
+                capturedUrl || ''
+            ].join('|');
+
+            const now = Date.now();
+            if (summaryKey === lastTelemetryPushKey && now - lastTelemetryPushAt < 12000) {
+                return;
+            }
+            lastTelemetryPushKey = summaryKey;
+            lastTelemetryPushAt = now;
+
+            const t0 = Date.now();
+            const res = await upsertAppSetting('studio_telemetry', {
+                hostName: os.hostname(),
+                online: true,
+                status: stats.status,
+                contentType: stats.contentType,
+                codec: stats.codec,
+                bitrateKbps: stats.bitrateKbps,
+                measuredKbps: stats.measuredKbps,
+                bytesPerSec: stats.bytesPerSec,
+                sampleRate: stats.sampleRate,
+                channels: stats.channels,
+                upstreamStartedAt: stats.upstreamStartedAt,
+                uptimeSec: stats.uptimeSec,
+                lastAudioAgeMs: stats.lastAudioAgeMs,
+                listeners: stats.listeners,
+                httpListeners: stats.httpListeners,
+                wsListeners: stats.wsListeners,
+                recentDrops: stats.recentDrops,
+                upstreamDrops: stats.upstreamDrops,
+                health: stats.health,
+                healthReason: stats.healthReason,
+                tunnelState,
+                tunnelEdgeDrops,
+                tunnelClientDisconnects,
+                lastTunnelError,
+                lastTunnelErrorAt,
+                supabaseRttMs: lastSupabaseRttMs,
+                streamUrl: capturedUrl ? `${capturedUrl}/live` : '',
+                reportedAt: new Date().toISOString()
+            });
+            if (res && res.ok) {
+                lastSupabaseRttMs = Date.now() - t0;
+            }
+        } catch (_) {
+            // Best-effort heartbeat
+        }
+    }, 4000);
+}
+
 function startBestTunnel() {
+    startStudioTelemetryReporter();
     startCloudflareTunnel();
 }
 
@@ -463,6 +557,10 @@ async function cleanShutdown() {
     if (isShuttingDown) return;
     isShuttingDown = true;
     if (cloudflareFallbackTimer) clearTimeout(cloudflareFallbackTimer);
+    if (telemetryTimer) {
+        clearInterval(telemetryTimer);
+        telemetryTimer = null;
+    }
     try { if (activeReadline) activeReadline.close(); } catch (e) {}
 
     echo('\n🛑 Shutting down radio studio... Setting live status to OFFLINE in Supabase...');
@@ -499,6 +597,14 @@ async function cleanShutdown() {
                 speaker: '',
                 hostName: os.hostname(),
                 stoppedAt: new Date().toISOString()
+            }),
+            upsertAppSetting('studio_telemetry', {
+                online: false,
+                status: 'OFFLINE',
+                health: 'offline',
+                tunnelState: 'OFFLINE',
+                hostName: os.hostname(),
+                reportedAt: new Date().toISOString()
             }),
             fetch(`${SUPABASE_URL}/rest/v1/app_settings?key=eq.radio_broadcast`, {
                 method: 'DELETE',
