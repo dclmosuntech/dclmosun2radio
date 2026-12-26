@@ -10,28 +10,43 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object DclmColors {
-    val BackgroundDark = Color(0xFF030816)
-    val SurfaceDark = Color(0xFF081427)
-    val CardDark = Color(0xFF0D1D36)
+    val BackgroundDark = Color(0xFF050D1D)
+    val BackgroundRadialTop = Color(0xFF0D1E36)
+    val BackgroundDeep = Color(0xFF030816)
+    val HeaderBg = Color(0xF5081324)
+    val BottomNavBg = Color(0xFA040A18)
+    val PlayerBarBg = Color(0xFA091527)
+    val SurfaceDark = Color(0xFF0B1827)
+    val CardDark = Color(0xFF0D1E31)
+    val RadioCardBg = Color(0xFF0A1628)
     val CardBorder = Color(0x14FFFFFF)
 
     val CyanAccent = Color(0xFF38BDF8)
+    val CyanDeep = Color(0xFF0E5FA3)
     val EmeraldAccent = Color(0xFF38EF7D)
     val PurpleAccent = Color(0xFFA855F7)
+    val PurpleLight = Color(0xFFC084FC)
     val PurpleDeep = Color(0xFF6B21A8)
     val CoralAccent = Color(0xFFEF4444)
-    val TealAccent = Color(0xFF14B8A6)
+    val CoralLight = Color(0xFFF87171)
+    val TealAccent = Color(0xFF2DD4BF)
+    val TealBorder = Color(0xFF14B8A6)
     val AmberAccent = Color(0xFFF59E0B)
+    val AmberLight = Color(0xFFFBBF24)
     val PinkAccent = Color(0xFFEC4899)
+    val PinkLight = Color(0xFFF472B6)
+    val BibleAccent = Color(0xFFE05C2A)
 
-    val CardRadioBg = Color(0xFF0C233C)
-    val CardLiveBg = Color(0xFF2A1219)
-    val CardLibraryBg = Color(0xFF0D2826)
-    val CardDoctrineBg = Color(0xFF201335)
-    val CardGivingBg = Color(0xFF2B200B)
-    val CardHymnsBg = Color(0xFF2C1224)
+    // Exact website card tints (matching style.css @media mobile rules)
+    val CardRadioBg = Color(0xEB0E2946)
+    val CardLiveBg = Color(0xEB30151D)
+    val CardLibraryBg = Color(0xEB0F2F2D)
+    val CardDoctrineBg = Color(0xEB25173E)
+    val CardGivingBg = Color(0xEB31250D)
+    val CardHymnsBg = Color(0xEB321529)
 
     val TextPrimary = Color(0xFFFFFFFF)
+    val TextLight = Color(0xFFE2E8F0)
     val TextSecondary = Color(0xFF94A3B8)
     val TextMuted = Color(0xFF64748B)
 }
@@ -55,7 +70,7 @@ private val DclmTypography = Typography(
     headlineSmall = TextStyle(
         fontSize = 20.sp,
         fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.3).sp
+        letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
         fontSize = 16.sp,

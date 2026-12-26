@@ -77,8 +77,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.parseColor("#FF081427"))
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.parseColor("#FF081324")),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.parseColor("#FF040A18"))
         )
         super.onCreate(savedInstanceState)
 
@@ -191,7 +191,9 @@ class MainActivity : ComponentActivity() {
                                     viewModel.playOnDemandTrack(track, PlaybackMode.RADIO)
                                 },
                                 onVolumeChange = { vol -> viewModel.radioController.setVolume(vol) },
-                                onToggleMute = { viewModel.radioController.toggleMute() }
+                                onToggleMute = { viewModel.radioController.toggleMute() },
+                                onBackHome = { viewModel.navigateTo(AppScreen.HOME, checkGuestGate = false) },
+                                onOpenPlaylist = { viewModel.navigateTo(AppScreen.PLAYLIST) }
                             )
                             AppScreen.WATCH_LIVE -> WatchLiveScreen(
                                 liveVideo = uiState.liveVideo,
@@ -203,7 +205,12 @@ class MainActivity : ComponentActivity() {
                                 onPauseAudioForVideo = { viewModel.pauseAudioForVideo() },
                                 onSendMessage = { txt -> viewModel.sendLiveChatMessage(txt) },
                                 onSendReaction = { emoji -> viewModel.sendLiveReaction(emoji) },
-                                onOpenAuth = { viewModel.openAuthSheet(isSignup = false) }
+                                onOpenAuth = { viewModel.openAuthSheet(isSignup = false) },
+                                onNavigateToRadio = {
+                                    viewModel.playRadioOrLive(false)
+                                    viewModel.navigateTo(AppScreen.RADIO, checkGuestGate = false)
+                                },
+                                onBackHome = { viewModel.navigateTo(AppScreen.HOME, checkGuestGate = false) }
                             )
                             AppScreen.LIBRARY -> LibraryScreen(
                                 radioTracks = uiState.radioTracks,
@@ -217,7 +224,8 @@ class MainActivity : ComponentActivity() {
                             )
                             AppScreen.DOCTRINE -> DoctrineScreen(
                                 doctrines = uiState.doctrines,
-                                onOpenBibleRef = { ref -> viewModel.openBibleReference(ref) }
+                                onOpenBibleRef = { ref -> viewModel.openBibleReference(ref) },
+                                onBackHome = { viewModel.navigateTo(AppScreen.HOME, checkGuestGate = false) }
                             )
                             AppScreen.GIVING -> GivingScreen(
                                 onBackHome = { viewModel.navigateTo(AppScreen.HOME, checkGuestGate = false) }
@@ -226,7 +234,8 @@ class MainActivity : ComponentActivity() {
                                 hymns = uiState.hymns,
                                 player = playerState,
                                 onPlayHymn = { hymn -> viewModel.playHymn(hymn) },
-                                onTogglePlayPause = { viewModel.radioController.togglePlayPause() }
+                                onTogglePlayPause = { viewModel.radioController.togglePlayPause() },
+                                onBackHome = { viewModel.navigateTo(AppScreen.HOME, checkGuestGate = false) }
                             )
                             AppScreen.SEARCH -> SearchScreen(
                                 radioTracks = uiState.radioTracks,

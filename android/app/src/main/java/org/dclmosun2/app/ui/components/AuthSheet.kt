@@ -50,19 +50,12 @@ import androidx.compose.ui.unit.sp
 import org.dclmosun2.app.ui.theme.DclmColors
 
 private val OSUN_II_REGIONS = listOf(
-    "Osogbo",
-    "Ede",
-    "Iwo",
-    "Ejigbo",
-    "Ifon",
-    "Ikirun",
-    "Iragbiji",
-    "Okuku",
-    "Otan Ayegbaju",
-    "Ila Orangun",
-    "Inisa",
-    "Gbongan",
-    "Other / Guest"
+    "IFE REGION",
+    "ORIADE REGION",
+    "IFE SOUTH REGION",
+    "IKIRE REGION",
+    "ISASA REGION",
+    "ILESA REGION"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,7 +73,7 @@ fun AuthBottomSheet(
     var phone by remember { mutableStateOf("") }
     var firstName by remember { mutableStateOf("") }
     var lastName by remember { mutableStateOf("") }
-    var region by remember { mutableStateOf("Osogbo") }
+    var region by remember { mutableStateOf("IFE REGION") }
     var group by remember { mutableStateOf("") }
     var regionMenuOpen by remember { mutableStateOf(false) }
 

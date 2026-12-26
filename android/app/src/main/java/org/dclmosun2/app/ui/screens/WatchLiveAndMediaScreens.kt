@@ -27,27 +27,36 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ListAlt
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.TvOff
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,9 +66,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,7 +80,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,7 +99,6 @@ import org.dclmosun2.app.data.ChatMessage
 import org.dclmosun2.app.data.HymnItem
 import org.dclmosun2.app.data.LiveVideoSettings
 import org.dclmosun2.app.data.OutlineItem
-import org.dclmosun2.app.data.PlaybackMode
 import org.dclmosun2.app.data.PlayerUiState
 import org.dclmosun2.app.data.RadioTrack
 import org.dclmosun2.app.data.RecentlyPlayedItem
@@ -109,13 +117,13 @@ fun WatchLiveScreen(
     onPauseAudioForVideo: () -> Unit,
     onSendMessage: (String) -> Unit,
     onSendReaction: (String) -> Unit,
-    onOpenAuth: () -> Unit
+    onOpenAuth: () -> Unit,
+    onNavigateToRadio: () -> Unit,
+    onBackHome: () -> Unit
 ) {
     DisposableEffect(Unit) {
         onPresenceChanged(true)
-        onDispose {
-            onPresenceChanged(false)
-        }
+        onDispose { onPresenceChanged(false) }
     }
 
     LaunchedEffect(liveVideo.videoUrl) {
@@ -124,134 +132,211 @@ fun WatchLiveScreen(
         }
     }
 
+    if (liveVideo.videoUrl.isBlank()) {
+        // Exact website #live-stream-offline-card (.offline-card-glass)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                    )
+                )
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+        ) {
+            IconButton(
+                onClick = onBackHome,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(34.dp)
+            ) {
+                Icon(Icons.Rounded.Home, contentDescription = "Home", tint = DclmColors.TextSecondary)
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // .offline-icon-ring
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(
+                                    DclmColors.PurpleAccent.copy(alpha = 0.24f),
+                                    DclmColors.PurpleAccent.copy(alpha = 0.04f)
+                                )
+                            )
+                        )
+                        .padding(1.5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = Color.Transparent,
+                        shape = CircleShape,
+                        border = BorderStroke(1.5.dp, DclmColors.PurpleAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Podcasts,
+                                contentDescription = null,
+                                tint = DclmColors.PurpleLight,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "No Current Live Stream Now",
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = liveVideo.announcement.ifBlank {
+                        "There is currently no active live video broadcast from the sanctuary. Visit DCLM Osun 2 Radio for 24/7 inspiring gospel sermons, uplifting GHS hymns, and continuous revival messages."
+                    },
+                    color = DclmColors.TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                // Website .offline-radio-action-btn
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(1.5.dp, Color(0x80D8B4FE)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(26.dp))
+                        .clickable(onClick = onNavigateToRadio)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(DclmColors.PurpleAccent, Color(0xFF7E22CE))
+                                )
+                            )
+                            .padding(horizontal = 24.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Radio, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text("Visit DCLM OSUN 2 Radio", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.ArrowForward, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                // .upcoming-services-banner
+                Surface(
+                    color = Color(0x14FB923C),
+                    border = BorderStroke(1.dp, Color(0x33FB923C)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = Color(0xFFFB923C), modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("NEXT SERVICE:", color = Color(0xFFFB923C), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Text("Monday Bible Study @ 7:00 PM", color = DclmColors.TextLight, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Online Live Stream State (#live-stream-online-content)
     var chatInput by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-    ) {
-        // Header strip
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                color = if (liveVideo.videoUrl.isNotBlank()) DclmColors.CoralAccent.copy(alpha = 0.2f)
-                else DclmColors.CardDark,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (liveVideo.videoUrl.isNotBlank()) DclmColors.CoralAccent.copy(alpha = 0.5f) else DclmColors.CardBorder
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
                 )
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (liveVideo.videoUrl.isNotBlank()) Icons.Rounded.Videocam else Icons.Rounded.TvOff,
-                        contentDescription = null,
-                        tint = if (liveVideo.videoUrl.isNotBlank()) DclmColors.CoralAccent else DclmColors.TextMuted,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (liveVideo.videoUrl.isNotBlank()) "SANCTUARY VIDEO LIVE" else "FEED OFFLINE",
-                        color = if (liveVideo.videoUrl.isNotBlank()) Color(0xFFFCA5A5) else DclmColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-
-            Surface(
-                color = DclmColors.CardDark,
-                border = BorderStroke(1.dp, DclmColors.CardBorder),
-                shape = RoundedCornerShape(20.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Rounded.Visibility,
-                        contentDescription = null,
-                        tint = DclmColors.CyanAccent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "$viewerCount Watching",
-                        color = DclmColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Video player card with floating emoji overlay
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = Color.Black,
-            border = BorderStroke(1.dp, DclmColors.CardBorder),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (liveVideo.videoUrl.isBlank()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(DclmColors.CardDark)
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                EmbeddedOrNativeVideoPlayer(url = liveVideo.videoUrl)
+
+                // Red LIVE badge top-left matching .live-badge-tag
+                Surface(
+                    color = DclmColors.CoralAccent,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Rounded.TvOff,
-                            contentDescription = null,
-                            tint = DclmColors.TextMuted,
-                            modifier = Modifier.size(40.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = liveVideo.announcement.ifBlank {
-                                "DCLM OSUN II HQ Feed Offline. Please check back later or listen via Radio."
-                            },
-                            color = DclmColors.TextSecondary,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                            lineHeight = 19.sp
-                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                     }
-                } else {
-                    EmbeddedOrNativeVideoPlayer(url = liveVideo.videoUrl)
                 }
 
-                // Floating reactions strip in bottom right corner
+                // Viewer count top-right matching .viewer-count-tag
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Groups, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(12.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("$viewerCount watching", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Floating reactions bottom-right
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    reactions.takeLast(6).forEach { r ->
+                    reactions.takeLast(5).forEach { r ->
                         AnimatedVisibility(visible = true, enter = fadeIn(), exit = fadeOut()) {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.55f),
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = r.emoji,
-                                    fontSize = 18.sp,
-                                    modifier = Modifier.padding(6.dp)
-                                )
+                            Surface(color = Color.Black.copy(alpha = 0.55f), shape = CircleShape) {
+                                Text(r.emoji, fontSize = 18.sp, modifier = Modifier.padding(6.dp))
                             }
                         }
                     }
@@ -259,47 +344,58 @@ fun WatchLiveScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Reaction buttons bar
+        // Reaction emojis row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            listOf("🙏", "❤️", "🔥", "👏", "🙌").forEach { emoji ->
+            listOf("🙏", "❤️", "👍", "🙌", "🔥", "😮").forEach { emoji ->
                 Surface(
                     color = DclmColors.CardDark,
-                    border = BorderStroke(1.dp, DclmColors.CardBorder),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
                         .clickable { onSendReaction(emoji) }
                 ) {
+                    Text(emoji, fontSize = 17.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Website Quick-Tap Fellowship Badges (#chat-quick-badges)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(
+                listOf("Amen! 🙏", "Hallelujah! 🙌", "Praise the Lord! 🌟", "Thank You Jesus! ✝️", "God bless you! 💖")
+            ) { badge ->
+                Surface(
+                    color = Color.White.copy(alpha = 0.04f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onSendMessage(badge) }
+                ) {
                     Text(
-                        text = emoji,
-                        fontSize = 18.sp,
+                        text = badge,
+                        color = DclmColors.TextLight,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = "SANCTUARY FELLOWSHIP CHAT",
-            color = DclmColors.TextMuted,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.8.sp
-        )
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Chat messages list
         Surface(
-            color = DclmColors.SurfaceDark,
-            border = BorderStroke(1.dp, DclmColors.CardBorder),
+            color = DclmColors.CardDark.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -308,9 +404,9 @@ fun WatchLiveScreen(
             if (chatMessages.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "Welcome to the Sanctuary fellowship chat. Say Amen!",
+                        text = "Welcome to the DCLM Osun State II live stream channel. Keep conversations edifying and Christ-centered.",
                         color = DclmColors.TextMuted,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(16.dp)
                     )
@@ -318,7 +414,7 @@ fun WatchLiveScreen(
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     reverseLayout = true
                 ) {
                     items(chatMessages.reversed(), key = { it.id }) { msg ->
@@ -328,9 +424,9 @@ fun WatchLiveScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (msg.isAdmin) DclmColors.CyanAccent.copy(alpha = 0.14f)
-                                    else DclmColors.CardDark
+                                    else DclmColors.SurfaceDark
                                 )
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -340,19 +436,10 @@ fun WatchLiveScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 if (msg.location.isNotBlank()) {
-                                    Text(
-                                        text = " • ${msg.location}",
-                                        color = DclmColors.TextMuted,
-                                        fontSize = 11.sp
-                                    )
+                                    Text(" • ${msg.location}", color = DclmColors.TextMuted, fontSize = 11.sp)
                                 }
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = msg.text,
-                                color = DclmColors.TextPrimary,
-                                fontSize = 13.sp
-                            )
+                            Text(msg.text, color = Color.White, fontSize = 13.sp)
                         }
                     }
                 }
@@ -371,26 +458,28 @@ fun WatchLiveScreen(
                 onValueChange = { chatInput = it },
                 placeholder = {
                     Text(
-                        text = if (isLoggedIn) "Write an encouraging word..." else "Sign in to chat with church family...",
+                        text = if (isLoggedIn) "Say something edifying..." else "Sign in to join fellowship chat...",
                         color = DclmColors.TextMuted,
                         fontSize = 13.sp
                     )
                 },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = DclmColors.SurfaceDark,
+                    unfocusedContainerColor = DclmColors.SurfaceDark,
                     focusedBorderColor = DclmColors.CyanAccent,
-                    unfocusedBorderColor = DclmColors.CardBorder,
-                    focusedTextColor = DclmColors.TextPrimary,
-                    unfocusedTextColor = DclmColors.TextPrimary
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.06f),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             )
             Surface(
                 color = DclmColors.CyanAccent,
                 shape = CircleShape,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(46.dp)
                     .clip(CircleShape)
                     .clickable {
                         if (!isLoggedIn) {
@@ -402,11 +491,7 @@ fun WatchLiveScreen(
                     }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send",
-                        tint = Color(0xFF02101F)
-                    )
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = Color(0xFF02101F))
                 }
             }
         }
@@ -434,9 +519,7 @@ fun EmbeddedOrNativeVideoPlayer(url: String) {
             }
         }
         DisposableEffect(trimmed) {
-            onDispose {
-                exoPlayer.release()
-            }
+            onDispose { exoPlayer.release() }
         }
         AndroidView(
             factory = { ctx ->
@@ -531,68 +614,131 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     var tabIndex by remember { mutableIntStateOf(0) }
+    var search by remember { mutableStateOf("") }
     var activeVideo by remember { mutableStateOf<VideoTrack?>(null) }
     var activeOutline by remember { mutableStateOf<OutlineItem?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val q = search.trim()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                )
+            )
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        // Website #library-view header
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(DclmColors.SurfaceDark)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
         ) {
-            SecondaryTabRow(
-                selectedTabIndex = tabIndex,
-                containerColor = Color.Transparent,
-                contentColor = DclmColors.TealAccent,
-                modifier = Modifier.weight(1f)
-            ) {
-                listOf("Audio (${radioTracks.size})", "Videos (${videoTracks.size})", "Outlines (${outlines.size})").forEachIndexed { idx, label ->
-                    Tab(
-                        selected = tabIndex == idx,
-                        onClick = { tabIndex = idx },
-                        text = {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = if (tabIndex == idx) FontWeight.Bold else FontWeight.Medium,
-                                color = if (tabIndex == idx) DclmColors.TealAccent else DclmColors.TextSecondary,
-                                maxLines = 1
-                            )
-                        }
-                    )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Resource Library", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("Access study outlines, e-books, and sermon recordings", color = DclmColors.TextSecondary, fontSize = 11.sp)
             }
-            IconButton(onClick = onRefresh) {
+            IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
                 if (isLoading) {
-                    CircularProgressIndicator(
-                        color = DclmColors.TealAccent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    CircularProgressIndicator(color = DclmColors.CyanAccent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                 } else {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = DclmColors.TealAccent)
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Library", tint = DclmColors.CyanAccent)
                 }
             }
         }
 
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Website .role-selector segmented tabs (Audio | Video | Outlines)
+        Surface(
+            color = Color(0x80091626),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(
+                    Triple(0, "Audio", Icons.Rounded.Headphones),
+                    Triple(1, "Video", Icons.Rounded.Videocam),
+                    Triple(2, "Outlines", Icons.Rounded.PictureAsPdf)
+                ).forEach { (idx, label, icon) ->
+                    val active = tabIndex == idx
+                    Surface(
+                        color = if (active) DclmColors.CyanAccent.copy(alpha = 0.15f) else Color.Transparent,
+                        border = BorderStroke(1.dp, if (active) DclmColors.CyanAccent.copy(alpha = 0.30f) else Color.Transparent),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { tabIndex = idx }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(icon, contentDescription = null, tint = if (active) DclmColors.CyanAccent else DclmColors.TextMuted, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = label,
+                                color = if (active) DclmColors.CyanAccent else DclmColors.TextMuted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = { Text("Search outlines, sermons, or topics...", color = DclmColors.TextMuted) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.TextMuted) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = DclmColors.SurfaceDark,
+                unfocusedContainerColor = DclmColors.SurfaceDark,
+                focusedBorderColor = DclmColors.CyanAccent,
+                unfocusedBorderColor = Color.White.copy(alpha = 0.05f),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
         when (tabIndex) {
             0 -> {
-                if (radioTracks.isEmpty()) {
+                val filtered = radioTracks.filter {
+                    q.isEmpty() || it.title.contains(q, true) || it.speaker.contains(q, true)
+                }
+                if (filtered.isEmpty()) {
                     EmptyLibraryPlaceholder("No audio sermons uploaded yet.")
                 } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(radioTracks, key = { it.id }) { track ->
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+                        items(filtered, key = { it.id }) { track ->
                             val isPlayingThis = player.activeSession && player.trackId == track.id
                             Surface(
-                                color = if (isPlayingThis) DclmColors.TealAccent.copy(alpha = 0.16f) else DclmColors.CardDark,
+                                color = if (isPlayingThis) DclmColors.CyanAccent.copy(alpha = 0.14f) else DclmColors.CardDark,
                                 border = BorderStroke(
                                     1.dp,
-                                    if (isPlayingThis) DclmColors.TealAccent.copy(alpha = 0.55f) else DclmColors.CardBorder
+                                    if (isPlayingThis) DclmColors.CyanAccent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.05f)
                                 ),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -600,38 +746,24 @@ fun LibraryScreen(
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { onPlayAudio(track) }
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(
                                         modifier = Modifier
-                                            .size(42.dp)
+                                            .size(40.dp)
                                             .clip(CircleShape)
-                                            .background(DclmColors.TealAccent.copy(alpha = 0.16f)),
+                                            .background(DclmColors.CyanAccent.copy(alpha = 0.16f)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             if (isPlayingThis && player.isPlaying) Icons.Rounded.Headphones else Icons.Rounded.PlayArrow,
                                             contentDescription = null,
-                                            tint = DclmColors.TealAccent
+                                            tint = DclmColors.CyanAccent
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = track.title,
-                                            color = DclmColors.TextPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = track.speaker,
-                                            color = DclmColors.TextSecondary,
-                                            fontSize = 12.sp
-                                        )
+                                        Text(track.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(track.speaker, color = DclmColors.TextSecondary, fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -640,17 +772,17 @@ fun LibraryScreen(
                 }
             }
             1 -> {
-                if (videoTracks.isEmpty()) {
+                val filtered = videoTracks.filter {
+                    q.isEmpty() || it.title.contains(q, true) || it.speaker.contains(q, true)
+                }
+                if (filtered.isEmpty()) {
                     EmptyLibraryPlaceholder("No sermon videos uploaded yet.")
                 } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(videoTracks, key = { it.id }) { video ->
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+                        items(filtered, key = { it.id }) { video ->
                             Surface(
                                 color = DclmColors.CardDark,
-                                border = BorderStroke(1.dp, DclmColors.CardBorder),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -660,32 +792,20 @@ fun LibraryScreen(
                                         activeVideo = video
                                     }
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(
                                         modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(DclmColors.CoralAccent.copy(alpha = 0.16f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(Icons.Rounded.Videocam, contentDescription = null, tint = DclmColors.CoralAccent)
+                                        Icon(Icons.Rounded.Videocam, contentDescription = null, tint = DclmColors.CoralLight)
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = video.title,
-                                            color = DclmColors.TextPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp
-                                        )
-                                        Text(
-                                            text = "${video.speaker} • ${video.category}",
-                                            color = DclmColors.TextSecondary,
-                                            fontSize = 12.sp
-                                        )
+                                        Text(video.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text("${video.speaker} • ${video.category}", color = DclmColors.TextSecondary, fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -694,49 +814,37 @@ fun LibraryScreen(
                 }
             }
             else -> {
-                if (outlines.isEmpty()) {
+                val filtered = outlines.filter {
+                    q.isEmpty() || it.title.contains(q, true) || it.speaker.contains(q, true)
+                }
+                if (filtered.isEmpty()) {
                     EmptyLibraryPlaceholder("No Bible Study outlines uploaded yet.")
                 } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(outlines, key = { it.id }) { item ->
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+                        items(filtered, key = { it.id }) { item ->
                             Surface(
                                 color = DclmColors.CardDark,
-                                border = BorderStroke(1.dp, DclmColors.CardBorder),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { activeOutline = item }
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(
                                         modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(DclmColors.PurpleAccent.copy(alpha = 0.16f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(Icons.Rounded.Description, contentDescription = null, tint = DclmColors.PurpleAccent)
+                                        Icon(Icons.Rounded.Description, contentDescription = null, tint = DclmColors.PurpleLight)
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            color = DclmColors.TextPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp
-                                        )
-                                        Text(
-                                            text = item.speaker,
-                                            color = DclmColors.TextSecondary,
-                                            fontSize = 12.sp
-                                        )
+                                        Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text(item.speaker, color = DclmColors.TextSecondary, fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -766,7 +874,7 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(vid.title, color = DclmColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(vid.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             Text(vid.speaker, color = DclmColors.CyanAccent, fontSize = 12.sp)
                         }
                         IconButton(onClick = { activeVideo = null }) {
@@ -793,7 +901,7 @@ fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { activeOutline = null },
             containerColor = DclmColors.SurfaceDark,
-            titleContentColor = DclmColors.TextPrimary,
+            titleContentColor = Color.White,
             textContentColor = DclmColors.TextSecondary,
             title = {
                 Column {
@@ -805,7 +913,7 @@ fun LibraryScreen(
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         text = outline.content.ifBlank { "This study outline is available as a downloadable PDF." },
-                        color = DclmColors.TextPrimary,
+                        color = Color.White,
                         fontSize = 14.sp,
                         lineHeight = 20.sp
                     )
@@ -815,9 +923,7 @@ fun LibraryScreen(
                 if (outline.pdfUrl.isNotBlank()) {
                     Button(
                         onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(outline.pdfUrl)))
-                            }
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(outline.pdfUrl))) }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = DclmColors.CyanAccent, contentColor = Color(0xFF02101F))
                     ) {
@@ -874,75 +980,83 @@ fun SearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                )
+            )
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
+        // Website #search-view top bar
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.AmberAccent, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Search Media", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text("Explore uploaded sermons, video broadcasts, and tunes", color = DclmColors.TextSecondary, fontSize = 11.sp)
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search sermons, choir audios, videos, hymns...", color = DclmColors.TextMuted) },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.CyanAccent) },
+            placeholder = { Text("Search title, speaker, or category...", color = DclmColors.TextMuted) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.TextMuted) },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = DclmColors.CyanAccent,
-                unfocusedBorderColor = DclmColors.CardBorder,
-                focusedTextColor = DclmColors.TextPrimary,
-                unfocusedTextColor = DclmColors.TextPrimary
+                focusedContainerColor = DclmColors.SurfaceDark,
+                unfocusedContainerColor = DclmColors.SurfaceDark,
+                focusedBorderColor = DclmColors.AmberAccent,
+                unfocusedBorderColor = Color.White.copy(alpha = 0.05f),
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White
             ),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 18.dp)
         ) {
+            item {
+                Text(
+                    text = if (clean.isEmpty()) "SUGGESTIONS" else "SEARCH RESULTS",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.5.sp
+                )
+            }
+
             if (matchedAudio.isNotEmpty()) {
-                item {
-                    SectionLabel("SERMONS & CHOIR AUDIO")
-                }
+                item { SectionLabel("SERMONS & CHOIR AUDIO") }
                 items(matchedAudio, key = { "a_${it.id}" }) { track ->
-                    SearchResultRow(
-                        title = track.title,
-                        subtitle = track.speaker,
-                        icon = Icons.Rounded.Headphones,
-                        accent = DclmColors.CyanAccent,
-                        onClick = { onPlayAudio(track) }
-                    )
+                    SearchResultRow(track.title, track.speaker, Icons.Rounded.Headphones, DclmColors.CyanAccent) {
+                        onPlayAudio(track)
+                    }
                 }
             }
 
             if (matchedVideos.isNotEmpty()) {
-                item {
-                    SectionLabel("SERMON VIDEOS")
-                }
+                item { SectionLabel("SERMON VIDEOS") }
                 items(matchedVideos, key = { "v_${it.id}" }) { video ->
-                    SearchResultRow(
-                        title = video.title,
-                        subtitle = video.speaker,
-                        icon = Icons.Rounded.Videocam,
-                        accent = DclmColors.CoralAccent,
-                        onClick = {
-                            onPauseAudioForVideo()
-                            activeVideo = video
-                        }
-                    )
+                    SearchResultRow(video.title, video.speaker, Icons.Rounded.Videocam, DclmColors.CoralLight) {
+                        onPauseAudioForVideo()
+                        activeVideo = video
+                    }
                 }
             }
 
             if (matchedHymns.isNotEmpty()) {
-                item {
-                    SectionLabel("GOSPEL HYMNS")
-                }
+                item { SectionLabel("GOSPEL HYMNS") }
                 items(matchedHymns, key = { "h_${it.number}" }) { hymn ->
-                    SearchResultRow(
-                        title = "GHS ${hymn.number} — ${hymn.title}",
-                        subtitle = hymn.category.ifBlank { "Organ Audio Available" },
-                        icon = Icons.Rounded.MusicNote,
-                        accent = DclmColors.PinkAccent,
-                        onClick = { onPlayHymn(hymn) }
-                    )
+                    SearchResultRow("GHS ${hymn.number} — ${hymn.title}", hymn.category.ifBlank { "Organ Audio Available" }, Icons.Rounded.MusicNote, DclmColors.PinkLight) {
+                        onPlayHymn(hymn)
+                    }
                 }
             }
         }
@@ -966,7 +1080,7 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(vid.title, color = DclmColors.TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(vid.title, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         IconButton(onClick = { activeVideo = null }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Close", tint = DclmColors.TextSecondary)
                         }
@@ -1001,27 +1115,24 @@ private fun SectionLabel(text: String) {
 private fun SearchResultRow(
     title: String,
     subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     accent: Color,
     onClick: () -> Unit
 ) {
     Surface(
         color = DclmColors.CardDark,
-        border = BorderStroke(1.dp, DclmColors.CardBorder),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = DclmColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = DclmColors.TextSecondary, fontSize = 12.sp, maxLines = 1)
             }
             Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = accent)
@@ -1038,71 +1149,76 @@ fun PlaylistScreen(
     onOpenHymns: () -> Unit
 ) {
     LazyColumn(
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                )
+            )
     ) {
         item {
-            SectionLabel("UP NEXT IN BROADCAST PLAYLIST")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Album, contentDescription = null, tint = DclmColors.PurpleAccent, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Radio & Fellowship Playlist", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("Listen to all uploaded fellowship songs, broadcasts, and recent archives", color = DclmColors.TextSecondary, fontSize = 11.sp)
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Rounded.ListAlt, contentDescription = null, tint = DclmColors.PurpleAccent, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("ACTIVE RADIO PLAYLIST", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+            }
         }
+
         items(radioTracks, key = { "q_${it.id}" }) { track ->
             val active = player.activeSession && player.trackId == track.id
             Surface(
-                color = if (active) DclmColors.CyanAccent.copy(alpha = 0.14f) else DclmColors.CardDark,
-                border = BorderStroke(1.dp, if (active) DclmColors.CyanAccent.copy(alpha = 0.5f) else DclmColors.CardBorder),
+                color = if (active) DclmColors.PurpleAccent.copy(alpha = 0.14f) else DclmColors.CardDark,
+                border = BorderStroke(1.dp, if (active) DclmColors.PurpleAccent.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.05f)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .clickable { onPlayTrack(track) }
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = if (active) DclmColors.EmeraldAccent else DclmColors.CyanAccent
-                    )
+                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = if (active) DclmColors.EmeraldAccent else DclmColors.PurpleLight)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(track.title, color = DclmColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(track.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(track.speaker, color = DclmColors.TextSecondary, fontSize = 12.sp)
                     }
-                    Text(
-                        text = "${(track.durationSec / 60).coerceAtLeast(1)} min",
-                        color = DclmColors.TextMuted,
-                        fontSize = 11.sp
-                    )
+                    Text("${(track.durationSec / 60).coerceAtLeast(1)} min", color = DclmColors.TextMuted, fontSize = 11.sp)
                 }
             }
         }
 
         item {
-            Spacer(modifier = Modifier.height(6.dp))
-            SectionLabel("RECENTLY PLAYED")
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.History, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("RECENTLY PLAYED HISTORY", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
+            }
         }
 
         if (recentlyPlayed.isEmpty()) {
             item {
                 Surface(
                     color = DclmColors.CardDark,
-                    border = BorderStroke(1.dp, DclmColors.CardBorder),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.History, contentDescription = null, tint = DclmColors.TextMuted)
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Tracks and hymns you listen to will appear here.",
-                            color = DclmColors.TextSecondary,
-                            fontSize = 13.sp
-                        )
+                        Text("Tracks and hymns you listen to will appear here.", color = DclmColors.TextSecondary, fontSize = 13.sp)
                     }
                 }
             }
@@ -1110,7 +1226,7 @@ fun PlaylistScreen(
             items(recentlyPlayed, key = { "rp_${it.id}" }) { item ->
                 Surface(
                     color = DclmColors.CardDark,
-                    border = BorderStroke(1.dp, DclmColors.CardBorder),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1125,14 +1241,11 @@ fun PlaylistScreen(
                             }
                         }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.History, contentDescription = null, tint = DclmColors.EmeraldAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, color = DclmColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${item.speaker} • ${item.type}", color = DclmColors.TextSecondary, fontSize = 11.sp)
                         }
                     }
@@ -1147,6 +1260,11 @@ fun GivingScreen(onBackHome: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                )
+            )
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1175,10 +1293,7 @@ fun GivingScreen(onBackHome: () -> Unit) {
                         modifier = Modifier.size(34.dp)
                     )
                 }
-                Surface(
-                    color = DclmColors.AmberAccent.copy(alpha = 0.22f),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
+                Surface(color = DclmColors.AmberAccent.copy(alpha = 0.22f), shape = RoundedCornerShape(20.dp)) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1190,7 +1305,7 @@ fun GivingScreen(onBackHome: () -> Unit) {
                 }
                 Text(
                     text = "Tithes, Offerings & Kingdom Giving",
-                    color = DclmColors.TextPrimary,
+                    color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center

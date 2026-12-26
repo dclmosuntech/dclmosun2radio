@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -19,18 +20,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -72,17 +69,8 @@ fun DclmHeaderBar(
     onAvatarClick: () -> Unit,
     onLogoClick: () -> Unit
 ) {
-    val rootTabs = setOf(
-        AppScreen.HOME,
-        AppScreen.SEARCH,
-        AppScreen.BIBLE,
-        AppScreen.PLAYLIST,
-        AppScreen.ACCOUNT
-    )
-    val isRootTab = currentScreen in rootTabs
-
     Surface(
-        color = DclmColors.BackgroundDark.copy(alpha = 0.96f),
+        color = DclmColors.HeaderBg,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {
@@ -90,84 +78,53 @@ fun DclmHeaderBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (isRootTab && currentScreen == AppScreen.HOME) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onAvatarClick)
+                ) {
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable(onClick = onAvatarClick)
-                            .padding(vertical = 2.dp, horizontal = 2.dp)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0A1628))
+                            .border(2.dp, DclmColors.CyanAccent.copy(alpha = 0.30f), CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(DclmColors.CardDark)
-                                .border(1.dp, DclmColors.CyanAccent.copy(alpha = 0.4f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (profile.isLoggedIn && profile.profileImage.isNotBlank()) {
-                                AsyncImage(
-                                    model = profile.profileImage,
-                                    contentDescription = "Profile",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.matchParentSize()
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = "Guest",
-                                    tint = DclmColors.TextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "$greeting, ",
-                                color = DclmColors.TextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                        if (profile.isLoggedIn && profile.profileImage.isNotBlank()) {
+                            AsyncImage(
+                                model = profile.profileImage,
+                                contentDescription = "Profile",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.matchParentSize()
                             )
-                            Text(
-                                text = if (profile.isLoggedIn && profile.firstName.isNotBlank()) profile.firstName else "Guest",
-                                color = DclmColors.EmeraldAccent,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = "Guest",
+                                tint = DclmColors.TextSecondary,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (!isRootTab) {
-                            IconButton(
-                                onClick = onBackClick,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = DclmColors.TextPrimary
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = currentScreen.title,
-                            color = DclmColors.TextPrimary,
-                            fontSize = 18.sp,
+                            text = "$greeting, ",
+                            color = DclmColors.TextLight,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (profile.isLoggedIn && profile.firstName.isNotBlank()) profile.firstName else "Guest",
+                            color = DclmColors.EmeraldAccent,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -206,27 +163,18 @@ fun DclmHeaderBar(
                         }
                     }
 
-                    Box(
+                    AsyncImage(
+                        model = "file:///android_asset/dclm_logo.png",
+                        contentDescription = "DCLM Logo",
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(42.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                            .clickable(onClick = onLogoClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AsyncImage(
-                            model = "file:///android_asset/dclm_logo.png",
-                            contentDescription = "DCLM Logo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                        )
-                    }
+                            .clickable(onClick = onLogoClick)
+                    )
                 }
             }
-            HorizontalDivider(color = DclmColors.CardBorder, thickness = 1.dp)
+            HorizontalDivider(color = Color.White.copy(alpha = 0.05f), thickness = 1.dp)
         }
     }
 }
@@ -238,108 +186,100 @@ fun MiniAudioPlayerBar(
     onTogglePlayPause: () -> Unit,
     onStop: () -> Unit
 ) {
-    val badgeColor = when (player.mode) {
-        PlaybackMode.LIVE -> DclmColors.CoralAccent
-        PlaybackMode.HYMN -> DclmColors.PinkAccent
-        PlaybackMode.LIBRARY, PlaybackMode.PLAYLIST -> DclmColors.TealAccent
-        PlaybackMode.RADIO -> DclmColors.CyanAccent
-    }
-    val badgeText = when (player.mode) {
-        PlaybackMode.LIVE -> "LIVE ON AIR"
-        PlaybackMode.HYMN -> "HYMN AUDIO"
-        PlaybackMode.LIBRARY -> "LIBRARY"
-        PlaybackMode.PLAYLIST -> "PLAYLIST"
-        PlaybackMode.RADIO -> "24/7 RADIO"
-    }
-
     Surface(
-        color = DclmColors.CardDark,
-        border = BorderStroke(1.dp, DclmColors.CyanAccent.copy(alpha = 0.25f)),
-        shape = RoundedCornerShape(16.dp),
+        color = DclmColors.PlayerBarBg,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .height(60.dp)
             .clickable(onClick = onOpenRadio)
     ) {
-        Row(
-            modifier = Modifier
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(DclmColors.CardDark, Color(0xFF0A213F))
-                    )
-                )
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AsyncImage(
-                model = player.bannerUrl.ifBlank { "file:///android_asset/dclm_logo.png" },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+        Column {
+            HorizontalDivider(color = DclmColors.CyanAccent.copy(alpha = 0.20f), thickness = 1.dp)
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(DclmColors.SurfaceDark)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = badgeText,
-                    color = badgeColor,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.5.sp
-                )
-                Text(
-                    text = player.title.ifBlank { "DCLM OSUN II RADIO" },
-                    color = DclmColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (player.speaker.isNotBlank()) {
-                    Text(
-                        text = player.speaker,
-                        color = DclmColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1A3556)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = player.bannerUrl.ifBlank { "file:///android_asset/dclm_logo.png" },
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = player.title.ifBlank { "DCLM OSUN II RADIO" },
+                            color = DclmColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = player.speaker.ifBlank {
+                                if (player.mode == PlaybackMode.LIVE) "LIVE BROADCAST" else "DCLM OSUN II"
+                            },
+                            color = DclmColors.TextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-            }
 
-            IconButton(
-                onClick = onTogglePlayPause,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(DclmColors.CyanAccent.copy(alpha = 0.16f))
-            ) {
-                if (player.isBuffering) {
-                    CircularProgressIndicator(
-                        color = DclmColors.CyanAccent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (player.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (player.isPlaying) "Pause" else "Play",
-                        tint = DclmColors.CyanAccent
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        if (player.isBuffering) {
+                            CircularProgressIndicator(
+                                color = DclmColors.EmeraldAccent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (player.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (player.isPlaying) "Pause" else "Play",
+                                tint = DclmColors.EmeraldAccent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onStop,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close player",
+                            tint = Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
-            }
-            Spacer(modifier = Modifier.width(4.dp))
-            IconButton(
-                onClick = onStop,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close player",
-                    tint = DclmColors.TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
             }
         }
     }
@@ -365,16 +305,17 @@ fun DclmBottomNavBar(
     )
 
     Surface(
-        color = DclmColors.SurfaceDark,
+        color = DclmColors.BottomNavBg,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {
-            HorizontalDivider(color = DclmColors.CardBorder, thickness = 1.dp)
+            HorizontalDivider(color = DclmColors.CyanAccent.copy(alpha = 0.15f), thickness = 1.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                    .height(68.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -383,9 +324,10 @@ fun DclmBottomNavBar(
                     val tint = if (active) DclmColors.CyanAccent else DclmColors.TextMuted
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelect(tab.screen) }
                             .padding(vertical = 4.dp)
                     ) {
@@ -393,14 +335,16 @@ fun DclmBottomNavBar(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
                             tint = tint,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier
+                                .size(21.dp)
+                                .offset(y = if (active) (-2).dp else 0.dp)
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = tab.label,
                             color = tint,
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
                     }

@@ -2,8 +2,10 @@ package org.dclmosun2.app.ui.screens
 
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,20 +22,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,12 +43,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
@@ -67,12 +70,14 @@ fun HymnsScreen(
     hymns: List<HymnItem>,
     player: PlayerUiState,
     onPlayHymn: (HymnItem) -> Unit,
-    onTogglePlayPause: () -> Unit
+    onTogglePlayPause: () -> Unit,
+    onBackHome: () -> Unit
 ) {
     val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
     var activeHymn by remember { mutableStateOf<HymnItem?>(null) }
+    var fontSizeSp by remember { mutableIntStateOf(15) }
 
     val categories = remember(hymns) {
         listOf("All") + hymns.mapNotNull { it.category.takeIf { c -> c.isNotBlank() } }.distinct().sorted()
@@ -99,9 +104,15 @@ fun HymnsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                    )
+                )
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            // Website .hymns-reading-header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -112,72 +123,120 @@ fun HymnsScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { activeHymn = null }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = DclmColors.PinkAccent)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = DclmColors.TextSecondary)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("All Hymns", color = DclmColors.PinkAccent, fontWeight = FontWeight.Bold)
+                    Text("Back", color = DclmColors.TextSecondary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
 
-                IconButton(onClick = {
-                    val shareBody = buildString {
-                        append("GHS ${opened.number} — ${opened.title}\n\n")
-                        if (opened.chorus.isNotBlank()) append("Chorus:\n${opened.chorus}\n\n")
-                        opened.verses.forEachIndexed { i, v -> append("${i + 1}. $v\n\n") }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        color = DclmColors.CardDark,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable { fontSizeSp = (fontSizeSp - 1).coerceAtLeast(13) }
+                    ) {
+                        Text("A-", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
                     }
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, shareBody)
+                    Surface(
+                        color = DclmColors.CardDark,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable { fontSizeSp = (fontSizeSp + 1).coerceAtMost(24) }
+                    ) {
+                        Text("A+", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
                     }
-                    context.startActivity(Intent.createChooser(intent, "Share Hymn"))
-                }) {
-                    Icon(Icons.Rounded.Share, contentDescription = "Share Hymn", tint = DclmColors.TextSecondary)
+                    IconButton(onClick = {
+                        val shareBody = buildString {
+                            append("GHS ${opened.number} — ${opened.title}\n\n")
+                            if (opened.chorus.isNotBlank()) append("Chorus:\n${opened.chorus}\n\n")
+                            opened.verses.forEachIndexed { i, v -> append("${i + 1}. $v\n\n") }
+                        }
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, shareBody)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Share Hymn"))
+                    }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share Hymn", tint = DclmColors.TextSecondary, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
+            Text(
+                text = "Hymn ${opened.number}",
+                color = DclmColors.AmberAccent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = opened.title,
+                color = Color.White,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = opened.category.ifBlank { "Gospel Hymns & Songs" },
+                color = DclmColors.TextSecondary,
+                fontSize = 12.sp
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Website .hymn-player-card (Amber gold music player card)
             Surface(
-                color = DclmColors.CardHymnsBg,
-                border = BorderStroke(1.dp, DclmColors.PinkAccent.copy(alpha = 0.35f)),
-                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF102033),
+                border = BorderStroke(1.dp, DclmColors.AmberAccent.copy(alpha = 0.25f)),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "GHS ${opened.number} • ${opened.category.ifBlank { "Gospel Hymn" }}",
-                        color = DclmColors.PinkAccent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = opened.title,
-                        color = DclmColors.TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = {
-                            if (isThisHymnLoaded) onTogglePlayPause() else onPlayHymn(opened)
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = DclmColors.PinkAccent,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(
-                            imageVector = if (isThisHymnPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = null
+                            Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = DclmColors.AmberAccent,
+                            modifier = Modifier.size(22.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isThisHymnPlaying) "Pause Organ Audio" else "Play Official Organ MP3",
-                            fontWeight = FontWeight.Bold
-                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Audio Tune Available (Official MP3)",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isThisHymnPlaying) "Playing instrumental tune..." else "Tap play to listen to instrumentals",
+                                color = DclmColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = DclmColors.AmberAccent,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                if (isThisHymnLoaded) onTogglePlayPause() else onPlayHymn(opened)
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isThisHymnPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play Hymn Audio",
+                                tint = Color(0xFF06131F),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -186,27 +245,22 @@ fun HymnsScreen(
 
             if (opened.chorus.isNotBlank()) {
                 Surface(
-                    color = DclmColors.CardDark,
-                    border = BorderStroke(1.dp, DclmColors.PinkAccent.copy(alpha = 0.25f)),
-                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0x880D1E31),
+                    border = BorderStroke(1.dp, DclmColors.AmberAccent.copy(alpha = 0.25f)),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "CHORUS",
-                            color = DclmColors.PinkAccent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        Text("CHORUS", color = DclmColors.AmberAccent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = opened.chorus,
-                            color = DclmColors.TextPrimary,
-                            fontSize = 15.sp,
+                            color = Color.White,
+                            fontSize = fontSizeSp.sp,
                             fontStyle = FontStyle.Italic,
-                            lineHeight = 22.sp
+                            lineHeight = (fontSizeSp + 7).sp
                         )
                     }
                 }
@@ -214,26 +268,21 @@ fun HymnsScreen(
 
             opened.verses.forEachIndexed { idx, verseText ->
                 Surface(
-                    color = DclmColors.CardDark.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, DclmColors.CardBorder),
-                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0x730D1E31),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.04f)),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "VERSE ${idx + 1}",
-                            color = DclmColors.CyanAccent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        Text("VERSE ${idx + 1}", color = DclmColors.CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = verseText,
-                            color = DclmColors.TextPrimary,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp
+                            color = Color.White,
+                            fontSize = fontSizeSp.sp,
+                            lineHeight = (fontSizeSp + 7).sp
                         )
                     }
                 }
@@ -243,102 +292,126 @@ fun HymnsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text("Search 260 Gospel Hymns by number, title or lyrics...", color = DclmColors.TextMuted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.PinkAccent) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = DclmColors.PinkAccent,
-                    unfocusedBorderColor = DclmColors.CardBorder,
-                    focusedTextColor = DclmColors.TextPrimary,
-                    unfocusedTextColor = DclmColors.TextPrimary
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(categories) { cat ->
-                    val selected = selectedCategory == cat
-                    FilterChip(
-                        selected = selected,
-                        onClick = { selectedCategory = cat },
-                        label = { Text(cat, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = DclmColors.PinkAccent.copy(alpha = 0.22f),
-                            selectedLabelColor = DclmColors.PinkAccent,
-                            containerColor = DclmColors.CardDark,
-                            labelColor = DclmColors.TextSecondary
-                        )
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
                     )
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            // Website .hymns-top-bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Gospel Hymns & Songs",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                IconButton(onClick = onBackHome, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Home, contentDescription = "Home", tint = DclmColors.TextSecondary)
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search by number, title or lyrics...", color = DclmColors.TextMuted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.TextMuted) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = DclmColors.SurfaceDark,
+                    unfocusedContainerColor = DclmColors.SurfaceDark,
+                    focusedBorderColor = DclmColors.AmberAccent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.05f),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Website .hymn-cat-btn pills (Golden Amber active!)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(categories) { cat ->
+                    val selected = selectedCategory == cat
+                    Surface(
+                        color = if (selected) DclmColors.AmberAccent else Color(0x660D1E31),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) Color.Transparent else Color.White.copy(alpha = 0.04f)
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { selectedCategory = cat }
+                    ) {
+                        Text(
+                            text = cat,
+                            color = if (selected) Color.White else DclmColors.TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
+                contentPadding = PaddingValues(bottom = 18.dp)
             ) {
                 items(filtered, key = { it.number }) { hymn ->
                     Surface(
-                        color = DclmColors.CardDark,
-                        border = BorderStroke(1.dp, DclmColors.CardBorder),
-                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0x730D1E31),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.04f)),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { activeHymn = hymn }
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                color = DclmColors.PinkAccent.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = hymn.number,
-                                        color = DclmColors.PinkAccent,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 14.sp
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = hymn.number,
+                                color = DclmColors.AmberAccent,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                modifier = Modifier.width(38.dp)
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = hymn.title,
-                                    color = DclmColors.TextPrimary,
+                                    color = Color(0xFFF1F5F9),
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
+                                    fontSize = 14.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${hymn.verses.size} verses • ${hymn.category.ifBlank { "Gospel Hymn" }}",
-                                    color = DclmColors.TextSecondary,
+                                    text = hymn.category.ifBlank { "Gospel Hymn" },
+                                    color = DclmColors.TextMuted,
                                     fontSize = 12.sp
                                 )
                             }
-                            IconButton(onClick = { onPlayHymn(hymn) }) {
+                            IconButton(onClick = { onPlayHymn(hymn) }, modifier = Modifier.size(34.dp)) {
                                 Icon(
                                     Icons.Rounded.MusicNote,
                                     contentDescription = "Play Hymn",
-                                    tint = DclmColors.PinkAccent
+                                    tint = DclmColors.AmberAccent,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -353,7 +426,8 @@ fun HymnsScreen(
 @Composable
 fun DoctrineScreen(
     doctrines: List<DoctrineItem>,
-    onOpenBibleRef: (DoctrineRef) -> Unit
+    onOpenBibleRef: (DoctrineRef) -> Unit,
+    onBackHome: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var activeDoctrine by remember { mutableStateOf<DoctrineItem?>(null) }
@@ -363,6 +437,11 @@ fun DoctrineScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                    )
+                )
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -372,22 +451,22 @@ fun DoctrineScreen(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { activeDoctrine = null }
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = DclmColors.PurpleAccent)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = DclmColors.AmberAccent)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("All 22 Bible Doctrines", color = DclmColors.PurpleAccent, fontWeight = FontWeight.Bold)
+                Text("Back to 22 Bible Doctrines", color = DclmColors.AmberAccent, fontWeight = FontWeight.Bold)
             }
 
             Text(
                 text = "DOCTRINE ${opened.id}",
-                color = DclmColors.PurpleAccent,
+                color = DclmColors.AmberAccent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
                 text = opened.title,
-                color = DclmColors.TextPrimary,
+                color = Color.White,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold
             )
@@ -400,15 +479,15 @@ fun DoctrineScreen(
 
             if (opened.focalScripture.isNotBlank() || opened.focalText.isNotBlank()) {
                 Surface(
-                    color = DclmColors.CardDoctrineBg,
-                    border = BorderStroke(1.dp, DclmColors.PurpleAccent.copy(alpha = 0.4f)),
+                    color = Color(0xFF102033),
+                    border = BorderStroke(1.dp, DclmColors.AmberAccent.copy(alpha = 0.35f)),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "FOCAL SCRIPTURE: ${opened.focalScripture}",
-                            color = DclmColors.PurpleAccent,
+                            color = DclmColors.AmberAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -416,7 +495,7 @@ fun DoctrineScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = opened.focalText,
-                                color = DclmColors.TextPrimary,
+                                color = Color.White,
                                 fontSize = 14.sp,
                                 fontStyle = FontStyle.Italic,
                                 lineHeight = 21.sp
@@ -466,19 +545,9 @@ fun DoctrineScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Rounded.Book,
-                                    contentDescription = null,
-                                    tint = DclmColors.CyanAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                Icon(Icons.Rounded.Book, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = ref.label,
-                                    color = DclmColors.CyanAccent,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text(ref.label, color = DclmColors.CyanAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -499,77 +568,98 @@ fun DoctrineScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(DclmColors.BackgroundRadialTop, DclmColors.BackgroundDeep)
+                    )
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
+            // Website .doctrine-top-bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bible Doctrine",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                IconButton(onClick = onBackHome, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Home, contentDescription = "Home", tint = DclmColors.TextSecondary)
+                }
+            }
+
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search 22 Bible Doctrines...", color = DclmColors.TextMuted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.PurpleAccent) },
+                placeholder = { Text("Search doctrines by title or keywords...", color = DclmColors.TextMuted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = DclmColors.TextMuted) },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = DclmColors.PurpleAccent,
-                    unfocusedBorderColor = DclmColors.CardBorder,
-                    focusedTextColor = DclmColors.TextPrimary,
-                    unfocusedTextColor = DclmColors.TextPrimary
+                    focusedContainerColor = DclmColors.SurfaceDark,
+                    unfocusedContainerColor = DclmColors.SurfaceDark,
+                    focusedBorderColor = DclmColors.AmberAccent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.05f),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
+                contentPadding = PaddingValues(bottom = 18.dp)
             ) {
                 items(filtered, key = { it.id }) { doc ->
                     Surface(
-                        color = DclmColors.CardDark,
-                        border = BorderStroke(1.dp, DclmColors.CardBorder),
-                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0x730D1E31),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.03f)),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { activeDoctrine = doc }
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                color = DclmColors.PurpleAccent.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        text = "${doc.id}",
-                                        color = DclmColors.PurpleAccent,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 15.sp
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = "${doc.id}.",
+                                color = DclmColors.AmberAccent,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                modifier = Modifier.width(32.dp)
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = doc.title,
-                                    color = DclmColors.TextPrimary,
+                                    color = Color(0xFFF1F5F9),
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = doc.summary,
-                                    color = DclmColors.TextSecondary,
+                                    color = DclmColors.TextMuted,
                                     fontSize = 12.sp,
-                                    maxLines = 2,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Icon(
+                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = Color(0xFF475569)
+                            )
                         }
                     }
                 }
@@ -581,25 +671,15 @@ fun DoctrineScreen(
 @Composable
 private fun DoctrineSectionCard(title: String, paragraphs: List<String>) {
     Surface(
-        color = DclmColors.CardDark,
-        border = BorderStroke(1.dp, DclmColors.CardBorder),
-        shape = RoundedCornerShape(14.dp),
+        color = Color(0x730D1E31),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = title,
-                color = DclmColors.CyanAccent,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+            Text(title, color = DclmColors.CyanAccent, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
             paragraphs.forEach { p ->
-                Text(
-                    text = p,
-                    color = DclmColors.TextPrimary,
-                    fontSize = 14.sp,
-                    lineHeight = 21.sp
-                )
+                Text(p, color = Color.White, fontSize = 14.sp, lineHeight = 21.sp)
             }
         }
     }
