@@ -29,6 +29,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -622,12 +626,18 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
         }
     }
 
+    private fun isoNowUtc(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date())
+    }
+
     suspend fun submitDeptApplication(uid: String, deptId: String): Boolean = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("user_id", uid)
             put("department_id", deptId)
             put("status", "pending")
-            put("submitted_at", java.time.Instant.now().toString())
+            put("submitted_at", isoNowUtc())
         }
         restPost("workforce_applications", payload.toString()).first
     }
@@ -663,7 +673,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 put("user_id", uid)
                 put("username", username)
                 put("text", text)
-                put("timestamp", java.time.Instant.now().toString())
+                put("timestamp", isoNowUtc())
             }
             restPost("workforce_unit_messages", payload.toString()).first
         }
@@ -727,7 +737,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 put("issue_type", issueType)
                 put("details", details)
                 put("status", "open")
-                put("created_at", java.time.Instant.now().toString())
+                put("created_at", isoNowUtc())
             }
             restPost("support_tickets", payload.toString()).first
         }
@@ -763,7 +773,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 put("location", location.ifBlank { "Osun II" })
                 put("is_admin", false)
                 put("role", "member")
-                put("timestamp", java.time.Instant.now().toString())
+                put("timestamp", isoNowUtc())
             }
             restPost("live_chat_messages", payload.toString()).first
         }

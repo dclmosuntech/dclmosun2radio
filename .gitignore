@@ -45,6 +45,11 @@ tools/*.zip
 tools/*.log
 tools/stream_url.txt
 
+# Android signing secrets
+*.jks
+*.keystore
+android/keystore.properties
+
 # Temporary scratch scripts
 scratch_*.js
 

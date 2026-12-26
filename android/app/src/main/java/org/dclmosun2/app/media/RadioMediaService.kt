@@ -98,10 +98,15 @@ class RadioMediaService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val p = mediaSession?.player
-        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) {
-            stopSelf()
+        // When user explicitly closes/swipes away the app from Recents, stop playback cleanly.
+        // Minimizing via Home/switching apps does NOT trigger onTaskRemoved, so background playback remains intact.
+        mediaSession?.player?.let { p ->
+            p.playWhenReady = false
+            p.pause()
+            p.stop()
+            p.clearMediaItems()
         }
+        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 

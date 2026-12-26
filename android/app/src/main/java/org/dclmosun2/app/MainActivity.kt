@@ -330,6 +330,13 @@ class MainActivity : ComponentActivity() {
         refreshPermissionStates()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !viewModel.uiState.value.keepAliveMinimized) {
+            viewModel.radioController.stopSession()
+        }
+    }
+
     private fun refreshPermissionStates() {
         viewModel.updateSystemPermissionsStatus(
             notificationsGranted = hasNotificationPermission(),

@@ -144,6 +144,21 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    window.handleApkDownloadClick = function(event) {
+        const ua = navigator.userAgent || '';
+        const isIos = /iPhone|iPad|iPod/i.test(ua);
+        if (isIos) {
+            if (event) event.preventDefault();
+            alert('Android (.apk) apps cannot be installed on iPhone or iPad.\n\nTo install DCLM OSUN II on Apple devices: open in Safari, tap the Share button, and choose "Add to Home Screen".');
+            return false;
+        }
+        const isRestrictedInApp = /FBAN|FBAV|Instagram|WhatsApp|Snapchat|TikTok|BytedanceWebview|Musical_ly/i.test(ua);
+        if (isRestrictedInApp && typeof window._showNotifStatusToast === 'function') {
+            window._showNotifStatusToast("Downloading v2.1 APK (12.8 MB). If your chat browser blocks it, tap ⋮ and select 'Open in Chrome'.");
+        }
+        return true;
+    };
+
     if (window.updateAccountNotificationPill) {
         window.updateAccountNotificationPill();
     }
@@ -1574,12 +1589,26 @@ function updateMediaSession(title, speaker) {
 
 function closeAudioBar() {
     window._closingAudioBar = true;
-    window._userPausedRadio = false;
+    window._userPausedRadio = true;
+    window._pendingAutoPlayRadio = false;
+    window._forceLiveReconnect = false;
+    if (window._liveReconnectTimeout) {
+        clearTimeout(window._liveReconnectTimeout);
+        window._liveReconnectTimeout = null;
+    }
     const player = document.getElementById("global-radio-player");
     stopLiveAudioEngine();
     if (player) {
         player.pause();
+        player.removeAttribute("src");
+        player.load();
+        player.playbackMode = null;
+        player.currentPlayingTrackId = null;
+        delete player.pendingSeekTime;
     }
+    window.currentPlaybackMode = null;
+    window.currentPlayingTrackId = null;
+    currentPlayingTrackId = null;
     document.getElementById("global-audio-bar").classList.remove("visible");
     document.body.classList.remove("has-audio-bar");
     isAudioPlaying = false;
@@ -1611,6 +1640,10 @@ function pauseGlobalRadioPlayback(isManualUserPause = false) {
     if (!player) return;
     if (isManualUserPause) {
         window._userPausedRadio = true;
+    }
+    if (window._liveReconnectTimeout) {
+        clearTimeout(window._liveReconnectTimeout);
+        window._liveReconnectTimeout = null;
     }
 
     // Disconnect live socket/MSE/HLS so resuming later lands cleanly on live edge
