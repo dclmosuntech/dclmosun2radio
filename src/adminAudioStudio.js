@@ -1,8 +1,9 @@
 // ============================================================================
-// DCLM OSUN II — Broadcast Audio Studio DSP, Recorder & Stream Health Engine
-// Handles real-time relay telemetry, YouTube-Studio-style health diagnostics,
-// Web Audio API 5-band Equalizer, Dynamics Limiter, Spectrum Visualizer &
-// MediaRecorder broadcast capture.
+// DCLM OSUN II — Unified Browser Broadcast Studio, DSP Mixer, Recorder & Telemetry Engine
+// Supports:
+//  1. Direct Browser Studio Broadcast (Mic / USB Mixer / vMix Cable -> Master DSP -> MP3 Worker -> Relay /ws-ingest)
+//  2. Local Studio Monitor (playback + local EQ/Recorder on existing stream URLs)
+//  3. YouTube-Studio-style live relay & encoder telemetry
 // ============================================================================
 
 export const EQ_BANDS = [
@@ -21,7 +22,36 @@ export const EQ_PRESETS = {
 };
 
 export const studioAudioState = {
-    // DSP & Sound Settings
+    // Cloud Relay Config
+    relayBaseUrl: '',
+    relayProbeStatus: '', // 'idle' | 'probing' | 'ready' | 'error'
+    relayProbeMessage: '',
+
+    // Browser Studio Capture & Live Broadcast
+    audioInputs: [],
+    selectedDeviceId: 'default',
+    audioProfile: 'music', // 'music' (raw/no noise suppression for mixers/choir) | 'voice'
+    broadcastBitrateKbps: 48,
+    inputPreviewActive: false,
+    broadcastActive: false,
+    broadcastConnecting: false,
+    broadcastStatusText: 'Browser Studio Idle',
+    broadcastError: '',
+    broadcastBytesSent: 0,
+    broadcastStartedAt: 0,
+    headphoneMonitorEnabled: false,
+
+    // Master Broadcast DSP Controls (affects live listeners + recording + spectrum)
+    masterVolume: 1.0,
+    masterMuted: false,
+    preampGain: 1.0,
+    pan: 0,
+    lowCutEnabled: false,
+    compressorEnabled: true,
+    eqGains: [0, 0, 0, 0, 0],
+    activePreset: 'flat',
+
+    // Local Monitor Mode (for listening to remote/external streams)
     monitorActive: false,
     monitorLoading: false,
     monitorStatusText: 'Monitor Stopped',
@@ -30,12 +60,6 @@ export const studioAudioState = {
     activeStreamUrl: '',
     volume: 0.85,
     muted: false,
-    preampGain: 1.0,
-    pan: 0,
-    lowCutEnabled: false,
-    compressorEnabled: true,
-    eqGains: [0, 0, 0, 0, 0],
-    activePreset: 'flat',
 
     // Recorder State
     recStatus: 'idle', // 'idle' | 'recording' | 'paused'
@@ -53,19 +77,30 @@ export const studioAudioState = {
     lastPollAt: 0,
     nonStudioUrlHint: false,
 
-    // Runtime Graph Handles
+    // Runtime Audio & Network Handles
     audioEl: null,
     fallbackAudioEl: null,
     audioCtx: null,
-    sourceNode: null,
+    dspInputNode: null,
+    elementSourceNode: null,
+    micStream: null,
+    micSourceNode: null,
     preampNode: null,
     lowCutNode: null,
     eqNodes: [],
     compressorNode: null,
     panNode: null,
+    masterBroadcastGainNode: null,
     analyserNode: null,
-    monitorGainNode: null,
+    localMonitorGainNode: null,
     recordDestNode: null,
+    pcmCaptureNode: null,
+    pcmSilenceGainNode: null,
+    workletModuleLoaded: false,
+    mp3Worker: null,
+    ingestWs: null,
+    ingestAuthConfig: null,
+    ingestReconnectTimer: null,
     mediaRecorder: null,
     recChunks: []
 };
@@ -85,12 +120,40 @@ export function formatBytesCompact(bytes) {
     return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function normalizeRelayBaseUrl(rawUrl) {
+    const clean = (rawUrl || '').trim();
+    if (!clean) return '';
+    try {
+        const parsed = new URL(clean);
+        parsed.pathname = parsed.pathname.replace(/\/(live|live\.m3u8|status|stats|healthz|ws-live|ws-ingest)\/?$/i, '');
+        parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+        parsed.search = '';
+        parsed.hash = '';
+        return parsed.toString().replace(/\/+$/, '');
+    } catch (_) {
+        return '';
+    }
+}
+
+export function deriveLiveUrlsFromRelay(relayBaseUrl) {
+    const base = normalizeRelayBaseUrl(relayBaseUrl);
+    if (!base) return { streamUrl: '', wsUrl: '', statusUrl: '', hlsUrl: '', ingestWsUrl: '' };
+    const wsBase = base.replace(/^https/i, 'wss').replace(/^http/i, 'ws');
+    return {
+        streamUrl: `${base}/live`,
+        wsUrl: `${wsBase}/ws-live`,
+        statusUrl: `${base}/status`,
+        hlsUrl: `${base}/live.m3u8`,
+        ingestWsUrl: `${wsBase}/ws-ingest`
+    };
+}
+
 export function deriveStatusEndpointUrl(streamUrl) {
     const clean = (streamUrl || '').trim();
     if (!clean) return '';
     try {
         const parsed = new URL(clean);
-        if (/\/(live|stream)\/?$/i.test(parsed.pathname)) {
+        if (/\/(live|stream|live\.m3u8)\/?$/i.test(parsed.pathname)) {
             parsed.pathname = '/status';
             parsed.search = '';
             return parsed.toString();
@@ -112,7 +175,22 @@ export function getAdminNetworkInfo() {
     return { supported: true, label, downlinkMbps: downlink, effectiveType: eff, rtt: conn.rtt || null };
 }
 
-function ensureWebAudioGraph() {
+function applyCompressorParams(node, enabled) {
+    if (!node) return;
+    if (enabled) {
+        node.threshold.value = -18;
+        node.knee.value = 12;
+        node.ratio.value = 4;
+        node.attack.value = 0.003;
+        node.release.value = 0.16;
+    } else {
+        node.threshold.value = 0;
+        node.knee.value = 0;
+        node.ratio.value = 1;
+    }
+}
+
+function ensureSharedDspGraph() {
     if (!studioAudioState.audioEl) {
         const el = new Audio();
         el.preload = 'none';
@@ -125,10 +203,10 @@ function ensureWebAudioGraph() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return false;
 
-    const ctx = new AudioCtx();
-    const el = studioAudioState.audioEl;
+    const ctx = new AudioCtx({ sampleRate: 44100 });
+    const dspInput = ctx.createGain();
+    dspInput.gain.value = 1.0;
 
-    const source = ctx.createMediaElementSource(el);
     const preamp = ctx.createGain();
     preamp.gain.value = studioAudioState.preampGain;
 
@@ -152,17 +230,23 @@ function ensureWebAudioGraph() {
     const panner = ctx.createStereoPanner();
     panner.pan.value = studioAudioState.pan;
 
+    const masterBroadcastGain = ctx.createGain();
+    masterBroadcastGain.gain.value = (studioAudioState.inputPreviewActive || studioAudioState.broadcastActive)
+        ? (studioAudioState.masterMuted ? 0 : studioAudioState.masterVolume)
+        : 1.0;
+
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.78;
 
-    const monitorGain = ctx.createGain();
-    monitorGain.gain.value = studioAudioState.muted ? 0 : studioAudioState.volume;
+    const localMonitorGain = ctx.createGain();
+    localMonitorGain.gain.value = 0;
 
     const recordDest = ctx.createMediaStreamDestination();
 
-    // Wire DSP Chain: source -> preamp -> lowCut -> eq[0..4] -> compressor -> panner
-    source.connect(preamp);
+    // Wire Master DSP Chain:
+    // dspInput -> preamp -> lowCut -> eq[0..4] -> compressor -> panner -> masterBroadcastGain -> [analyser, recordDest, localMonitor]
+    dspInput.connect(preamp);
     preamp.connect(lowCut);
 
     let chainTail = lowCut;
@@ -172,39 +256,25 @@ function ensureWebAudioGraph() {
     }
     chainTail.connect(compressor);
     compressor.connect(panner);
+    panner.connect(masterBroadcastGain);
 
-    // Split master output: Recording taps cleanly BEFORE speaker mute/volume
-    panner.connect(analyser);
-    analyser.connect(monitorGain);
-    monitorGain.connect(ctx.destination);
-    panner.connect(recordDest);
+    masterBroadcastGain.connect(analyser);
+    masterBroadcastGain.connect(recordDest);
+    analyser.connect(localMonitorGain);
+    localMonitorGain.connect(ctx.destination);
 
     studioAudioState.audioCtx = ctx;
-    studioAudioState.sourceNode = source;
+    studioAudioState.dspInputNode = dspInput;
     studioAudioState.preampNode = preamp;
     studioAudioState.lowCutNode = lowCut;
     studioAudioState.eqNodes = eqNodes;
     studioAudioState.compressorNode = compressor;
     studioAudioState.panNode = panner;
+    studioAudioState.masterBroadcastGainNode = masterBroadcastGain;
     studioAudioState.analyserNode = analyser;
-    studioAudioState.monitorGainNode = monitorGain;
+    studioAudioState.localMonitorGainNode = localMonitorGain;
     studioAudioState.recordDestNode = recordDest;
     return true;
-}
-
-function applyCompressorParams(node, enabled) {
-    if (!node) return;
-    if (enabled) {
-        node.threshold.value = -18;
-        node.knee.value = 12;
-        node.ratio.value = 4;
-        node.attack.value = 0.003;
-        node.release.value = 0.16;
-    } else {
-        node.threshold.value = 0;
-        node.knee.value = 0;
-        node.ratio.value = 1;
-    }
 }
 
 export function applySoundSettingsToGraph() {
@@ -220,9 +290,25 @@ export function applySoundSettingsToGraph() {
     if (studioAudioState.panNode) {
         studioAudioState.panNode.pan.value = studioAudioState.pan;
     }
-    if (studioAudioState.monitorGainNode) {
-        studioAudioState.monitorGainNode.gain.value = studioAudioState.muted ? 0 : studioAudioState.volume;
+
+    const inStudioCapture = studioAudioState.inputPreviewActive || studioAudioState.broadcastActive;
+    if (studioAudioState.masterBroadcastGainNode) {
+        studioAudioState.masterBroadcastGainNode.gain.value = inStudioCapture
+            ? (studioAudioState.masterMuted ? 0 : studioAudioState.masterVolume)
+            : 1.0;
     }
+
+    if (studioAudioState.localMonitorGainNode) {
+        if (inStudioCapture) {
+            // Protect against microphone feedback unless Admin explicitly enables headphone monitoring
+            studioAudioState.localMonitorGainNode.gain.value = studioAudioState.headphoneMonitorEnabled
+                ? (studioAudioState.muted ? 0 : studioAudioState.volume)
+                : 0;
+        } else {
+            studioAudioState.localMonitorGainNode.gain.value = studioAudioState.muted ? 0 : studioAudioState.volume;
+        }
+    }
+
     if (studioAudioState.corsFallbackActive && studioAudioState.fallbackAudioEl) {
         studioAudioState.fallbackAudioEl.volume = studioAudioState.muted ? 0 : studioAudioState.volume;
         studioAudioState.fallbackAudioEl.muted = studioAudioState.muted;
@@ -250,7 +336,489 @@ export function applyEqPreset(presetKey) {
     });
 }
 
+// ── Browser Audio Input Discovery & Direct Studio Broadcast ──
+
+export async function refreshAudioInputDevices(requestPermission = false) {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+        studioAudioState.broadcastError = 'This browser does not support audio input selection (requires HTTPS & modern Chrome/Edge/Safari).';
+        return [];
+    }
+
+    if (requestPermission && navigator.mediaDevices.getUserMedia) {
+        let tempStream = null;
+        try {
+            tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } finally {
+            tempStream?.getTracks().forEach((t) => t.stop());
+        }
+    }
+
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const inputs = devices
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, idx) => ({
+            deviceId: d.deviceId,
+            label: d.label || `Audio Input ${idx + 1} (Tap "Detect Inputs" to show name)`
+        }));
+    studioAudioState.audioInputs = inputs;
+    if (inputs.length > 0 && !inputs.some((i) => i.deviceId === studioAudioState.selectedDeviceId)) {
+        studioAudioState.selectedDeviceId = inputs[0].deviceId;
+    }
+    return inputs;
+}
+
+async function openSelectedMicCapture(deviceId, audioProfile) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Microphone / Mixer input requires HTTPS in a modern browser.');
+    }
+
+    ensureSharedDspGraph();
+    if (studioAudioState.audioCtx?.state === 'suspended') {
+        await studioAudioState.audioCtx.resume();
+    }
+
+    // Stop any previous capture or remote monitor element to avoid echo
+    if (studioAudioState.monitorActive) {
+        stopStudioMonitor();
+    }
+    if (studioAudioState.elementSourceNode) {
+        try { studioAudioState.elementSourceNode.disconnect(); } catch (_) {}
+    }
+    if (studioAudioState.micSourceNode) {
+        try { studioAudioState.micSourceNode.disconnect(); } catch (_) {}
+        studioAudioState.micSourceNode = null;
+    }
+    if (studioAudioState.micStream) {
+        studioAudioState.micStream.getTracks().forEach((t) => t.stop());
+        studioAudioState.micStream = null;
+    }
+
+    const isVoice = audioProfile === 'voice';
+    const audioConstraints = {
+        echoCancellation: isVoice,
+        noiseSuppression: isVoice,
+        autoGainControl: false,
+        channelCount: { ideal: 2 },
+        sampleRate: { ideal: 44100 }
+    };
+    if (deviceId && deviceId !== 'default') {
+        audioConstraints.deviceId = { exact: deviceId };
+    }
+
+    let stream;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+    } catch (_) {
+        // Fallback if exact deviceId is unavailable (e.g., USB unplugged -> re-plugged)
+        delete audioConstraints.deviceId;
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+    }
+
+    await refreshAudioInputDevices(false);
+
+    const ctx = studioAudioState.audioCtx;
+    const micSource = ctx.createMediaStreamSource(stream);
+    micSource.connect(studioAudioState.dspInputNode);
+
+    studioAudioState.micStream = stream;
+    studioAudioState.micSourceNode = micSource;
+    studioAudioState.inputPreviewActive = true;
+    applySoundSettingsToGraph();
+    return stream;
+}
+
+async function attachPcmTapAndEncoder(bitrateKbps, onEncodedMp3Chunk) {
+    const ctx = studioAudioState.audioCtx;
+    const sampleRate = ctx.sampleRate || 44100;
+
+    if (studioAudioState.mp3Worker) {
+        try { studioAudioState.mp3Worker.terminate(); } catch (_) {}
+    }
+    const worker = new Worker(new URL('./mp3EncoderWorker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (ev) => {
+        if (ev.data?.type === 'mp3' && ev.data.buffer) {
+            onEncodedMp3Chunk(ev.data.buffer);
+        }
+    };
+    worker.postMessage({ type: 'init', sampleRate, bitrateKbps });
+    studioAudioState.mp3Worker = worker;
+
+    const handleFloatMono = (monoSamples) => {
+        if (!studioAudioState.broadcastActive || !studioAudioState.mp3Worker) return;
+        const copy = new Float32Array(monoSamples);
+        studioAudioState.mp3Worker.postMessage({ type: 'encode', pcmBuffer: copy.buffer }, [copy.buffer]);
+    };
+
+    if (studioAudioState.pcmCaptureNode) {
+        try { studioAudioState.pcmCaptureNode.disconnect(); } catch (_) {}
+        studioAudioState.pcmCaptureNode = null;
+    }
+    if (studioAudioState.pcmSilenceGainNode) {
+        try { studioAudioState.pcmSilenceGainNode.disconnect(); } catch (_) {}
+        studioAudioState.pcmSilenceGainNode = null;
+    }
+
+    const silenceSink = ctx.createGain();
+    silenceSink.gain.value = 0;
+    silenceSink.connect(ctx.destination);
+    studioAudioState.pcmSilenceGainNode = silenceSink;
+
+    // Prefer crisp AudioWorklet off main thread; fallback cleanly to ScriptProcessorNode if CSP/browser restricts blob worklet
+    if (ctx.audioWorklet) {
+        try {
+            if (!studioAudioState.workletModuleLoaded) {
+                const processorCode = `
+                    class BroadcastTapProcessor extends AudioWorkletProcessor {
+                        constructor() {
+                            super();
+                            this._acc = new Float32Array(1152);
+                            this._idx = 0;
+                        }
+                        process(inputs) {
+                            const input = inputs[0];
+                            if (!input || input.length === 0) return true;
+                            const ch0 = input[0];
+                            const ch1 = input.length > 1 ? input[1] : null;
+                            if (!ch0) return true;
+                            for (let i = 0; i < ch0.length; i++) {
+                                const sample = ch1 ? (ch0[i] + ch1[i]) * 0.5 : ch0[i];
+                                this._acc[this._idx++] = sample;
+                                if (this._idx >= this._acc.length) {
+                                    const out = this._acc.slice();
+                                    this.port.postMessage(out.buffer, [out.buffer]);
+                                    this._idx = 0;
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                    registerProcessor('dclm-broadcast-tap', BroadcastTapProcessor);
+                `;
+                const blobUrl = URL.createObjectURL(new Blob([processorCode], { type: 'application/javascript' }));
+                await ctx.audioWorklet.addModule(blobUrl);
+                URL.revokeObjectURL(blobUrl);
+                studioAudioState.workletModuleLoaded = true;
+            }
+            const workletNode = new AudioWorkletNode(ctx, 'dclm-broadcast-tap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2 });
+            workletNode.port.onmessage = (ev) => {
+                if (ev.data) handleFloatMono(new Float32Array(ev.data));
+            };
+            studioAudioState.masterBroadcastGainNode.connect(workletNode);
+            workletNode.connect(silenceSink);
+            studioAudioState.pcmCaptureNode = workletNode;
+            return;
+        } catch (err) {
+            console.warn('[StudioDSP] AudioWorklet unavailable, using ScriptProcessor fallback:', err?.message);
+        }
+    }
+
+    const scriptNode = ctx.createScriptProcessor(2048, 2, 1);
+    scriptNode.onaudioprocess = (ev) => {
+        const ch0 = ev.inputBuffer.getChannelData(0);
+        const ch1 = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : null;
+        const mono = new Float32Array(ch0.length);
+        for (let i = 0; i < ch0.length; i++) {
+            mono[i] = ch1 ? (ch0[i] + ch1[i]) * 0.5 : ch0[i];
+        }
+        handleFloatMono(mono);
+    };
+    studioAudioState.masterBroadcastGainNode.connect(scriptNode);
+    scriptNode.connect(silenceSink);
+    studioAudioState.pcmCaptureNode = scriptNode;
+}
+
+export async function startInputPreviewTest(deviceId, audioProfile, onUiSync) {
+    studioAudioState.broadcastError = '';
+    studioAudioState.selectedDeviceId = deviceId || studioAudioState.selectedDeviceId;
+    studioAudioState.audioProfile = audioProfile || studioAudioState.audioProfile;
+    try {
+        await openSelectedMicCapture(studioAudioState.selectedDeviceId, studioAudioState.audioProfile);
+        studioAudioState.broadcastStatusText = 'Input Tested Locally (Not Live Yet — Adjust EQ & Gain)';
+        if (onUiSync) onUiSync();
+        return true;
+    } catch (err) {
+        studioAudioState.broadcastError = err?.message || 'Could not access audio input device.';
+        studioAudioState.inputPreviewActive = false;
+        if (onUiSync) onUiSync();
+        return false;
+    }
+}
+
+export async function probeRelayHealth(relayBaseUrl) {
+    const clean = normalizeRelayBaseUrl(relayBaseUrl);
+    if (!clean) {
+        studioAudioState.relayProbeStatus = 'error';
+        studioAudioState.relayProbeMessage = 'Enter a valid https://... Relay URL first.';
+        return { ok: false };
+    }
+    studioAudioState.relayProbeStatus = 'probing';
+    studioAudioState.relayProbeMessage = 'Waking & verifying cloud relay...';
+
+    const t0 = performance.now();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45000); // Generous for Render cold start (~30-40s)
+    try {
+        const res = await fetch(`${clean}/healthz`, { cache: 'no-store', signal: ctrl.signal });
+        const rtt = Math.round(performance.now() - t0);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        studioAudioState.relayProbeStatus = 'ready';
+        studioAudioState.relayProbeMessage = `Relay Online (${rtt} ms${json.browserIngestSupported ? ' • Browser Broadcast Ready' : ''})`;
+        return { ok: true, rtt, data: json };
+    } catch (err) {
+        studioAudioState.relayProbeStatus = 'error';
+        studioAudioState.relayProbeMessage = err?.name === 'AbortError'
+            ? 'Relay timed out waking up (>45s). Click Check again.'
+            : `Cannot reach relay: ${err?.message || 'Network error'}`;
+        return { ok: false };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function openIngestWebSocket({ ingestWsUrl, adminAuth, sampleRate, bitrateKbps, onTelemetry, onUiSync }) {
+    return new Promise((resolve, reject) => {
+        const ws = new WebSocket(ingestWsUrl);
+        ws.binaryType = 'arraybuffer';
+        let settled = false;
+
+        const connectTimeout = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                try { ws.close(); } catch (_) {}
+                reject(new Error('Relay ingest handshake timed out. Check Cloud Relay URL.'));
+            }
+        }, 20000);
+
+        ws.onopen = () => {
+            ws.send(JSON.stringify({
+                type: 'auth',
+                uid: adminAuth.uid,
+                code: adminAuth.codeUsed,
+                phone: adminAuth.phone,
+                hostName: `${adminAuth.firstName || ''} ${adminAuth.lastName || ''}`.trim() || 'Admin Web Studio',
+                bitrateKbps,
+                sampleRate,
+                channels: 1
+            }));
+        };
+
+        ws.onmessage = (ev) => {
+            if (typeof ev.data !== 'string') return;
+            let msg;
+            try { msg = JSON.parse(ev.data); } catch (_) { return; }
+            if (msg.type === 'ready') {
+                clearTimeout(connectTimeout);
+                settled = true;
+                if (msg.stats) {
+                    studioAudioState.proxyStats = msg.stats;
+                    studioAudioState.relayReachable = true;
+                }
+                resolve(ws);
+            } else if (msg.type === 'telemetry' && msg.stats) {
+                studioAudioState.proxyStats = msg.stats;
+                studioAudioState.relayReachable = true;
+                studioAudioState.lastPollAt = Date.now();
+                if (onTelemetry) onTelemetry(msg.stats);
+            } else if (msg.type === 'error') {
+                clearTimeout(connectTimeout);
+                const err = new Error(msg.message || 'Relay rejected studio credentials.');
+                if (!settled) {
+                    settled = true;
+                    reject(err);
+                } else {
+                    studioAudioState.broadcastError = err.message;
+                    if (onUiSync) onUiSync();
+                }
+            }
+        };
+
+        ws.onclose = (ev) => {
+            clearTimeout(connectTimeout);
+            if (!settled) {
+                settled = true;
+                reject(new Error(ev.reason || `Relay connection closed (${ev.code})`));
+                return;
+            }
+            if (studioAudioState.ingestWs === ws) {
+                studioAudioState.ingestWs = null;
+            }
+            // Unexpected drop while broadcast is active -> auto-reconnect within relay's 8s grace window
+            if (studioAudioState.broadcastActive && ev.code !== 1000) {
+                studioAudioState.broadcastStatusText = 'Network blip — reconnecting studio stream...';
+                if (onUiSync) onUiSync();
+                if (studioAudioState.ingestReconnectTimer) clearTimeout(studioAudioState.ingestReconnectTimer);
+                studioAudioState.ingestReconnectTimer = setTimeout(async () => {
+                    if (!studioAudioState.broadcastActive || !studioAudioState.ingestAuthConfig) return;
+                    try {
+                        const freshWs = await openIngestWebSocket(studioAudioState.ingestAuthConfig);
+                        studioAudioState.ingestWs = freshWs;
+                        studioAudioState.broadcastStatusText = 'LIVE FROM BROWSER STUDIO';
+                        studioAudioState.broadcastError = '';
+                        if (onUiSync) onUiSync();
+                    } catch (reErr) {
+                        studioAudioState.broadcastError = `Reconnecting: ${reErr.message}`;
+                        if (onUiSync) onUiSync();
+                    }
+                }, 1800);
+            }
+        };
+
+        ws.onerror = () => {
+            if (!settled) {
+                clearTimeout(connectTimeout);
+                settled = true;
+                reject(new Error('Could not open WebSocket to Cloud Relay.'));
+            }
+        };
+    });
+}
+
+export async function startBrowserBroadcast({
+    relayBaseUrl,
+    deviceId,
+    audioProfile,
+    bitrateKbps,
+    adminAuth,
+    onTelemetry,
+    onUiSync
+}) {
+    const urls = deriveLiveUrlsFromRelay(relayBaseUrl);
+    if (!urls.ingestWsUrl) {
+        studioAudioState.broadcastError = 'Please enter a valid Cloud Relay URL (e.g. https://dclm-radio-relay.onrender.com).';
+        if (onUiSync) onUiSync();
+        return null;
+    }
+
+    studioAudioState.broadcastConnecting = true;
+    studioAudioState.broadcastError = '';
+    studioAudioState.broadcastStatusText = 'Opening audio input & waking Cloud Relay...';
+    studioAudioState.selectedDeviceId = deviceId || studioAudioState.selectedDeviceId;
+    studioAudioState.audioProfile = audioProfile || studioAudioState.audioProfile;
+    studioAudioState.broadcastBitrateKbps = Number(bitrateKbps) || 48;
+    if (onUiSync) onUiSync();
+
+    try {
+        // 1. Capture mic/mixer into DSP chain
+        await openSelectedMicCapture(studioAudioState.selectedDeviceId, studioAudioState.audioProfile);
+
+        // 2. Wake Render relay over HTTP first if it was sleeping
+        const probe = await probeRelayHealth(relayBaseUrl);
+        if (!probe.ok) {
+            throw new Error(studioAudioState.relayProbeMessage || 'Cloud Relay could not be reached.');
+        }
+
+        // 3. Connect authenticated ingest WebSocket
+        const sampleRate = studioAudioState.audioCtx?.sampleRate || 44100;
+        const ingestConfig = {
+            ingestWsUrl: urls.ingestWsUrl,
+            adminAuth,
+            sampleRate,
+            bitrateKbps: studioAudioState.broadcastBitrateKbps,
+            onTelemetry,
+            onUiSync
+        };
+        studioAudioState.ingestAuthConfig = ingestConfig;
+        const ws = await openIngestWebSocket(ingestConfig);
+        studioAudioState.ingestWs = ws;
+
+        // 4. Start Master DSP -> MP3 Web Worker -> WebSocket stream
+        studioAudioState.broadcastActive = true;
+        studioAudioState.broadcastConnecting = false;
+        studioAudioState.broadcastBytesSent = 0;
+        studioAudioState.broadcastStartedAt = Date.now();
+        studioAudioState.broadcastStatusText = 'LIVE FROM BROWSER STUDIO';
+        applySoundSettingsToGraph();
+
+        await attachPcmTapAndEncoder(studioAudioState.broadcastBitrateKbps, (mp3ArrayBuffer) => {
+            const sock = studioAudioState.ingestWs;
+            if (studioAudioState.broadcastActive && sock && sock.readyState === 1) {
+                sock.send(mp3ArrayBuffer);
+                studioAudioState.broadcastBytesSent += mp3ArrayBuffer.byteLength;
+            }
+        });
+
+        if (onUiSync) onUiSync();
+        return urls;
+    } catch (err) {
+        studioAudioState.broadcastConnecting = false;
+        studioAudioState.broadcastActive = false;
+        studioAudioState.broadcastError = err?.message || 'Could not start browser broadcast.';
+        studioAudioState.broadcastStatusText = studioAudioState.inputPreviewActive ? 'Input Active (Offline)' : 'Browser Studio Idle';
+        if (studioAudioState.ingestWs) {
+            try { studioAudioState.ingestWs.close(); } catch (_) {}
+            studioAudioState.ingestWs = null;
+        }
+        if (onUiSync) onUiSync();
+        return null;
+    }
+}
+
+export function stopBrowserBroadcast(onUiSync, { keepInputTest = false } = {}) {
+    if (studioAudioState.ingestReconnectTimer) {
+        clearTimeout(studioAudioState.ingestReconnectTimer);
+        studioAudioState.ingestReconnectTimer = null;
+    }
+    studioAudioState.broadcastActive = false;
+    studioAudioState.broadcastConnecting = false;
+    studioAudioState.ingestAuthConfig = null;
+
+    if (studioAudioState.mp3Worker) {
+        try {
+            studioAudioState.mp3Worker.postMessage({ type: 'flush' });
+            const w = studioAudioState.mp3Worker;
+            setTimeout(() => { try { w.terminate(); } catch (_) {} }, 250);
+        } catch (_) {}
+        studioAudioState.mp3Worker = null;
+    }
+
+    if (studioAudioState.pcmCaptureNode) {
+        try { studioAudioState.pcmCaptureNode.disconnect(); } catch (_) {}
+        studioAudioState.pcmCaptureNode = null;
+    }
+    if (studioAudioState.pcmSilenceGainNode) {
+        try { studioAudioState.pcmSilenceGainNode.disconnect(); } catch (_) {}
+        studioAudioState.pcmSilenceGainNode = null;
+    }
+
+    if (studioAudioState.ingestWs) {
+        try {
+            if (studioAudioState.ingestWs.readyState === 1) {
+                studioAudioState.ingestWs.send(JSON.stringify({ type: 'stop' }));
+            }
+            studioAudioState.ingestWs.close(1000, 'admin-stop');
+        } catch (_) {}
+        studioAudioState.ingestWs = null;
+    }
+
+    if (!keepInputTest) {
+        if (studioAudioState.micSourceNode) {
+            try { studioAudioState.micSourceNode.disconnect(); } catch (_) {}
+            studioAudioState.micSourceNode = null;
+        }
+        if (studioAudioState.micStream) {
+            studioAudioState.micStream.getTracks().forEach((t) => t.stop());
+            studioAudioState.micStream = null;
+        }
+        studioAudioState.inputPreviewActive = false;
+        studioAudioState.broadcastStatusText = 'Browser Studio Idle';
+    } else {
+        studioAudioState.broadcastStatusText = 'Input Tested Locally (Stream Stopped)';
+    }
+
+    applySoundSettingsToGraph();
+    if (onUiSync) onUiSync();
+}
+
+// ── Remote Stream Monitor Mode ──
+
 export async function startStudioMonitor(streamUrl, onUiSync) {
+    if (studioAudioState.broadcastActive || studioAudioState.inputPreviewActive) {
+        studioAudioState.monitorError = 'Stop Browser Audio Input first — use the Headphone Monitor switch during live browser broadcasting.';
+        if (onUiSync) onUiSync();
+        return false;
+    }
+
     const targetUrl = (streamUrl || '').trim();
     if (!targetUrl) {
         studioAudioState.monitorError = 'No Audio Stream URL available to monitor yet.';
@@ -272,7 +840,7 @@ export async function startStudioMonitor(streamUrl, onUiSync) {
             } catch (_) {}
         }
 
-        const hasGraph = ensureWebAudioGraph();
+        const hasGraph = ensureSharedDspGraph();
         const el = studioAudioState.audioEl;
         el.pause();
         el.crossOrigin = 'anonymous';
@@ -280,19 +848,24 @@ export async function startStudioMonitor(streamUrl, onUiSync) {
         el.src = `${targetUrl}${sep}studio_mon=${Date.now()}`;
         studioAudioState.activeStreamUrl = targetUrl;
 
-        if (hasGraph && studioAudioState.audioCtx?.state === 'suspended') {
-            await studioAudioState.audioCtx.resume();
+        if (hasGraph) {
+            if (!studioAudioState.elementSourceNode) {
+                studioAudioState.elementSourceNode = studioAudioState.audioCtx.createMediaElementSource(el);
+                studioAudioState.elementSourceNode.connect(studioAudioState.dspInputNode);
+            }
+            if (studioAudioState.audioCtx.state === 'suspended') {
+                await studioAudioState.audioCtx.resume();
+            }
         }
         applySoundSettingsToGraph();
 
         await el.play();
         studioAudioState.monitorActive = true;
         studioAudioState.monitorLoading = false;
-        studioAudioState.monitorStatusText = 'Live DSP Monitor Active';
+        studioAudioState.monitorStatusText = 'Local Monitor Active';
         if (onUiSync) onUiSync();
         return true;
     } catch (err) {
-        // Separate element bypasses MediaElementAudioSource CORS taint if remote host omits ACAO header
         if (!studioAudioState.corsFallbackActive) {
             try {
                 if (studioAudioState.audioEl) studioAudioState.audioEl.pause();
@@ -351,6 +924,8 @@ export function stopStudioMonitor(onUiSync) {
     if (onUiSync) onUiSync();
 }
 
+// ── Broadcast Recording Engine ──
+
 export async function startStudioRecording(streamUrl, programTitle, onUiSync) {
     if (typeof MediaRecorder === 'undefined') {
         studioAudioState.monitorError = 'Live browser recording (MediaRecorder) is not supported in this browser.';
@@ -358,22 +933,19 @@ export async function startStudioRecording(streamUrl, programTitle, onUiSync) {
         return false;
     }
 
-    if (!studioAudioState.monitorActive) {
+    const captureReady = studioAudioState.broadcastActive || studioAudioState.inputPreviewActive || studioAudioState.monitorActive;
+    if (!captureReady) {
         const started = await startStudioMonitor(streamUrl, onUiSync);
         if (!started) return false;
     }
 
     if (studioAudioState.corsFallbackActive || !studioAudioState.recordDestNode) {
-        studioAudioState.monitorError = 'Cannot record a remote external URL that disables CORS headers. Use DCLM Studio Tunnel (/live).';
+        studioAudioState.monitorError = 'Cannot record a remote external URL that disables CORS headers. Use Browser Studio or DCLM Relay.';
         if (onUiSync) onUiSync();
         return false;
     }
 
-    const mimeCandidates = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4'
-    ];
+    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
     const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
     const stream = studioAudioState.recordDestNode.stream;
     const recorder = chosenMime
@@ -476,7 +1048,7 @@ export function getActiveRecordingElapsedSec() {
 }
 
 export async function pollStudioRelayStatus(streamUrl) {
-    const statusUrl = deriveStatusEndpointUrl(streamUrl);
+    const statusUrl = deriveStatusEndpointUrl(streamUrl) || (studioAudioState.relayBaseUrl ? deriveLiveUrlsFromRelay(studioAudioState.relayBaseUrl).statusUrl : '');
     if (!statusUrl) {
         studioAudioState.nonStudioUrlHint = Boolean(streamUrl);
         studioAudioState.proxyStats = null;
@@ -507,8 +1079,8 @@ export async function pollStudioRelayStatus(streamUrl) {
         studioAudioState.relayRttMs = null;
         studioAudioState.relayReachable = false;
         studioAudioState.relayError = err?.name === 'AbortError'
-            ? 'Tunnel timeout (>3.2s)'
-            : (err?.message || 'Tunnel unreachable');
+            ? 'Relay waking up or slow (>3.2s)'
+            : (err?.message || 'Relay unreachable');
         studioAudioState.lastPollAt = Date.now();
         return null;
     } finally {
@@ -535,12 +1107,15 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
     const wsListeners = Number(activeStats.wsListeners) || 0;
     const recentDrops = Number(activeStats.recentDrops) || 0;
     const edgeDrops = Number(hb?.tunnelEdgeDrops) || 0;
-    const tunnelState = hb?.tunnelState || (studioAudioState.relayReachable ? 'CONNECTED' : 'UNKNOWN');
+    const tunnelState = activeStats.sourceMode === 'browser-studio'
+        ? (studioAudioState.ingestWs?.readyState === 1 ? 'CONNECTED' : (studioAudioState.broadcastActive ? 'RECONNECTING' : 'CONNECTED'))
+        : (hb?.tunnelState || (studioAudioState.relayReachable ? 'CONNECTED' : 'UNKNOWN'));
 
-    // Elapsed Stream Time
     let elapsedSec = 0;
     if (upstreamOnline && activeStats.uptimeSec) {
         elapsedSec = Number(activeStats.uptimeSec) || 0;
+    } else if (studioAudioState.broadcastActive && studioAudioState.broadcastStartedAt) {
+        elapsedSec = Math.max(0, Math.floor((Date.now() - studioAudioState.broadcastStartedAt) / 1000));
     } else if (isLive && liveAudio?.startedAt) {
         elapsedSec = Math.max(0, Math.floor((Date.now() - Number(liveAudio.startedAt)) / 1000));
     } else if (isLive && liveAudio?.lastUpdated) {
@@ -549,43 +1124,35 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
 
     const adminNet = getAdminNetworkInfo();
 
-    // Base diagnostics evaluation (YouTube Studio style)
     let level = 'offline';
     let badgeText = 'STANDBY / 24-7 RADIO';
     let alertTitle = 'Studio Offline — 24/7 Playlist Active';
-    let alertMessage = 'Run START_RADIO_STUDIO.bat on the Studio PC or connect a public stream URL to inspect live telemetry.';
+    let alertMessage = 'Select an Audio Input below to stream directly from this browser, or connect your Cloud Relay / Studio URL.';
     let strengthPct = 0;
 
-    const hasStudioEndpoint = Boolean(deriveStatusEndpointUrl(streamUrl));
+    const hasStudioEndpoint = Boolean(deriveStatusEndpointUrl(streamUrl) || studioAudioState.relayBaseUrl);
 
-    if (!isLive && !isStaged && !upstreamOnline) {
+    if (!isLive && !isStaged && !upstreamOnline && !studioAudioState.broadcastActive) {
         level = 'offline';
     } else if (studioAudioState.nonStudioUrlHint && isLive) {
         level = 'good';
         badgeText = 'EXTERNAL STREAM LIVE';
         alertTitle = 'Broadcasting External / 3rd-Party Audio URL';
-        alertMessage = 'Relay diagnostics are only available for DCLM Studio Tunnel URLs. Playback monitor and basic controls remain active.';
+        alertMessage = 'Relay diagnostics apply to DCLM Cloud Relay & Studio URLs.';
         strengthPct = 85;
     } else if (hasStudioEndpoint && studioAudioState.relayReachable === false && !upstreamOnline) {
         level = isLive ? 'critical' : 'weak';
-        badgeText = isLive ? 'TUNNEL DISCONNECTED' : 'TUNNEL UNREACHABLE';
-        alertTitle = 'Tunnel Connection Interrupted';
-        alertMessage = `Cannot reach Studio Proxy (${studioAudioState.relayError}). Check Studio PC internet or Cloudflare Tunnel window.`;
-        strengthPct = 10;
-    } else if (hasStudioEndpoint && studioAudioState.relayReachable === false && upstreamOnline && hb) {
-        level = 'weak';
-        badgeText = 'WEAK NETWORK — TUNNEL RESET';
-        alertTitle = 'Weak Network: Cloudflare Edge Resetting';
-        alertMessage = `Studio audio is feeding locally (${measuredKbps || bitrateKbps || 48} kbps), but public Cloudflare tunnel failed (${studioAudioState.relayError || hb.lastTunnelError || 'edge closed'}). Auto-retrying tunnel...`;
-        strengthPct = 35;
+        badgeText = isLive ? 'RELAY UNREACHABLE' : 'RELAY SLEEPING / UNREACHABLE';
+        alertTitle = 'Cloud Relay Waking or Unreachable';
+        alertMessage = `Cannot reach relay (${studioAudioState.relayError}). On Render Free tier, clicking Check Relay wakes it within ~30–50s.`;
+        strengthPct = 15;
     } else if (!upstreamOnline) {
         level = isLive ? 'critical' : 'weak';
         badgeText = 'NOT RECEIVING AUDIO DATA';
-        alertTitle = 'No Audio Data From Encoder (BUTT / Icecast)';
-        alertMessage = 'Tunnel is online, but Icecast port 8000 is idle. Open BUTT on the Studio PC and verify Play is pressed and routed to CABLE Output.';
-        strengthPct = 15;
+        alertTitle = 'Relay Online — Waiting for Audio Input';
+        alertMessage = 'Select your Mic/Mixer below and click Go Live from Browser Studio (or connect BUTT encoder).';
+        strengthPct = 20;
     } else {
-        // Upstream ONLINE — inspect feed stability & network latency
         strengthPct = 100;
         if (lastAudioAgeMs !== null && lastAudioAgeMs > 1500) {
             strengthPct -= Math.min(35, Math.round((lastAudioAgeMs - 1000) / 90));
@@ -597,19 +1164,15 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
         if (rtt !== null && rtt > 550) {
             strengthPct -= Math.min(25, Math.round((rtt - 500) / 80));
         }
-        if (tunnelState === 'RECONNECTING') {
-            strengthPct -= 18;
-        }
-        if (recentDrops > 0) {
-            strengthPct -= Math.min(15, recentDrops * 3);
-        }
+        if (tunnelState === 'RECONNECTING') strengthPct -= 18;
+        if (recentDrops > 0) strengthPct -= Math.min(15, recentDrops * 3);
         strengthPct = Math.max(8, Math.min(100, strengthPct));
 
         if (lastAudioAgeMs !== null && lastAudioAgeMs > 4000) {
             level = 'critical';
             badgeText = 'NO AUDIO DATA';
-            alertTitle = 'Not Receiving Enough Data From Studio';
-            alertMessage = `No fresh MP3 frames for ${(lastAudioAgeMs / 1000).toFixed(1)}s. Check BUTT encoder or Studio audio cable.`;
+            alertTitle = 'Not Receiving Enough Data From Audio Input';
+            alertMessage = `No fresh MP3 frames for ${(lastAudioAgeMs / 1000).toFixed(1)}s. Check audio input selection or internet upload.`;
         } else if (
             tunnelState === 'RECONNECTING' ||
             (rtt !== null && rtt > 1200) ||
@@ -618,52 +1181,47 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
         ) {
             level = 'weak';
             badgeText = 'WEAK NETWORK';
-            if (tunnelState === 'RECONNECTING') {
-                alertTitle = 'Weak Network — Tunnel Edge Dropped';
-                alertMessage = `Cloudflare tunnel reconnecting (${edgeDrops} edge drops). Listeners may hear a brief pause until IPv4 HTTP/2 stabilizes.`;
-            } else if (bitrateKbps > 0 && measuredKbps < bitrateKbps * 0.65) {
+            if (bitrateKbps > 0 && measuredKbps < bitrateKbps * 0.65) {
                 alertTitle = 'Not Receiving Enough Audio Data';
-                alertMessage = `Receiving only ${measuredKbps} kbps vs ${bitrateKbps} kbps encoder rate. Check Studio internet bandwidth or CPU load.`;
+                alertMessage = `Receiving only ${measuredKbps} kbps vs ${bitrateKbps} kbps encoder rate. Check upload speed or browser CPU.`;
             } else {
                 alertTitle = 'Weak Network — High Latency Detected';
-                alertMessage = `High relay response (${rtt || 0} ms RTT / ${lastAudioAgeMs || 0} ms frame gap). Stream may stutter on weak listener networks.`;
+                alertMessage = `High relay response (${rtt || 0} ms RTT / ${lastAudioAgeMs || 0} ms frame gap). Stream may buffer on weak mobile networks.`;
             }
         } else if (recentDrops >= 3 || (rtt !== null && rtt > 650) || edgeDrops > 0) {
             level = 'good';
             badgeText = 'GOOD CONNECTION';
             alertTitle = 'Stream Healthy (Minor Network Jitter Observed)';
-            alertMessage = edgeDrops > 0
-                ? `Audio stable at ${measuredKbps || bitrateKbps} kbps • ${edgeDrops} tunnel edge reset(s) recovered earlier this session.`
-                : `Audio stable at ${measuredKbps || bitrateKbps} kbps (${rtt ?? '--'} ms relay ping).`;
+            alertMessage = `Audio steady at ${measuredKbps || bitrateKbps} kbps (${rtt ?? '--'} ms relay ping).`;
         } else {
             level = 'excellent';
             badgeText = 'EXCELLENT CONNECTION';
-            alertTitle = 'Excellent Stream Connection';
-            alertMessage = `Receiving steady ${measuredKbps || bitrateKbps || 48} kbps ${sampleRate ? `${(sampleRate / 1000).toFixed(1)}kHz` : ''} ${channels === 1 ? 'Mono' : (channels === 2 ? 'Stereo' : '')} frames • Zero dropouts.`;
+            alertTitle = activeStats.sourceMode === 'browser-studio'
+                ? 'Browser Broadcast Live — Master EQ & Volume Active on Listeners'
+                : 'Excellent Stream Connection';
+            alertMessage = `Receiving steady ${measuredKbps || bitrateKbps || 48} kbps ${sampleRate ? `${(sampleRate / 1000).toFixed(1)}kHz` : ''} Mono frames • Zero dropouts.`;
         }
     }
 
-    // Quality string
     const qualityTitle = upstreamOnline
         ? `${bitrateKbps || measuredKbps || 48} kbps ${activeStats.codec || 'MP3'}`
-        : (hb?.bitrateKbps ? `${hb.bitrateKbps} kbps (Standby)` : 'Standby');
+        : `${studioAudioState.broadcastBitrateKbps} kbps Ready`;
     const qualitySub = upstreamOnline
-        ? `${sampleRate ? `${(sampleRate / 1000).toFixed(1)} kHz` : '44.1 kHz'} • ${channels === 1 ? 'Mono (Low-BW)' : (channels === 2 ? 'Stereo' : 'MP3')} • ${activeStats.hlsReady ? 'WS + HLS' : 'WS + HTTP'}`
+        ? `${sampleRate ? `${(sampleRate / 1000).toFixed(1)} kHz` : '32 kHz'} • ${channels === 1 ? 'Mono (Low-BW)' : 'Stereo'} • ${activeStats.hlsReady ? 'WS + HLS' : 'WS + HTTP'}`
         : '48 kbps Mono optimal';
 
-    // Internet Quality & Speed strings
     let netQualityLabel = 'Idle';
     if (upstreamOnline || hb) {
-        if (tunnelState === 'RECONNECTING' || studioAudioState.relayReachable === false) netQualityLabel = 'Poor (Tunnel Retry)';
-        else if (rtt !== null && rtt <= 400 && edgeDrops === 0) netQualityLabel = 'Strong';
-        else if (rtt !== null && rtt <= 1000) netQualityLabel = 'Moderate';
+        if (tunnelState === 'RECONNECTING' || studioAudioState.relayReachable === false) netQualityLabel = 'Poor (Reconnecting)';
+        else if (rtt !== null && rtt <= 450 && edgeDrops === 0) netQualityLabel = 'Strong';
+        else if (rtt !== null && rtt <= 1050) netQualityLabel = 'Moderate';
         else if (rtt !== null) netQualityLabel = 'Weak / High Ping';
         else netQualityLabel = 'Online';
     }
 
     const netQualitySub = rtt !== null
-        ? `RTT: ${rtt} ms • Edge drops: ${edgeDrops}`
-        : (edgeDrops > 0 ? `Edge drops: ${edgeDrops}` : (hb?.hostName ? `Host: ${hb.hostName}` : 'No tunnel active'));
+        ? `RTT: ${rtt} ms • Drops: ${edgeDrops + recentDrops}`
+        : (activeStats.hostName || 'Ready');
 
     const studioSpeedStr = upstreamOnline
         ? `${(bytesPerSec / 1024).toFixed(1)} KB/s (${measuredKbps || bitrateKbps} kbps)`
@@ -671,6 +1229,7 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
     const adminSpeedSub = `Console line: ${adminNet.label}`;
 
     return {
+        isLive,
         level,
         badgeText,
         alertTitle,
@@ -688,6 +1247,6 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
         netQualitySub,
         studioSpeedStr,
         adminSpeedSub,
-        hostName: hb?.hostName || ''
+        hostName: activeStats.hostName || hb?.hostName || ''
     };
 }

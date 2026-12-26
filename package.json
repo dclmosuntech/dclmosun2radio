@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "preview:admin": "vite preview --outDir dist-admin --port 4174",
     "icecast": "node local_icecast_server.js",
+    "start:relay": "node tools/cloud_relay.js",
     "deploy": "npm run build && npx vercel --prod",
     "deploy:vercel": "npm run build && npx vercel --prod",
     "deploy:admin": "node scripts/deploy-admin.mjs",
@@ -23,6 +24,7 @@
     "vite": "^8.0.12"
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "@capacitor/core": "^9.2.1",
     "@supabase/supabase-js": "^2.108.1",
     "ws": "^8.21.0"
