@@ -2,11 +2,15 @@ package org.dclmosun2.app.media
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
-import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -55,16 +59,19 @@ class RadioController(
 
     @Volatile private var liveSettings: LiveAudioSettings = LiveAudioSettings()
     @Volatile private var radioTracks: List<RadioTrack> = repo.getDefaultRadioTracks()
-    @Volatile private var liveUnreachableUntilMs: Long = 0L
     @Volatile private var hymnFallbackAttempted: Boolean = false
     @Volatile private var currentHymnFallbackUrl: String = ""
     @Volatile var userManuallyPaused: Boolean = false
         private set
     private var pendingPlaybackAction: (() -> Unit)? = null
+    @Volatile private var liveRetryCount: Int = 0
+    @Volatile private var preferHlsOnRetry: Boolean = false
 
     private var progressJob: Job? = null
     private var liveWatchdogJob: Job? = null
+    private var liveRetryJob: Job? = null
     private var lockstepJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     fun connect() {
         if (controllerFuture != null) return
@@ -86,8 +93,38 @@ class RadioController(
             } catch (_: Exception) {
             }
         }, ContextCompat.getMainExecutor(appContext))
+        registerNetworkRecoveryCallback()
         startProgressLoop()
         startLockstepLoop()
+    }
+
+    private fun registerNetworkRecoveryCallback() {
+        if (networkCallback != null) return
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch {
+                    val cur = _playerState.value
+                    val ctrl = mediaController
+                    if (isLiveEffectivelyOnline() &&
+                        cur.activeSession &&
+                        cur.mode == PlaybackMode.LIVE &&
+                        !userManuallyPaused &&
+                        (ctrl == null || !ctrl.isPlaying)
+                    ) {
+                        liveRetryCount = 0
+                        playRadioOrLive(forceLiveReconnect = true)
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
     }
 
     fun updateCatalog(tracks: List<RadioTrack>) {
@@ -106,13 +143,17 @@ class RadioController(
         val currentState = _playerState.value
         val inBroadcastMode = currentState.mode == PlaybackMode.LIVE || currentState.mode == PlaybackMode.RADIO
 
-        if (autoSwitchIfListening && !userManuallyPaused && currentState.activeSession && currentState.isPlaying && inBroadcastMode) {
-            if (nowLive && (!wasLive || prevUrl != settings.audioUrl)) {
-                liveUnreachableUntilMs = 0L
-                playRadioOrLive()
+        if (autoSwitchIfListening && !userManuallyPaused && currentState.activeSession && inBroadcastMode) {
+            if (nowLive && (!wasLive || prevUrl != settings.audioUrl || currentState.mode != PlaybackMode.LIVE)) {
+                liveRetryCount = 0
+                preferHlsOnRetry = false
+                playRadioOrLive(forceLiveReconnect = true)
                 return
             } else if (!nowLive && wasLive && currentState.mode == PlaybackMode.LIVE) {
-                playRadioOrLive()
+                // Admin officially ended the live stream -> transition cleanly to 24/7 radio
+                liveRetryJob?.cancel()
+                liveWatchdogJob?.cancel()
+                playRadioOrLive(forceLiveReconnect = false)
                 return
             }
         }
@@ -121,18 +162,44 @@ class RadioController(
 
     fun handleForceEndLive() {
         liveSettings = LiveAudioSettings(isLive = false)
-        liveUnreachableUntilMs = 0L
+        liveRetryCount = 0
+        preferHlsOnRetry = false
+        liveRetryJob?.cancel()
+        liveWatchdogJob?.cancel()
         val currentState = _playerState.value
-        if (currentState.activeSession && currentState.isPlaying && currentState.mode == PlaybackMode.LIVE) {
-            playRadioOrLive()
+        if (currentState.activeSession && !userManuallyPaused && currentState.mode == PlaybackMode.LIVE) {
+            playRadioOrLive(forceLiveReconnect = false)
         } else {
             syncBroadcastMetadata()
         }
     }
 
+    // Strict live lock: once Admin starts a live stream (isLive == true), NEVER fall back to
+    // 24/7 playlist audio until the Admin explicitly ends the live stream.
     private fun isLiveEffectivelyOnline(): Boolean {
-        val url = liveSettings.audioUrl.trim()
-        return liveSettings.isLive && url.isNotEmpty() && System.currentTimeMillis() >= liveUnreachableUntilMs
+        return liveSettings.isLive && liveSettings.audioUrl.trim().isNotEmpty()
+    }
+
+    private fun deriveStudioHlsUrl(httpUrl: String): String? {
+        return try {
+            val u = Uri.parse(httpUrl)
+            val host = u.host ?: return null
+            val path = u.path.orEmpty()
+            val isStudioRelay = host.contains("trycloudflare.com", true) ||
+                host.contains("serveousercontent.com", true) ||
+                host.contains("loca.lt", true) ||
+                path.endsWith("/live") ||
+                path.endsWith("/live/")
+            if (!isStudioRelay || path.endsWith(".m3u8")) return null
+            Uri.Builder()
+                .scheme(u.scheme ?: "https")
+                .encodedAuthority(u.encodedAuthority)
+                .path("/live.m3u8")
+                .build()
+                .toString()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun calculateVirtualSchedule(): VirtualSchedulePosition? {
@@ -198,16 +265,19 @@ class RadioController(
 
     fun playRadioOrLive(forceLiveReconnect: Boolean = false) {
         userManuallyPaused = false
+        liveRetryJob?.cancel()
         if (forceLiveReconnect) {
-            liveUnreachableUntilMs = 0L
+            liveRetryCount = 0
         }
         val online = isLiveEffectivelyOnline()
         if (online) {
-            val url = repo.normalizeDirectMediaUrl(liveSettings.audioUrl)
+            val primaryUrl = repo.normalizeDirectMediaUrl(liveSettings.audioUrl)
+            val hlsUrl = deriveStudioHlsUrl(primaryUrl)
+            val chosenUrl = if (preferHlsOnRetry && !hlsUrl.isNullOrBlank()) hlsUrl else primaryUrl
             val title = liveSettings.title.ifBlank { "DCLM OSUN II LIVE BROADCAST" }.uppercase()
             val speaker = liveSettings.speaker.ifBlank { "Osun State HQ Pulpit" }
             playUriInternal(
-                uriString = url,
+                uriString = chosenUrl,
                 title = title,
                 speaker = speaker,
                 trackId = "live",
@@ -226,6 +296,8 @@ class RadioController(
 
     fun playOnDemandTrack(track: RadioTrack, mode: PlaybackMode) {
         liveWatchdogJob?.cancel()
+        liveRetryJob?.cancel()
+        userManuallyPaused = false
         val updatedRecent = prefs.addRecentlyPlayed(
             RecentlyPlayedItem(track.id, track.title, track.speaker, "audio", track.audioUrl)
         )
@@ -235,6 +307,8 @@ class RadioController(
 
     fun playHymn(hymn: HymnItem) {
         liveWatchdogJob?.cancel()
+        liveRetryJob?.cancel()
+        userManuallyPaused = false
         hymnFallbackAttempted = false
         currentHymnFallbackUrl = hymn.audioFallbackUrl
         val primaryUrl = hymn.soundUrl.ifBlank { hymn.audioFallbackUrl }
@@ -291,7 +365,8 @@ class RadioController(
         mode: PlaybackMode,
         seekMs: Long,
         isLiveStream: Boolean,
-        bannerUrl: String
+        bannerUrl: String,
+        note: String = ""
     ) {
         _playerState.update {
             it.copy(
@@ -305,18 +380,19 @@ class RadioController(
                 audioUrl = uriString,
                 bannerUrl = bannerUrl,
                 isLiveActive = isLiveEffectivelyOnline(),
-                statusNote = ""
+                statusNote = note
             )
         }
 
         val ctrl = mediaController
         if (ctrl == null) {
             pendingPlaybackAction = {
-                playUriInternal(uriString, title, speaker, trackId, mode, seekMs, isLiveStream, bannerUrl)
+                playUriInternal(uriString, title, speaker, trackId, mode, seekMs, isLiveStream, bannerUrl, note)
             }
             connect()
             return
         }
+
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(speaker)
@@ -328,29 +404,18 @@ class RadioController(
             .setMediaId(trackId)
             .setMediaMetadata(metadata)
 
+        if (uriString.contains(".m3u8", ignoreCase = true)) {
+            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+
         if (isLiveStream) {
             itemBuilder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(2200L)
-                    .setMinPlaybackSpeed(0.97f)
-                    .setMaxPlaybackSpeed(1.06f)
+                    .setTargetOffsetMs(4500L)
+                    .setMaxOffsetMs(12000L)
+                    .setMinPlaybackSpeed(0.98f)
+                    .setMaxPlaybackSpeed(1.03f)
                     .build()
-            )
-        }
-
-        _playerState.update {
-            it.copy(
-                activeSession = true,
-                isPlaying = true,
-                isBuffering = true,
-                mode = mode,
-                trackId = trackId,
-                title = title,
-                speaker = speaker,
-                audioUrl = uriString,
-                bannerUrl = bannerUrl,
-                isLiveActive = isLiveEffectivelyOnline(),
-                statusNote = ""
             )
         }
 
@@ -370,12 +435,19 @@ class RadioController(
         }
         if (ctrl.isPlaying) {
             userManuallyPaused = true
+            liveWatchdogJob?.cancel()
+            liveRetryJob?.cancel()
             ctrl.pause()
             repo.setRadioListeningPresence(false)
         } else {
             userManuallyPaused = false
-            if (cur.mode == PlaybackMode.LIVE) {
-                playRadioOrLive(forceLiveReconnect = true)
+            if (cur.mode == PlaybackMode.LIVE || isLiveEffectivelyOnline()) {
+                if (cur.mode == PlaybackMode.LIVE || cur.mode == PlaybackMode.RADIO) {
+                    playRadioOrLive(forceLiveReconnect = true)
+                } else {
+                    ctrl.play()
+                    repo.setRadioListeningPresence(true)
+                }
             } else {
                 ctrl.play()
                 repo.setRadioListeningPresence(true)
@@ -385,6 +457,8 @@ class RadioController(
 
     fun pauseForExternalMedia() {
         userManuallyPaused = false
+        liveWatchdogJob?.cancel()
+        liveRetryJob?.cancel()
         val ctrl = mediaController ?: return
         if (ctrl.isPlaying) ctrl.pause()
         repo.setRadioListeningPresence(false)
@@ -394,6 +468,7 @@ class RadioController(
         userManuallyPaused = false
         pendingPlaybackAction = null
         liveWatchdogJob?.cancel()
+        liveRetryJob?.cancel()
         val ctrl = mediaController
         if (ctrl != null) {
             ctrl.pause()
@@ -451,12 +526,15 @@ class RadioController(
                 }
                 if (playbackState == Player.STATE_READY && _playerState.value.mode == PlaybackMode.LIVE) {
                     liveWatchdogJob?.cancel()
+                    liveRetryJob?.cancel()
+                    liveRetryCount = 0
+                    _playerState.update { it.copy(statusNote = "") }
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     val cur = _playerState.value
                     when (cur.mode) {
                         PlaybackMode.RADIO -> playRadioOrLive()
-                        PlaybackMode.LIVE -> playRadioOrLive(forceLiveReconnect = false)
+                        PlaybackMode.LIVE -> scheduleLiveReconnect("Live feed interrupted — reconnecting...")
                         else -> _playerState.update { it.copy(isPlaying = false, isBuffering = false) }
                     }
                 }
@@ -465,6 +543,8 @@ class RadioController(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     userManuallyPaused = false
+                    liveRetryCount = 0
+                    _playerState.update { it.copy(statusNote = "") }
                 } else if (!ctrl.playWhenReady && _playerState.value.activeSession) {
                     userManuallyPaused = true
                 }
@@ -488,8 +568,8 @@ class RadioController(
                     )
                     return
                 }
-                if (cur.mode == PlaybackMode.LIVE) {
-                    failoverLiveToRadio("Live stream offline — switched to 24/7 Radio")
+                if (cur.mode == PlaybackMode.LIVE && isLiveEffectivelyOnline()) {
+                    scheduleLiveReconnect("Waiting for live signal — reconnecting...")
                     return
                 }
                 _playerState.update {
@@ -506,19 +586,54 @@ class RadioController(
     private fun startLiveWatchdog() {
         liveWatchdogJob?.cancel()
         liveWatchdogJob = scope.launch {
-            delay(12_000)
+            delay(10_000)
             val ctrl = mediaController ?: return@launch
-            if (_playerState.value.mode == PlaybackMode.LIVE && _playerState.value.activeSession && !ctrl.isPlaying) {
-                failoverLiveToRadio("Live stream timed out — playing 24/7 Radio")
+            if (_playerState.value.mode == PlaybackMode.LIVE &&
+                _playerState.value.activeSession &&
+                !userManuallyPaused &&
+                !ctrl.isPlaying &&
+                isLiveEffectivelyOnline()
+            ) {
+                scheduleLiveReconnect("Slow network detected — switching to resilient live buffer...")
             }
         }
     }
 
-    private fun failoverLiveToRadio(note: String) {
+    private fun scheduleLiveReconnect(note: String) {
+        if (!isLiveEffectivelyOnline() || userManuallyPaused || !_playerState.value.activeSession) return
         liveWatchdogJob?.cancel()
-        liveUnreachableUntilMs = System.currentTimeMillis() + 45_000L
-        _playerState.update { it.copy(statusNote = note) }
-        playRadioOrLive(forceLiveReconnect = false)
+        liveRetryJob?.cancel()
+
+        // Alternate between progressive HTTP (/live) and finite-segment HLS (/live.m3u8) on retries
+        val hlsAvailable = deriveStudioHlsUrl(repo.normalizeDirectMediaUrl(liveSettings.audioUrl)) != null
+        if (hlsAvailable) {
+            preferHlsOnRetry = !preferHlsOnRetry
+        }
+
+        val waitMs = when (liveRetryCount) {
+            0 -> 2000L
+            1 -> 3500L
+            2 -> 5000L
+            else -> 8000L
+        }
+        liveRetryCount = (liveRetryCount + 1).coerceAtMost(10)
+
+        _playerState.update {
+            it.copy(
+                mode = PlaybackMode.LIVE,
+                isLiveActive = true,
+                isPlaying = true,
+                isBuffering = true,
+                statusNote = note
+            )
+        }
+
+        liveRetryJob = scope.launch {
+            delay(waitMs)
+            if (isLiveEffectivelyOnline() && !userManuallyPaused && _playerState.value.activeSession && _playerState.value.mode == PlaybackMode.LIVE) {
+                playRadioOrLive(forceLiveReconnect = false)
+            }
+        }
     }
 
     private fun startProgressLoop() {
@@ -545,6 +660,7 @@ class RadioController(
         lockstepJob = scope.launch {
             while (isActive) {
                 delay(5000)
+                if (isLiveEffectivelyOnline()) continue
                 val cur = _playerState.value
                 if (cur.mode == PlaybackMode.RADIO && (!cur.activeSession || cur.isPlaying)) {
                     val sched = calculateVirtualSchedule()
@@ -563,7 +679,13 @@ class RadioController(
     fun release() {
         progressJob?.cancel()
         liveWatchdogJob?.cancel()
+        liveRetryJob?.cancel()
         lockstepJob?.cancel()
+        networkCallback?.let { cb ->
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+            networkCallback = null
+        }
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null

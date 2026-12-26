@@ -11,9 +11,11 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import org.dclmosun2.app.MainActivity
 import org.dclmosun2.app.R
@@ -29,8 +31,9 @@ class RadioMediaService : MediaSessionService() {
         super.onCreate()
 
         val streamHttpClient = OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -40,15 +43,20 @@ class RadioMediaService : MediaSessionService() {
             .setUserAgent("DCLM-Osun-II-Android/2.0")
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
 
+        // Low-network resilient buffer profile: starts quickly (~1.5s) while maintaining a
+        // 4s-30s cushion so cellular packet jitter and 2G/3G drops do not stutter playback.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 1500,
-                /* maxBufferMs = */ 15000,
-                /* bufferForPlaybackMs = */ 750,
-                /* bufferForPlaybackAfterRebufferMs = */ 1500
+                /* minBufferMs = */ 4000,
+                /* maxBufferMs = */ 30000,
+                /* bufferForPlaybackMs = */ 1500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3500
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -56,7 +64,7 @@ class RadioMediaService : MediaSessionService() {
             .build()
 
         val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)

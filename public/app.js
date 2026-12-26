@@ -846,29 +846,29 @@ function applyLiveAdaptiveRateLock(player, isWsMse) {
     const canSnapSeek = isWsMse || (engine?.mode === 'hls' && !_radioHlsInstance);
 
     if (canSnapSeek) {
-        // Hard live-edge lock: if phone drifted > 4s behind after backgrounding/blip, jump straight to 0.9s behind live edge
-        if (ahead > 4.0 && player.buffered && player.buffered.length > 0) {
+        // Resilient live-edge lock: keep a healthy 1.6s-6.5s cellular jitter buffer before snapping
+        if (ahead > 6.5 && player.buffered && player.buffered.length > 0) {
             try {
                 const bufEnd = player.buffered.end(player.buffered.length - 1);
-                player.currentTime = Math.max(0, bufEnd - 0.95);
+                player.currentTime = Math.max(0, bufEnd - 1.6);
                 player.playbackRate = 1.0;
                 return;
             } catch (e) {}
         }
-        if (ahead > 2.0) {
-            player.playbackRate = 1.06;
-        } else if (ahead > 1.3) {
-            player.playbackRate = 1.025;
-        } else if (ahead < 0.35 && player.readyState < 4) {
-            player.playbackRate = 0.97;
+        if (ahead > 3.2) {
+            player.playbackRate = 1.04;
+        } else if (ahead > 2.2) {
+            player.playbackRate = 1.02;
+        } else if (ahead < 0.4 && player.readyState < 4) {
+            player.playbackRate = 0.98;
         } else if (player.playbackRate !== 1.0) {
             player.playbackRate = 1.0;
         }
     } else {
-        // Progressive HTTP /live lag protection: accelerate catchup at 1.10x or soft-reset if queued > 6.5s behind live
-        if (ahead > 6.5) {
+        // Progressive HTTP /live lag protection with low-network tolerance: avoid premature resets on cellular jitter
+        if (ahead > 10.5) {
             player._httpLagTicks = (player._httpLagTicks || 0) + 1;
-            if (player._httpLagTicks >= 4 && engine?.httpUrl) {
+            if (player._httpLagTicks >= 5 && engine?.httpUrl) {
                 player._httpLagTicks = 0;
                 console.warn(`[Live Engine] Progressive HTTP lagged ${ahead.toFixed(1)}s behind live — snapping to live edge...`);
                 window._forceLiveReconnect = true;
@@ -879,12 +879,12 @@ function applyLiveAdaptiveRateLock(player, isWsMse) {
             player._httpLagTicks = 0;
         }
 
-        if (ahead > 3.2) {
-            player.playbackRate = 1.10;
-        } else if (ahead > 1.8) {
-            player.playbackRate = 1.04;
-        } else if (ahead < 0.35 && player.readyState < 4) {
-            player.playbackRate = 0.97;
+        if (ahead > 4.5) {
+            player.playbackRate = 1.06;
+        } else if (ahead > 2.6) {
+            player.playbackRate = 1.03;
+        } else if (ahead < 0.4 && player.readyState < 4) {
+            player.playbackRate = 0.98;
         } else if (player.playbackRate !== 1.0) {
             player.playbackRate = 1.0;
         }
@@ -1222,17 +1222,19 @@ function startStudioHlsLive(player, cleanUrl, hlsUrl) {
     const useNativeHls = isAppleIosDevice() && nativeAppleHls;
 
     if (!useNativeHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
-        console.log("[Live Engine] Initializing ultra-low-latency HLS audio stream:", hlsUrl);
+        console.log("[Live Engine] Initializing resilient low-bandwidth HLS audio stream:", hlsUrl);
         _radioHlsInstance = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
-            liveSyncDurationCount: 1,
-            liveMaxLatencyDurationCount: 3,
-            maxLiveSyncPlaybackRate: 1.15,
-            maxBufferLength: 4,
-            maxMaxBufferLength: 8,
-            manifestLoadingMaxRetry: 2,
-            manifestLoadingRetryDelay: 500,
+            liveSyncDurationCount: 2,
+            liveMaxLatencyDurationCount: 6,
+            maxLiveSyncPlaybackRate: 1.08,
+            maxBufferLength: 10,
+            maxMaxBufferLength: 24,
+            manifestLoadingMaxRetry: 4,
+            manifestLoadingRetryDelay: 800,
+            fragLoadingMaxRetry: 6,
+            fragLoadingRetryDelay: 800,
         });
         _radioHlsInstance.loadSource(hlsUrl);
         _radioHlsInstance.attachMedia(player);
@@ -1426,8 +1428,12 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
             if (appleDevice && studioHlsUrl && player.canPlayType('application/vnd.apple.mpegurl')) {
                 startStudioHlsLive(player, cleanUrl, studioHlsUrl);
             } else if (preferProgressiveOnMobile) {
-                // Direct progressive HTTP preserves single-tap gesture and uses native Android/mobile hardware decoder reliably
-                startHttpProgressiveLive(player, cleanUrl);
+                if (window._preferMobileHlsLive && studioHlsUrl && typeof Hls !== 'undefined' && Hls.isSupported()) {
+                    startStudioHlsLive(player, cleanUrl, studioHlsUrl);
+                } else {
+                    // Direct progressive HTTP preserves single-tap gesture and uses mobile hardware decoder reliably
+                    startHttpProgressiveLive(player, cleanUrl);
+                }
             } else if (canUseMse && wsUrl) {
                 startWsMseLive(player, cleanUrl, wsUrl);
             } else if (studioHlsUrl && ((typeof Hls !== 'undefined' && Hls.isSupported()) || player.canPlayType('application/vnd.apple.mpegurl'))) {
@@ -1436,17 +1442,23 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
                 startHttpProgressiveLive(player, cleanUrl);
             }
 
-            // Failover guard: if live tunnel stalls offline >12s with 0 buffered audio, fall back cleanly to 24/7 radio
+            // Live lock retry guard: NEVER fall back to 24/7 radio while Admin keeps live_audio.isLive === true.
+            // If slow/offline network stalls playback for >12s, keep LIVE status and cycle resilient HLS/HTTP reconnects.
             window._liveFailoverCheckTimer = setTimeout(() => {
                 window._liveFailoverCheckTimer = null;
-                if (!window.isAudioPlaying || window.currentPlaybackMode !== 'live') return;
+                if (!window.isAudioPlaying || window._userPausedRadio || window.currentPlaybackMode !== 'live') return;
+                if (window._liveAudioSettings?.isLive !== true) return;
                 const ahead = getPlayerBufferedAheadSec(player);
                 if ((player.paused || player.readyState < 2) && (ahead === null || ahead < 0.05)) {
-                    console.warn("[Live Engine] Live URL unresponsive after 12s — failing over to 24/7 Radio playlist.");
-                    window._liveUnreachableUntil = Date.now() + 45000;
+                    console.warn("[Live Engine] Live signal stalled (>12s) — staying on LIVE mode and reconnecting cleanly...");
+                    if (studioHlsUrl && preferProgressiveOnMobile) {
+                        window._preferMobileHlsLive = !window._preferMobileHlsLive;
+                    }
+                    const bannerEl = document.getElementById("radio-live-status-banner");
+                    const bannerSpan = bannerEl?.querySelector("span");
+                    if (bannerSpan) bannerSpan.textContent = "WAITING FOR LIVE SIGNAL (RECONNECTING...)";
                     stopLiveAudioEngine();
-                    window.currentPlayingTrackId = null;
-                    player.currentPlayingTrackId = null;
+                    window._forceLiveReconnect = true;
                     window.syncPlayerWithGlobalBroadcast?.(true);
                 }
             }, 12000);
@@ -2357,10 +2369,10 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
 
-    // Check if an active Live Audio Stream is configured and reachable (failover pauses retries for 45s after stall)
+    // Strict live lock: whenever Admin has started live broadcast (isLive === true), NEVER switch back to
+    // 24/7 scheduled audio until the Admin explicitly ends the stream.
     let liveUrl = (window._liveAudioSettings?.audioUrl || "").trim();
-    const liveTemporarilyUnreachable = Boolean(window._liveUnreachableUntil && Date.now() < window._liveUnreachableUntil);
-    let isLiveAudioOnline = Boolean(liveUrl && window._liveAudioSettings?.isLive === true && !liveTemporarilyUnreachable);
+    let isLiveAudioOnline = Boolean(liveUrl && window._liveAudioSettings?.isLive === true);
     
     let state = null;
     
@@ -2947,6 +2959,15 @@ document.addEventListener("DOMContentLoaded", () => {
             isAudioPlaying = true;
             window.isAudioPlaying = true;
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+        });
+
+        window.addEventListener("online", () => {
+            const isLiveOn = Boolean(window._liveAudioSettings?.audioUrl?.trim() && window._liveAudioSettings?.isLive === true);
+            if (isLiveOn && !window._userPausedRadio && (window.isAudioPlaying || window.currentPlaybackMode === 'live')) {
+                console.log("[Audio Engine] Network connectivity restored — reconnecting to LIVE broadcast...");
+                window._forceLiveReconnect = true;
+                window.syncPlayerWithGlobalBroadcast?.(true);
+            }
         });
     }
 

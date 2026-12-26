@@ -14,10 +14,9 @@ const __dirname = path.dirname(__filename);
 const PORT = 8000;
 const MOUNT = '/live';
 
-// Low-latency aligned burst cushions at 64 kbps (8 KB/s):
-// 12 KB (~1.5s) for HTTP progressive /live; 3 KB (~0.38s) for WebSocket /ws-live
-const HTTP_BURST_BYTES = 12288;
-const WS_BURST_BYTES = 3072;
+// Low-latency aligned burst cushions resilient on weak mobile networks (~3-4s HTTP, ~1s WS):
+const HTTP_BURST_BYTES = 24576;
+const WS_BURST_BYTES = 6144;
 const MAX_HTTP_BACKLOG = 2097152; // 2 MB dead-socket reaper
 const MAX_WS_BACKLOG = 524288;    // 512 KB stalled-WS reaper
 
