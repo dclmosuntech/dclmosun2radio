@@ -24,12 +24,11 @@ if (isWin) {
   }
 }
 
-execSync('node scripts/build-mobile.mjs', { cwd: rootDir, env, stdio: 'inherit' });
-execSync('npx cap sync android', { cwd: rootDir, env, stdio: 'inherit' });
+execSync('node scripts/sync-native-assets.mjs', { cwd: rootDir, env, stdio: 'inherit' });
 
 const gradlew = isWin
-  ? 'gradlew.bat :app:assembleDebug -x :capacitor-android:extractDebugAnnotations --console=plain -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000'
-  : './gradlew :app:assembleDebug -x :capacitor-android:extractDebugAnnotations --console=plain -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000';
+  ? 'gradlew.bat :app:assembleDebug --console=plain -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000'
+  : './gradlew :app:assembleDebug --console=plain -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000';
 execSync(gradlew, { cwd: androidDir, env, stdio: 'inherit' });
 
 const debugApk = resolve(androidDir, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');

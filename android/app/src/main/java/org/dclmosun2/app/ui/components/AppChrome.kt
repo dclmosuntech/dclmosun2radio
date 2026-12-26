@@ -1,0 +1,463 @@
+package org.dclmosun2.app.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import org.dclmosun2.app.data.LiveAudioSettings
+import org.dclmosun2.app.data.PlaybackMode
+import org.dclmosun2.app.data.PlayerUiState
+import org.dclmosun2.app.data.UserProfile
+import org.dclmosun2.app.ui.AppScreen
+import org.dclmosun2.app.ui.theme.DclmColors
+
+@Composable
+fun DclmHeaderBar(
+    currentScreen: AppScreen,
+    greeting: String,
+    profile: UserProfile,
+    liveAudio: LiveAudioSettings,
+    onBackClick: () -> Unit,
+    onAvatarClick: () -> Unit,
+    onLogoClick: () -> Unit
+) {
+    val rootTabs = setOf(
+        AppScreen.HOME,
+        AppScreen.SEARCH,
+        AppScreen.BIBLE,
+        AppScreen.PLAYLIST,
+        AppScreen.ACCOUNT
+    )
+    val isRootTab = currentScreen in rootTabs
+
+    Surface(
+        color = DclmColors.BackgroundDark.copy(alpha = 0.96f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (isRootTab && currentScreen == AppScreen.HOME) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable(onClick = onAvatarClick)
+                            .padding(vertical = 2.dp, horizontal = 2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(DclmColors.CardDark)
+                                .border(1.dp, DclmColors.CyanAccent.copy(alpha = 0.4f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (profile.isLoggedIn && profile.profileImage.isNotBlank()) {
+                                AsyncImage(
+                                    model = profile.profileImage,
+                                    contentDescription = "Profile",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.matchParentSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = "Guest",
+                                    tint = DclmColors.TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "$greeting, ",
+                                color = DclmColors.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (profile.isLoggedIn && profile.firstName.isNotBlank()) profile.firstName else "Guest",
+                                color = DclmColors.EmeraldAccent,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (!isRootTab) {
+                            IconButton(
+                                onClick = onBackClick,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = DclmColors.TextPrimary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = currentScreen.title,
+                            color = DclmColors.TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (liveAudio.isLive && (liveAudio.audioUrl.isNotBlank() || liveAudio.wsUrl.isNotBlank())) {
+                        Surface(
+                            color = DclmColors.CoralAccent.copy(alpha = 0.2f),
+                            border = BorderStroke(1.dp, DclmColors.CoralAccent.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .clickable(onClick = onLogoClick)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(DclmColors.CoralAccent)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "LIVE",
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clickable(onClick = onLogoClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = "file:///android_asset/dclm_logo.png",
+                            contentDescription = "DCLM Logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = DclmColors.CardBorder, thickness = 1.dp)
+        }
+    }
+}
+
+@Composable
+fun MiniAudioPlayerBar(
+    player: PlayerUiState,
+    onOpenRadio: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onStop: () -> Unit
+) {
+    val badgeColor = when (player.mode) {
+        PlaybackMode.LIVE -> DclmColors.CoralAccent
+        PlaybackMode.HYMN -> DclmColors.PinkAccent
+        PlaybackMode.LIBRARY, PlaybackMode.PLAYLIST -> DclmColors.TealAccent
+        PlaybackMode.RADIO -> DclmColors.CyanAccent
+    }
+    val badgeText = when (player.mode) {
+        PlaybackMode.LIVE -> "LIVE ON AIR"
+        PlaybackMode.HYMN -> "HYMN AUDIO"
+        PlaybackMode.LIBRARY -> "LIBRARY"
+        PlaybackMode.PLAYLIST -> "PLAYLIST"
+        PlaybackMode.RADIO -> "24/7 RADIO"
+    }
+
+    Surface(
+        color = DclmColors.CardDark,
+        border = BorderStroke(1.dp, DclmColors.CyanAccent.copy(alpha = 0.25f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clickable(onClick = onOpenRadio)
+    ) {
+        Row(
+            modifier = Modifier
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(DclmColors.CardDark, Color(0xFF0A213F))
+                    )
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = player.bannerUrl.ifBlank { "file:///android_asset/dclm_logo.png" },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(DclmColors.SurfaceDark)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = badgeText,
+                    color = badgeColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.5.sp
+                )
+                Text(
+                    text = player.title.ifBlank { "DCLM OSUN II RADIO" },
+                    color = DclmColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (player.speaker.isNotBlank()) {
+                    Text(
+                        text = player.speaker,
+                        color = DclmColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(DclmColors.CyanAccent.copy(alpha = 0.16f))
+            ) {
+                if (player.isBuffering) {
+                    CircularProgressIndicator(
+                        color = DclmColors.CyanAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (player.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (player.isPlaying) "Pause" else "Play",
+                        tint = DclmColors.CyanAccent
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            IconButton(
+                onClick = onStop,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close player",
+                    tint = DclmColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+private data class NavTabItem(
+    val screen: AppScreen,
+    val label: String,
+    val icon: ImageVector
+)
+
+@Composable
+fun DclmBottomNavBar(
+    currentScreen: AppScreen,
+    onSelect: (AppScreen) -> Unit
+) {
+    val tabs = listOf(
+        NavTabItem(AppScreen.HOME, "Home", Icons.Rounded.Home),
+        NavTabItem(AppScreen.SEARCH, "Search", Icons.Rounded.Search),
+        NavTabItem(AppScreen.BIBLE, "Bible", Icons.AutoMirrored.Rounded.MenuBook),
+        NavTabItem(AppScreen.PLAYLIST, "Playlist", Icons.AutoMirrored.Rounded.QueueMusic),
+        NavTabItem(AppScreen.ACCOUNT, "Account", Icons.Rounded.AccountCircle)
+    )
+
+    Surface(
+        color = DclmColors.SurfaceDark,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            HorizontalDivider(color = DclmColors.CardBorder, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { tab ->
+                    val active = currentScreen == tab.screen
+                    val tint = if (active) DclmColors.CyanAccent else DclmColors.TextMuted
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelect(tab.screen) }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            color = tint,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GuestGatedDialog(
+    featureTitle: String,
+    onSignInClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DclmColors.SurfaceDark,
+        titleContentColor = DclmColors.TextPrimary,
+        textContentColor = DclmColors.TextSecondary,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = DclmColors.CyanAccent,
+                modifier = Modifier.size(32.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Member Access Required",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
+        text = {
+            Text(
+                text = "Sign in or create a free member account to access $featureTitle and sync your listening activity across DCLM Osun II.",
+                fontSize = 14.sp,
+                lineHeight = 20.sp
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onSignInClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DclmColors.CyanAccent,
+                    contentColor = Color(0xFF02101F)
+                )
+            ) {
+                Text("Sign In / Join", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Continue as Guest", color = DclmColors.TextSecondary)
+            }
+        }
+    )
+}
