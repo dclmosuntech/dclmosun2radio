@@ -1903,8 +1903,116 @@ body.console-active {
 
 .studio-mixer-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 14px;
+}
+
+.studio-panel-pro-eq {
+    grid-column: 1 / -1;
+}
+
+.studio-eq-curve-wrap {
+    position: relative;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #071a18;
+    border: 1px solid #0f766e;
+    height: 108px;
+}
+
+#studio-eq-curve-canvas {
+    width: 100%;
+    height: 108px;
+    display: block;
+}
+
+.studio-eq-curve-labels {
+    position: absolute;
+    left: 6px;
+    top: 4px;
+    bottom: 4px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    pointer-events: none;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: rgba(153, 246, 228, 0.72);
+}
+
+.studio-pro-eq-rack {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px 6px 4px;
+    background: #ffffff;
+    border: 1px solid var(--border-soft);
+    border-radius: 10px;
+}
+
+.studio-eq-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+}
+
+.studio-eq-col-db {
+    font-size: 10.5px;
+    font-weight: 800;
+    color: var(--teal-deep);
+    font-variant-numeric: tabular-nums;
+    min-width: 36px;
+    text-align: center;
+}
+
+.studio-eq-fader-track {
+    position: relative;
+    height: 128px;
+    width: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.studio-eq-zero-line {
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    top: 50%;
+    height: 1.5px;
+    background: rgba(15, 118, 110, 0.28);
+    pointer-events: none;
+}
+
+.studio-eq-vslider {
+    -webkit-appearance: slider-vertical;
+    writing-mode: vertical-lr;
+    direction: rtl;
+    width: 24px;
+    height: 120px;
+    accent-color: var(--teal-primary);
+    cursor: ns-resize;
+    position: relative;
+    z-index: 1;
+}
+
+.studio-eq-col-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1.15;
+    text-align: center;
+}
+
+.studio-eq-col-meta strong {
+    font-size: 11px;
+    color: #0f172a;
+}
+
+.studio-eq-col-meta span {
+    font-size: 9.5px;
+    color: var(--text-muted);
 }
 
 .studio-panel {
@@ -2159,6 +2267,13 @@ body.console-active {
     .studio-mixer-grid,
     .studio-input-grid {
         grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 720px) {
+    .studio-pro-eq-rack {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        row-gap: 12px;
     }
 }
 

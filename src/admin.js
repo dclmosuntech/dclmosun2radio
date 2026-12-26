@@ -8,6 +8,7 @@ import { createClient } from '@supabase/supabase-js';
 import {
     EQ_BANDS,
     EQ_PRESETS,
+    RECORDING_PROFILES,
     studioAudioState,
     formatDurationHms,
     formatBytesCompact,
@@ -20,7 +21,9 @@ import {
     stopBrowserBroadcast,
     applySoundSettingsToGraph,
     setEqBandGain,
+    setEqEnabled,
     applyEqPreset,
+    computeEqCurveDb,
     startStudioMonitor,
     stopStudioMonitor,
     startStudioRecording,
@@ -1556,6 +1559,95 @@ function buildBrowserStudioCardHtml(studioMeta = {}) {
     `;
 }
 
+function drawProEqCurveCanvas() {
+    const canvasEl = document.getElementById('studio-eq-curve-canvas');
+    if (!canvasEl) return;
+    const width = Math.max(320, canvasEl.clientWidth || 640);
+    if (canvasEl.width !== width) canvasEl.width = width;
+    const height = canvasEl.height || 108;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#071a18';
+    ctx.fillRect(0, 0, width, height);
+
+    const minFreq = 20;
+    const maxFreq = 20000;
+    const minLog = Math.log10(minFreq);
+    const maxLog = Math.log10(maxFreq);
+    const freqToX = (f) => ((Math.log10(f) - minLog) / (maxLog - minLog)) * width;
+    const dbToY = (db) => {
+        const clamped = Math.max(-16, Math.min(16, db));
+        return (height / 2) - (clamped / 16) * (height * 0.44);
+    };
+
+    // dB horizontal grid lines (+15, +7.5, 0, -7.5, -15)
+    [15, 7.5, 0, -7.5, -15].forEach((db) => {
+        const y = dbToY(db);
+        ctx.strokeStyle = db === 0 ? 'rgba(94, 234, 212, 0.35)' : 'rgba(148, 163, 184, 0.14)';
+        ctx.lineWidth = db === 0 ? 1.2 : 1;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+    });
+
+    // Vertical ISO frequency grid lines
+    ctx.font = '10px Inter, sans-serif';
+    ctx.fillStyle = 'rgba(153, 246, 228, 0.55)';
+    EQ_BANDS.forEach((b) => {
+        const x = freqToX(b.freq);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+        ctx.stroke();
+    });
+
+    const steps = 128;
+    const freqs = new Float32Array(steps);
+    for (let i = 0; i < steps; i++) {
+        const logF = minLog + (i / (steps - 1)) * (maxLog - minLog);
+        freqs[i] = Math.min(19800, 10 ** logF);
+    }
+    const dbCurve = computeEqCurveDb(freqs);
+
+    const isActive = studioAudioState.eqEnabled !== false;
+    ctx.beginPath();
+    for (let i = 0; i < steps; i++) {
+        const x = (i / (steps - 1)) * width;
+        const y = dbToY(dbCurve[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = isActive ? '#2ee5c2' : '#94a3b8';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Soft area fill toward 0 dB center line
+    const zeroY = dbToY(0);
+    ctx.lineTo(width, zeroY);
+    ctx.lineTo(0, zeroY);
+    ctx.closePath();
+    ctx.fillStyle = isActive ? 'rgba(46, 229, 194, 0.18)' : 'rgba(148, 163, 184, 0.10)';
+    ctx.fill();
+
+    // Band handles along curve
+    EQ_BANDS.forEach((b, idx) => {
+        const x = freqToX(b.freq);
+        const y = dbToY(isActive ? (studioAudioState.eqGains[idx] || 0) : 0);
+        ctx.beginPath();
+        ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = isActive ? '#ffffff' : '#94a3b8';
+        ctx.fill();
+        ctx.strokeStyle = isActive ? '#0d9488' : '#475569';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+    });
+}
+
 function buildAudioStudioMixerHtml() {
     const recSec = getActiveRecordingElapsedSec();
     const isRec = studioAudioState.recStatus === 'recording';
@@ -1565,6 +1657,8 @@ function buildAudioStudioMixerHtml() {
         ? 'Center'
         : (studioAudioState.pan < 0 ? `L ${Math.round(Math.abs(studioAudioState.pan) * 100)}%` : `R ${Math.round(studioAudioState.pan * 100)}%`);
     const inCapture = studioAudioState.broadcastActive || studioAudioState.inputPreviewActive;
+    const eqOn = studioAudioState.eqEnabled !== false;
+    const activeRecProfile = RECORDING_PROFILES[studioAudioState.recProfile] || RECORDING_PROFILES.compact;
 
     return `
         <div class="hq-card studio-console-card">
@@ -1573,8 +1667,8 @@ function buildAudioStudioMixerHtml() {
                     <h3 class="card-title"><i class="fa-solid fa-sliders" style="color:var(--teal-primary);"></i> Broadcast Audio Console &amp; Studio Mixer</h3>
                     <p id="studio-dsp-scope-desc" class="card-subtitle">
                         ${inCapture
-                            ? 'MASTER MODE: Volume, Mute, 5-Band Equalizer & Sound Settings directly control what ALL listeners hear and what is recorded.'
-                            : 'MONITOR MODE: Adjust local headphone monitor & recorder (use Browser Broadcast Studio above so EQ & Volume also apply to all listener phones).'}
+                            ? 'MASTER MODE: Volume, Mute, 10-Band Pro Equalizer &amp; Sound Settings apply directly to all listeners and recordings.'
+                            : 'MONITOR MODE: Adjust local monitor, 10-Band Pro EQ &amp; compact recorder (or use Browser Studio above so EQ applies to listeners).'}
                     </p>
                 </div>
                 <div class="studio-console-status-pills">
@@ -1602,9 +1696,60 @@ function buildAudioStudioMixerHtml() {
             <div id="studio-dsp-error" class="wave-inline-alert error" style="${studioAudioState.monitorError ? 'display:block;' : 'display:none;'}">${escapeHtml(studioAudioState.monitorError)}</div>
 
             <div class="studio-mixer-grid">
-                <!-- Column 1: Master Broadcast Output + Local Monitor + Recorder -->
+                <!-- Full-Width Pro Console Rack 1: 10-Band Parametric/Graphic Equalizer + Response Graph -->
+                <div class="studio-panel studio-panel-pro-eq">
+                    <div class="studio-panel-head-row" style="flex-wrap:wrap;gap:10px;">
+                        <div>
+                            <div class="studio-panel-title"><i class="fa-solid fa-sliders"></i> 10-Band Professional Graphic Equalizer (31Hz – 16kHz ISO)</div>
+                            <span style="font-size:11px;color:#64748b;">Drag any fader (±15 dB) or double-click a fader to reset it cleanly to 0.0 dB.</span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <button type="button" id="studio-eq-enable-btn" class="${eqOn ? 'btn-pill-teal' : 'btn-pill-outline'}" style="padding:5px 12px;font-size:11.5px;">
+                                <i class="fa-solid fa-power-off"></i> ${eqOn ? 'EQ ACTIVE (A/B)' : 'EQ BYPASSED'}
+                            </button>
+                            <button type="button" id="studio-eq-reset-btn" class="hq-inline-edit-btn">Flat Reset</button>
+                        </div>
+                    </div>
+
+                    <div class="studio-preset-row">
+                        ${Object.entries(EQ_PRESETS).map(([key, p]) => `
+                            <button type="button" class="hq-preset-chip ${studioAudioState.activePreset === key ? 'active' : ''}" data-eq-preset="${key}">${escapeHtml(p.label)}</button>
+                        `).join('')}
+                    </div>
+
+                    <div class="studio-eq-curve-wrap">
+                        <canvas id="studio-eq-curve-canvas" height="108"></canvas>
+                        <div class="studio-eq-curve-labels">
+                            <span>+15 dB</span>
+                            <span>0 dB</span>
+                            <span>-15 dB</span>
+                        </div>
+                    </div>
+
+                    <div class="studio-pro-eq-rack">
+                        ${EQ_BANDS.map((band, idx) => {
+                            const val = studioAudioState.eqGains[idx] || 0;
+                            const valLabel = `${val > 0 ? '+' : ''}${val.toFixed(1)}`;
+                            return `
+                                <div class="studio-eq-col">
+                                    <span class="studio-eq-col-db" id="studio-eq-val-${idx}">${valLabel}</span>
+                                    <div class="studio-eq-fader-track">
+                                        <span class="studio-eq-zero-line" aria-hidden="true"></span>
+                                        <input type="range" class="studio-eq-vslider studio-eq-slider" data-eq-idx="${idx}" min="-15" max="15" step="0.5" value="${val}" title="${band.label}${band.unit} (${band.role}) — Double-click to reset">
+                                    </div>
+                                    <div class="studio-eq-col-meta">
+                                        <strong>${band.label}${band.unit}</strong>
+                                        <span>${band.role}</span>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+
+                <!-- Rack 2 Left: Master Output + Headphone Monitor + Sub-10MB/hr Compact Recorder -->
                 <div class="studio-panel">
-                    <div class="studio-panel-title"><i class="fa-solid fa-volume-high"></i> Master Output &amp; Recorder</div>
+                    <div class="studio-panel-title"><i class="fa-solid fa-volume-high"></i> Master Output &amp; Compact Recorder</div>
 
                     <div class="studio-slider-row">
                         <div class="studio-slider-label">
@@ -1623,12 +1768,12 @@ function buildAudioStudioMixerHtml() {
 
                     <div class="studio-divider"></div>
 
-                    <div class="studio-panel-subtitle"><i class="fa-solid fa-headphones"></i> Local Headphone Monitor</div>
+                    <div class="studio-panel-subtitle"><i class="fa-solid fa-headphones"></i> Studio Monitor / EQ Preview</div>
                     ${inCapture ? `
-                        <label class="studio-toggle-row" style="padding:7px 10px;">
+                        <label class="studio-toggle-row" style="padding:7px 10px;border-color:#5eead4;background:#f0fdfa;">
                             <div>
-                                <strong>Hear Self (Headphones)</strong>
-                                <span>Keep OFF on speakers to prevent feedback echo</span>
+                                <strong>Hear Self &amp; Live EQ (Headphones)</strong>
+                                <span>Turn ON with headphones to hear your 10-band EQ live (turn OFF on loudspeakers)</span>
                             </div>
                             <input type="checkbox" id="studio-headphone-toggle" ${studioAudioState.headphoneMonitorEnabled ? 'checked' : ''}>
                         </label>
@@ -1655,7 +1800,17 @@ function buildAudioStudioMixerHtml() {
 
                     <div class="studio-divider"></div>
 
-                    <div class="studio-panel-subtitle"><i class="fa-solid fa-record-vinyl" style="color:#dc2626;"></i> Session Recorder</div>
+                    <div class="studio-panel-head-row">
+                        <div class="studio-panel-subtitle"><i class="fa-solid fa-record-vinyl" style="color:#dc2626;"></i> Compact Session Recorder</div>
+                        <span id="studio-rec-est-badge" style="font-size:10.5px;font-weight:700;color:#0f766e;">~${activeRecProfile.estMbPerHr.toFixed(1)} MB / 1 hr</span>
+                    </div>
+
+                    <select id="studio-rec-profile" class="hq-input" style="height:34px;font-size:12px;">
+                        ${Object.entries(RECORDING_PROFILES).map(([key, cfg]) => `
+                            <option value="${key}" ${studioAudioState.recProfile === key ? 'selected' : ''}>${escapeHtml(cfg.label)}</option>
+                        `).join('')}
+                    </select>
+
                     <div class="studio-btn-row">
                         <button type="button" id="studio-rec-start-btn" class="btn-pill-danger" ${isRec || isPaused ? 'disabled' : ''}>
                             <i class="fa-solid fa-circle"></i> Record Broadcast
@@ -1673,38 +1828,9 @@ function buildAudioStudioMixerHtml() {
                     </div>
                 </div>
 
-                <!-- Column 2: 5-Band Broadcast Equalizer -->
+                <!-- Rack 2 Right: Sound Settings & Mastering Processing -->
                 <div class="studio-panel">
-                    <div class="studio-panel-head-row">
-                        <div class="studio-panel-title"><i class="fa-solid fa-sliders"></i> 5-Band Broadcast Equalizer</div>
-                        <button type="button" id="studio-eq-reset-btn" class="hq-inline-edit-btn">Flat Reset</button>
-                    </div>
-                    <div class="studio-preset-row">
-                        ${Object.entries(EQ_PRESETS).map(([key, p]) => `
-                            <button type="button" class="hq-preset-chip ${studioAudioState.activePreset === key ? 'active' : ''}" data-eq-preset="${key}">${escapeHtml(p.label)}</button>
-                        `).join('')}
-                    </div>
-                    <div class="studio-eq-bands">
-                        ${EQ_BANDS.map((band, idx) => {
-                            const val = studioAudioState.eqGains[idx] || 0;
-                            const valLabel = `${val > 0 ? '+' : ''}${val.toFixed(1)} dB`;
-                            return `
-                                <div class="studio-eq-row">
-                                    <div class="studio-eq-meta">
-                                        <strong>${band.label}</strong>
-                                        <span>${band.role}</span>
-                                    </div>
-                                    <input type="range" class="studio-range studio-eq-slider" data-eq-idx="${idx}" min="-12" max="12" step="0.5" value="${val}">
-                                    <span class="studio-eq-val" id="studio-eq-val-${idx}">${valLabel}</span>
-                                </div>
-                            `;
-                        }).join('')}
-                    </div>
-                </div>
-
-                <!-- Column 3: Broadcast Sound Settings -->
-                <div class="studio-panel">
-                    <div class="studio-panel-title"><i class="fa-solid fa-wave-square"></i> Sound Settings &amp; Processing</div>
+                    <div class="studio-panel-title"><i class="fa-solid fa-wave-square"></i> Sound Settings &amp; Mastering</div>
 
                     <div class="studio-slider-row">
                         <div class="studio-slider-label">
@@ -1726,19 +1852,25 @@ function buildAudioStudioMixerHtml() {
 
                     <label class="studio-toggle-row">
                         <div>
-                            <strong>Broadcast Speech Limiter</strong>
-                            <span>Dynamics compressor keeps sermon volume balanced &amp; prevents clipping</span>
+                            <strong>Soft Broadcast Peak Limiter</strong>
+                            <span>Prevents distortion peaks while preserving full EQ punch &amp; warmth</span>
                         </div>
                         <input type="checkbox" id="studio-comp-toggle" ${studioAudioState.compressorEnabled ? 'checked' : ''}>
                     </label>
 
-                    <label class="studio-toggle-row">
-                        <div>
-                            <strong>85Hz Low-Cut Rumble Filter</strong>
-                            <span>Reduces microphone stand thumps, AC hum &amp; wind noise</span>
+                    <div class="studio-toggle-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                            <div>
+                                <strong>High-Pass Low-Cut Rumble Filter</strong>
+                                <span>Eliminates mic stand thumps, AC hum &amp; wind noise</span>
+                            </div>
+                            <input type="checkbox" id="studio-lowcut-toggle" ${studioAudioState.lowCutEnabled ? 'checked' : ''}>
                         </div>
-                        <input type="checkbox" id="studio-lowcut-toggle" ${studioAudioState.lowCutEnabled ? 'checked' : ''}>
-                    </label>
+                        <select id="studio-lowcut-freq" class="hq-input" style="height:32px;font-size:11.5px;">
+                            <option value="85" ${(studioAudioState.lowCutFreq || 85) === 85 ? 'selected' : ''}>85 Hz Cut (Standard Sermon / Vocals)</option>
+                            <option value="120" ${studioAudioState.lowCutFreq === 120 ? 'selected' : ''}>120 Hz Cut (Heavy Floor / Stage Rumble Removal)</option>
+                        </select>
+                    </div>
                 </div>
             </div>
         </div>
@@ -2262,6 +2394,15 @@ function bindAudioStudioConsole(getBannerUrl) {
         }
     });
 
+    document.getElementById('studio-rec-profile')?.addEventListener('change', (ev) => {
+        const key = ev.target.value;
+        if (key in RECORDING_PROFILES) {
+            studioAudioState.recProfile = key;
+            const estEl = document.getElementById('studio-rec-est-badge');
+            if (estEl) estEl.textContent = `~${RECORDING_PROFILES[key].estMbPerHr.toFixed(1)} MB / 1 hr`;
+        }
+    });
+
     document.getElementById('studio-rec-start-btn')?.addEventListener('click', async () => {
         const { streamUrl } = getCurrentStudioAudioContext();
         const title = document.getElementById('canvas-audio-title')?.value?.trim() || 'DCLM Broadcast';
@@ -2281,22 +2422,39 @@ function bindAudioStudioConsole(getBannerUrl) {
     });
 
     const syncEqSlidersDom = () => {
+        const eqOn = studioAudioState.eqEnabled !== false;
+        const enableBtn = document.getElementById('studio-eq-enable-btn');
+        if (enableBtn) {
+            enableBtn.className = eqOn ? 'btn-pill-teal' : 'btn-pill-outline';
+            enableBtn.innerHTML = `<i class="fa-solid fa-power-off"></i> ${eqOn ? 'EQ ACTIVE (A/B)' : 'EQ BYPASSED'}`;
+        }
         EQ_BANDS.forEach((_, idx) => {
             const slider = document.querySelector(`.studio-eq-slider[data-eq-idx="${idx}"]`);
             const readout = document.getElementById(`studio-eq-val-${idx}`);
             const g = studioAudioState.eqGains[idx] || 0;
             if (slider) slider.value = String(g);
-            if (readout) readout.textContent = `${g > 0 ? '+' : ''}${g.toFixed(1)} dB`;
+            if (readout) readout.textContent = `${g > 0 ? '+' : ''}${g.toFixed(1)}`;
         });
         document.querySelectorAll('[data-eq-preset]').forEach((chip) => {
-            chip.classList.toggle('active', chip.dataset.eqPreset === studioAudioState.activePreset);
+            chip.classList.toggle('active', eqOn && chip.dataset.eqPreset === studioAudioState.activePreset);
         });
+        drawProEqCurveCanvas();
     };
+
+    document.getElementById('studio-eq-enable-btn')?.addEventListener('click', () => {
+        setEqEnabled(!(studioAudioState.eqEnabled !== false));
+        syncEqSlidersDom();
+    });
 
     document.querySelectorAll('.studio-eq-slider').forEach((slider) => {
         slider.addEventListener('input', (ev) => {
             const idx = Number(ev.target.dataset.eqIdx);
             setEqBandGain(idx, Number(ev.target.value));
+            syncEqSlidersDom();
+        });
+        slider.addEventListener('dblclick', (ev) => {
+            const idx = Number(ev.target.dataset.eqIdx);
+            setEqBandGain(idx, 0);
             syncEqSlidersDom();
         });
     });
@@ -2340,8 +2498,19 @@ function bindAudioStudioConsole(getBannerUrl) {
     document.getElementById('studio-lowcut-toggle')?.addEventListener('change', (ev) => {
         studioAudioState.lowCutEnabled = Boolean(ev.target.checked);
         applySoundSettingsToGraph();
+        drawProEqCurveCanvas();
     });
 
+    document.getElementById('studio-lowcut-freq')?.addEventListener('change', (ev) => {
+        studioAudioState.lowCutFreq = Number(ev.target.value) || 85;
+        studioAudioState.lowCutEnabled = true;
+        const chk = document.getElementById('studio-lowcut-toggle');
+        if (chk) chk.checked = true;
+        applySoundSettingsToGraph();
+        drawProEqCurveCanvas();
+    });
+
+    syncEqSlidersDom();
     refreshAudioInputDevices(false).then((inputs) => populateInputsSelect(inputs)).catch(() => {});
 }
 

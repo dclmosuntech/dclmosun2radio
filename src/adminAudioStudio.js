@@ -7,18 +7,31 @@
 // ============================================================================
 
 export const EQ_BANDS = [
-    { id: 'eq60', freq: 60, type: 'lowshelf', label: '60Hz', role: 'Bass', q: 0.7 },
-    { id: 'eq250', freq: 250, type: 'peaking', label: '250Hz', role: 'Warmth', q: 1.0 },
-    { id: 'eq1k', freq: 1000, type: 'peaking', label: '1kHz', role: 'Voice', q: 1.0 },
-    { id: 'eq4k', freq: 4000, type: 'peaking', label: '4kHz', role: 'Clarity', q: 1.1 },
-    { id: 'eq10k', freq: 10000, type: 'highshelf', label: '10kHz', role: 'Air', q: 0.7 }
+    { id: 'eq31',  freq: 31,    type: 'lowshelf',  label: '31',  unit: 'Hz',  role: 'Sub',      q: 0.707 },
+    { id: 'eq63',  freq: 63,    type: 'peaking',   label: '63',  unit: 'Hz',  role: 'Bass',     q: 1.41  },
+    { id: 'eq125', freq: 125,   type: 'peaking',   label: '125', unit: 'Hz',  role: 'Punch',    q: 1.41  },
+    { id: 'eq250', freq: 250,   type: 'peaking',   label: '250', unit: 'Hz',  role: 'Warmth',   q: 1.41  },
+    { id: 'eq500', freq: 500,   type: 'peaking',   label: '500', unit: 'Hz',  role: 'Body',     q: 1.41  },
+    { id: 'eq1k',  freq: 1000,  type: 'peaking',   label: '1k',  unit: 'Hz',  role: 'Mid',      q: 1.41  },
+    { id: 'eq2k',  freq: 2000,  type: 'peaking',   label: '2k',  unit: 'Hz',  role: 'Vocal',    q: 1.41  },
+    { id: 'eq4k',  freq: 4000,  type: 'peaking',   label: '4k',  unit: 'Hz',  role: 'Presence', q: 1.41  },
+    { id: 'eq8k',  freq: 8000,  type: 'peaking',   label: '8k',  unit: 'Hz',  role: 'Clarity',  q: 1.41  },
+    { id: 'eq16k', freq: 16000, type: 'highshelf', label: '16k', unit: 'Hz',  role: 'Air',      q: 0.707 }
 ];
 
 export const EQ_PRESETS = {
-    flat: { label: 'Flat', gains: [0, 0, 0, 0, 0] },
-    sermon: { label: 'Sermon Clarity', gains: [-3.5, -1.0, 3.0, 4.5, 1.5] },
-    choir: { label: 'Choir Richness', gains: [3.0, 1.5, 0.0, 2.0, 3.5] },
-    warm: { label: 'Warm Pulpit', gains: [1.5, 3.0, 1.5, -1.0, -2.0] }
+    flat:    { label: 'Flat',            gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    sermon:  { label: 'Sermon Clarity',  gains: [-6, -4, -1.5, -2.5, 0, 2.5, 4.5, 5.5, 3.0, 1.5] },
+    warm:    { label: 'Warm Pulpit',     gains: [-3, 1.5, 2.5, 2.0, -1.0, 1.5, 3.0, 2.5, 1.0, 0] },
+    choir:   { label: 'Choir & Worship', gains: [2.0, 3.5, 2.0, 0.5, -1.0, 1.0, 2.5, 3.5, 4.5, 4.0] },
+    crisp:   { label: 'De-Mud / Crisp',  gains: [-8, -5, -3.5, -4.5, -1.5, 1.5, 4.0, 6.0, 4.5, 2.5] },
+    crusade: { label: 'Crusade Punch',   gains: [1.5, 3.0, 3.5, -1.5, 0.5, 2.5, 5.0, 5.5, 3.0, 2.0] }
+};
+
+export const RECORDING_PROFILES = {
+    compact:  { label: 'Ultra-Compact (~8.0 MB / 1 hr)',  bps: 18000, estMbPerHr: 8.0 },
+    standard: { label: 'Clear Sermon (~9.2 MB / 1 hr)',   bps: 20500, estMbPerHr: 9.2 },
+    balanced: { label: 'HQ Music (~14.4 MB / 1 hr)',      bps: 32000, estMbPerHr: 14.4 }
 };
 
 export const studioAudioState = {
@@ -47,8 +60,10 @@ export const studioAudioState = {
     preampGain: 1.0,
     pan: 0,
     lowCutEnabled: false,
+    lowCutFreq: 85,
     compressorEnabled: true,
-    eqGains: [0, 0, 0, 0, 0],
+    eqEnabled: true,
+    eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     activePreset: 'flat',
 
     // Local Monitor Mode (for listening to remote/external streams)
@@ -62,6 +77,7 @@ export const studioAudioState = {
     muted: false,
 
     // Recorder State
+    recProfile: 'compact', // 'compact' (<9MB/hr) | 'standard' (<10MB/hr) | 'balanced'
     recStatus: 'idle', // 'idle' | 'recording' | 'paused'
     recStartedAt: 0,
     recAccumulatedMs: 0,
@@ -180,14 +196,27 @@ export function getAdminNetworkInfo() {
     return { supported: true, label, downlinkMbps: downlink, effectiveType: eff, rtt: conn.rtt || null };
 }
 
+function smoothParam(param, targetValue) {
+    if (!param) return;
+    const ctx = studioAudioState.audioCtx;
+    if (ctx && typeof param.setTargetAtTime === 'function') {
+        try {
+            param.setTargetAtTime(targetValue, ctx.currentTime, 0.015);
+            return;
+        } catch (_) {}
+    }
+    param.value = targetValue;
+}
+
 function applyCompressorParams(node, enabled) {
     if (!node) return;
     if (enabled) {
-        node.threshold.value = -18;
-        node.knee.value = 12;
-        node.ratio.value = 4;
-        node.attack.value = 0.003;
-        node.release.value = 0.16;
+        // Gentle broadcast peak limiter after EQ: preserves EQ tonal boosts without crushing volume
+        node.threshold.value = -10;
+        node.knee.value = 18;
+        node.ratio.value = 2.5;
+        node.attack.value = 0.008;
+        node.release.value = 0.18;
     } else {
         node.threshold.value = 0;
         node.knee.value = 0;
@@ -222,15 +251,15 @@ function ensureSharedDspGraph() {
 
     const lowCut = ctx.createBiquadFilter();
     lowCut.type = 'highpass';
-    lowCut.frequency.value = studioAudioState.lowCutEnabled ? 85 : 10;
+    lowCut.frequency.value = studioAudioState.lowCutEnabled ? (studioAudioState.lowCutFreq || 85) : 10;
     lowCut.Q.value = 0.707;
 
     const eqNodes = EQ_BANDS.map((band, idx) => {
         const filter = ctx.createBiquadFilter();
         filter.type = band.type;
         filter.frequency.value = band.freq;
-        filter.Q.value = band.q || 1.0;
-        filter.gain.value = studioAudioState.eqGains[idx] || 0;
+        filter.Q.value = band.q || 1.41;
+        filter.gain.value = studioAudioState.eqEnabled ? (studioAudioState.eqGains[idx] || 0) : 0;
         return filter;
     });
 
@@ -252,10 +281,19 @@ function ensureSharedDspGraph() {
     const localMonitorGain = ctx.createGain();
     localMonitorGain.gain.value = 0;
 
+    // Dedicated mono downmix bus into compact MediaStreamDestination so 18-20kbps Opus stays clear & <10MB/hr
+    const recordMonoMix = ctx.createGain();
+    recordMonoMix.gain.value = 1.0;
+    recordMonoMix.channelCount = 1;
+    recordMonoMix.channelCountMode = 'explicit';
+    recordMonoMix.channelInterpretation = 'speakers';
+
     const recordDest = ctx.createMediaStreamDestination();
+    recordDest.channelCount = 1;
+    recordDest.channelCountMode = 'explicit';
 
     // Wire Master DSP Chain:
-    // dspInput -> preamp -> lowCut -> eq[0..4] -> compressor -> panner -> masterBroadcastGain -> [analyser, recordDest, localMonitor]
+    // dspInput -> preamp -> lowCut -> eq[0..9] -> compressor -> panner -> masterBroadcastGain -> [analyser, recordMonoMix->recordDest, localMonitor]
     dspInput.connect(preamp);
     preamp.connect(lowCut);
 
@@ -269,7 +307,8 @@ function ensureSharedDspGraph() {
     panner.connect(masterBroadcastGain);
 
     masterBroadcastGain.connect(analyser);
-    masterBroadcastGain.connect(recordDest);
+    masterBroadcastGain.connect(recordMonoMix);
+    recordMonoMix.connect(recordDest);
     analyser.connect(localMonitorGain);
     localMonitorGain.connect(ctx.destination);
 
@@ -288,34 +327,46 @@ function ensureSharedDspGraph() {
 }
 
 export function applySoundSettingsToGraph() {
+    if (studioAudioState.audioCtx?.state === 'suspended') {
+        studioAudioState.audioCtx.resume().catch(() => {});
+    }
     if (studioAudioState.preampNode) {
-        studioAudioState.preampNode.gain.value = studioAudioState.preampGain;
+        smoothParam(studioAudioState.preampNode.gain, studioAudioState.preampGain);
     }
     if (studioAudioState.lowCutNode) {
-        studioAudioState.lowCutNode.frequency.value = studioAudioState.lowCutEnabled ? 85 : 10;
+        const targetHz = studioAudioState.lowCutEnabled ? (studioAudioState.lowCutFreq || 85) : 10;
+        smoothParam(studioAudioState.lowCutNode.frequency, targetHz);
+    }
+    if (studioAudioState.eqNodes?.length) {
+        studioAudioState.eqNodes.forEach((node, idx) => {
+            const db = studioAudioState.eqEnabled ? (studioAudioState.eqGains[idx] || 0) : 0;
+            smoothParam(node.gain, db);
+        });
     }
     if (studioAudioState.compressorNode) {
         applyCompressorParams(studioAudioState.compressorNode, studioAudioState.compressorEnabled);
     }
     if (studioAudioState.panNode) {
-        studioAudioState.panNode.pan.value = studioAudioState.pan;
+        smoothParam(studioAudioState.panNode.pan, studioAudioState.pan);
     }
 
     const inStudioCapture = studioAudioState.inputPreviewActive || studioAudioState.broadcastActive;
     if (studioAudioState.masterBroadcastGainNode) {
-        studioAudioState.masterBroadcastGainNode.gain.value = inStudioCapture
-            ? (studioAudioState.masterMuted ? 0 : studioAudioState.masterVolume)
-            : 1.0;
+        smoothParam(
+            studioAudioState.masterBroadcastGainNode.gain,
+            inStudioCapture ? (studioAudioState.masterMuted ? 0 : studioAudioState.masterVolume) : 1.0
+        );
     }
 
     if (studioAudioState.localMonitorGainNode) {
         if (inStudioCapture) {
             // Protect against microphone feedback unless Admin explicitly enables headphone monitoring
-            studioAudioState.localMonitorGainNode.gain.value = studioAudioState.headphoneMonitorEnabled
-                ? (studioAudioState.muted ? 0 : studioAudioState.volume)
-                : 0;
+            smoothParam(
+                studioAudioState.localMonitorGainNode.gain,
+                studioAudioState.headphoneMonitorEnabled ? (studioAudioState.muted ? 0 : studioAudioState.volume) : 0
+            );
         } else {
-            studioAudioState.localMonitorGainNode.gain.value = studioAudioState.muted ? 0 : studioAudioState.volume;
+            smoothParam(studioAudioState.localMonitorGainNode.gain, studioAudioState.muted ? 0 : studioAudioState.volume);
         }
     }
 
@@ -326,24 +377,104 @@ export function applySoundSettingsToGraph() {
 }
 
 export function setEqBandGain(bandIdx, dbValue) {
-    const clamped = Math.max(-12, Math.min(12, Number(dbValue) || 0));
+    if (bandIdx < 0 || bandIdx >= EQ_BANDS.length) return;
+    const clamped = Math.max(-15, Math.min(15, Number(dbValue) || 0));
     studioAudioState.eqGains[bandIdx] = clamped;
     studioAudioState.activePreset = 'custom';
-    const node = studioAudioState.eqNodes[bandIdx];
-    if (node) {
-        node.gain.value = clamped;
-    }
+    studioAudioState.eqEnabled = true;
+    applySoundSettingsToGraph();
+}
+
+export function setEqEnabled(enabled) {
+    studioAudioState.eqEnabled = Boolean(enabled);
+    applySoundSettingsToGraph();
 }
 
 export function applyEqPreset(presetKey) {
     const preset = EQ_PRESETS[presetKey] || EQ_PRESETS.flat;
     studioAudioState.activePreset = presetKey in EQ_PRESETS ? presetKey : 'flat';
+    studioAudioState.eqEnabled = true;
     preset.gains.forEach((db, idx) => {
         studioAudioState.eqGains[idx] = db;
-        if (studioAudioState.eqNodes[idx]) {
-            studioAudioState.eqNodes[idx].gain.value = db;
-        }
     });
+    applySoundSettingsToGraph();
+}
+
+export function computeEqCurveDb(freqs) {
+    const totalDb = new Float32Array(freqs.length);
+    const sr = studioAudioState.audioCtx?.sampleRate || 44100;
+
+    if (studioAudioState.eqNodes?.length === EQ_BANDS.length) {
+        const mag = new Float32Array(freqs.length);
+        const phase = new Float32Array(freqs.length);
+        const linear = new Float32Array(freqs.length).fill(1);
+
+        if (studioAudioState.lowCutNode) {
+            studioAudioState.lowCutNode.getFrequencyResponse(freqs, mag, phase);
+            for (let i = 0; i < freqs.length; i++) linear[i] *= mag[i];
+        }
+        for (const node of studioAudioState.eqNodes) {
+            node.getFrequencyResponse(freqs, mag, phase);
+            for (let i = 0; i < freqs.length; i++) linear[i] *= mag[i];
+        }
+        for (let i = 0; i < freqs.length; i++) {
+            totalDb[i] = 20 * Math.log10(Math.max(1e-4, linear[i]));
+        }
+        return totalDb;
+    }
+
+    const evalBandDb = (f, type, fc, q, gainDb) => {
+        if (type === 'highpass') {
+            if (fc <= 15) return 0;
+            const r = f / fc;
+            const magSq = (r ** 4) / (((1 - r * r) ** 2) + (r * r) / (q * q));
+            return 10 * Math.log10(Math.max(1e-6, magSq));
+        }
+        if (Math.abs(gainDb) < 0.01) return 0;
+        const w0 = (2 * Math.PI * fc) / sr;
+        const w = (2 * Math.PI * f) / sr;
+        const A = 10 ** (gainDb / 40);
+        const alpha = Math.sin(w0) / (2 * q);
+        const cosW0 = Math.cos(w0);
+        let b0, b1, b2, a0, a1, a2;
+        if (type === 'peaking') {
+            b0 = 1 + alpha * A; b1 = -2 * cosW0; b2 = 1 - alpha * A;
+            a0 = 1 + alpha / A; a1 = -2 * cosW0; a2 = 1 - alpha / A;
+        } else if (type === 'lowshelf') {
+            const s = 2 * Math.sqrt(A) * alpha;
+            b0 = A * ((A + 1) - (A - 1) * cosW0 + s);
+            b1 = 2 * A * ((A - 1) - (A + 1) * cosW0);
+            b2 = A * ((A + 1) - (A - 1) * cosW0 - s);
+            a0 = (A + 1) + (A - 1) * cosW0 + s;
+            a1 = -2 * ((A - 1) + (A + 1) * cosW0);
+            a2 = (A + 1) + (A - 1) * cosW0 - s;
+        } else {
+            const s = 2 * Math.sqrt(A) * alpha;
+            b0 = A * ((A + 1) + (A - 1) * cosW0 + s);
+            b1 = -2 * A * ((A - 1) + (A + 1) * cosW0);
+            b2 = A * ((A + 1) + (A - 1) * cosW0 - s);
+            a0 = (A + 1) - (A - 1) * cosW0 + s;
+            a1 = 2 * ((A - 1) - (A + 1) * cosW0);
+            a2 = (A + 1) - (A - 1) * cosW0 - s;
+        }
+        const cw = Math.cos(w), sw = Math.sin(w), c2w = Math.cos(2 * w), s2w = Math.sin(2 * w);
+        const nr = b0 + b1 * cw + b2 * c2w, ni = -(b1 * sw + b2 * s2w);
+        const dr = a0 + a1 * cw + a2 * c2w, di = -(a1 * sw + a2 * s2w);
+        return 10 * Math.log10(Math.max(1e-8, (nr * nr + ni * ni) / (dr * dr + di * di)));
+    };
+
+    const hpfHz = studioAudioState.lowCutEnabled ? (studioAudioState.lowCutFreq || 85) : 10;
+    for (let i = 0; i < freqs.length; i++) {
+        let sum = evalBandDb(freqs[i], 'highpass', hpfHz, 0.707, 0);
+        if (studioAudioState.eqEnabled) {
+            for (let b = 0; b < EQ_BANDS.length; b++) {
+                const band = EQ_BANDS[b];
+                sum += evalBandDb(freqs[i], band.type, band.freq, band.q, studioAudioState.eqGains[b] || 0);
+            }
+        }
+        totalDb[i] = sum;
+    }
+    return totalDb;
 }
 
 // ── Browser Audio Input Discovery & Direct Studio Broadcast ──
@@ -1014,7 +1145,10 @@ export async function startStudioMonitor(streamUrl, onUiSync) {
         if (onUiSync) onUiSync();
         return true;
     } catch (err) {
-        if (!studioAudioState.corsFallbackActive) {
+        const errText = err?.message || '';
+        const mediaErrCode = studioAudioState.audioEl?.error?.code || 0;
+        const looksLikeCorsOnly = err?.name === 'SecurityError' || /cors|cross-origin/i.test(errText) || (mediaErrCode === 4 && !targetUrl.includes('onrender.com') && !targetUrl.includes('127.0.0.1'));
+        if (!studioAudioState.corsFallbackActive && looksLikeCorsOnly) {
             try {
                 if (studioAudioState.audioEl) studioAudioState.audioEl.pause();
                 if (!studioAudioState.fallbackAudioEl) {
@@ -1036,10 +1170,10 @@ export async function startStudioMonitor(streamUrl, onUiSync) {
                 if (onUiSync) onUiSync();
                 return true;
             } catch (fallbackErr) {
-                studioAudioState.monitorError = fallbackErr?.message || err?.message || 'Monitor playback blocked or stream offline.';
+                studioAudioState.monitorError = fallbackErr?.message || errText || 'Monitor playback blocked or stream offline.';
             }
         } else {
-            studioAudioState.monitorError = err?.message || 'Monitor playback blocked or stream offline.';
+            studioAudioState.monitorError = errText || 'Monitor could not start — ensure stream is currently live.';
         }
         studioAudioState.monitorActive = false;
         studioAudioState.monitorLoading = false;
@@ -1099,10 +1233,19 @@ export async function startStudioRecording(streamUrl, programTitle, onUiSync) {
 
     const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
     const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const profile = RECORDING_PROFILES[studioAudioState.recProfile] || RECORDING_PROFILES.compact;
     const stream = studioAudioState.recordDestNode.stream;
-    const recorder = chosenMime
-        ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 96000 })
-        : new MediaRecorder(stream);
+    const recorderOptions = chosenMime
+        ? { mimeType: chosenMime, audioBitsPerSecond: profile.bps }
+        : { audioBitsPerSecond: profile.bps };
+    let recorder;
+    try {
+        recorder = new MediaRecorder(stream, recorderOptions);
+    } catch (_) {
+        recorder = chosenMime
+            ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 18000 })
+            : new MediaRecorder(stream);
+    }
 
     studioAudioState.recChunks = [];
     studioAudioState.recBytes = 0;
