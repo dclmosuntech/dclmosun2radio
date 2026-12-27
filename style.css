@@ -666,23 +666,26 @@ body {
     gap: 16px;
 }
 
-/* Video Player Canvas Frame Wrapper */
+/* Video Player Canvas Frame Wrapper — Locked 16:9 Stage (Zero Fluctuation) */
 .video-player-wrapper {
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 9;
-    background-color: #000000;
-    border-radius: 16px;
+    min-height: 196px;
+    background: radial-gradient(circle at 50% 45%, #0b1220 0%, #020408 100%);
+    border-radius: 14px;
     overflow: hidden;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
-    border: 1px solid rgba(255, 255, 255, 0.05);
-    transition: max-height 0.3s ease, border-radius 0.3s ease, box-shadow 0.3s ease;
+    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    contain: layout style;
 }
 
 .video-player-wrapper video {
+    display: block;
     width: 100%;
     height: 100%;
     object-fit: contain;
+    background: #000000;
 }
 
 /* Universal Embed Iframe Container */
@@ -822,16 +825,126 @@ body {
     transform: scale(1.06);
 }
 
-.yt-buffer-spinner {
-    width: 48px;
-    height: 48px;
-    border-radius: 999px;
-    background: rgba(6, 15, 29, 0.72);
-    color: #ffffff;
-    font-size: 20px;
+/* Top Glass Overlay Header inside YouTube Stage */
+.yt-top-bar {
+    pointer-events: auto;
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px 22px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0.34) 55%, rgba(0, 0, 0, 0) 100%);
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.yt-player-overlay.yt-controls-visible .yt-top-bar,
+.video-player-wrapper:hover .yt-player-overlay .yt-top-bar {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.yt-top-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+}
+
+.yt-top-live-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f8fafc;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    flex-shrink: 0;
+}
+
+.yt-top-live-chip.is-live .yt-live-dot {
+    background: #ff0033;
+    box-shadow: 0 0 8px #ff0033;
+}
+
+.yt-top-title {
+    color: rgba(255, 255, 255, 0.94);
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+
+.yt-top-viewer-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e2e8f0;
+    font-size: 10.5px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+/* Sleek YouTube Circular SVG Roller Spinner & Reconnecting Badge */
+.yt-buffer-spinner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     justify-content: center;
+    gap: 10px;
+    pointer-events: none;
+}
+
+.yt-roller-svg {
+    width: 48px;
+    height: 48px;
+    animation: ytRollerRotate 1.35s linear infinite;
+    filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.75));
+}
+
+.yt-roller-track {
+    stroke: rgba(255, 255, 255, 0.16);
+}
+
+.yt-roller-arc {
+    stroke: #ffffff;
+    stroke-dasharray: 85, 150;
+    stroke-dashoffset: 0;
+    animation: ytRollerDash 1.35s ease-in-out infinite;
+}
+
+@keyframes ytRollerRotate {
+    100% { transform: rotate(360deg); }
+}
+
+@keyframes ytRollerDash {
+    0% { stroke-dasharray: 8, 150; stroke-dashoffset: 0; }
+    50% { stroke-dasharray: 92, 150; stroke-dashoffset: -32; }
+    100% { stroke-dasharray: 8, 150; stroke-dashoffset: -124; }
+}
+
+.yt-buffer-text {
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(9, 15, 28, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #f8fafc;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    backdrop-filter: blur(8px);
 }
 
 .yt-seek-toast {

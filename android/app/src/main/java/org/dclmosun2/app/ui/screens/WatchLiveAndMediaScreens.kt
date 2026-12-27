@@ -1,9 +1,17 @@
 package org.dclmosun2.app.ui.screens
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.material3.ExperimentalMaterial3Api
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -14,22 +22,28 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -198,24 +212,27 @@ fun WatchLiveScreen(
     val isRelayStream = liveVideo.sourceMode.equals("browser-relay", ignoreCase = true) ||
         trimmedLiveUrl.contains("/video-live", ignoreCase = true)
     var relayOnline by remember(trimmedLiveUrl, liveVideo.isLive, isRelayStream) {
-        mutableStateOf(false)
+        mutableStateOf(!isRelayStream)
     }
 
+    val isAdminBroadcastActive = trimmedLiveUrl.isNotEmpty() &&
+        liveVideo.isLive &&
+        !liveVideo.sourceMode.equals("offline", ignoreCase = true)
+
     LaunchedEffect(trimmedLiveUrl, liveVideo.isLive, isRelayStream) {
-        if (trimmedLiveUrl.isNotEmpty() && liveVideo.isLive && !liveVideo.sourceMode.equals("offline", true) && isRelayStream) {
+        if (isAdminBroadcastActive && isRelayStream) {
             while (isActive) {
                 relayOnline = probeRelayVideoOnline(trimmedLiveUrl)
-                delay(6_000L)
+                delay(if (relayOnline) 8_000L else 3_200L)
             }
         } else {
             relayOnline = !isRelayStream
         }
     }
 
-    val isStreamActuallyLive = trimmedLiveUrl.isNotEmpty() &&
-        liveVideo.isLive &&
-        !liveVideo.sourceMode.equals("offline", ignoreCase = true) &&
-        (!isRelayStream || relayOnline)
+    // NEVER switch back to "No Live Stream Currently Ongoing" on transient phone/relay network drops!
+    // Only show Standby when Admin explicitly turns off the live broadcast (isLive == false / offline).
+    val isStreamActuallyLive = isAdminBroadcastActive
 
     LaunchedEffect(isStreamActuallyLive) {
         if (isStreamActuallyLive) {
@@ -378,6 +395,9 @@ fun WatchLiveScreen(
                 hlsVideoUrl = liveVideo.hlsVideoUrl,
                 mimeType = liveVideo.mimeType,
                 sourceMode = liveVideo.sourceMode,
+                title = liveVideo.title,
+                viewerCount = viewerCount,
+                isSignalConnecting = isRelayStream && !relayOnline,
                 isFullscreen = isFullscreen,
                 isLiveStream = true,
                 onToggleFullscreen = { isFullscreen = !isFullscreen }
@@ -440,7 +460,7 @@ fun WatchLiveScreen(
                     playerSlot()
                 }
 
-                // Red LIVE badge top-left (only needed for iframe embeds where YouTube compose bar is not overlaid)
+                // Red LIVE badge & viewer pill only needed here for iframe embeds; direct ExoPlayer uses sleek auto-hiding YouTube top bar
                 if (!isDirectVideo) {
                     Surface(
                         color = DclmColors.CoralAccent,
@@ -463,23 +483,22 @@ fun WatchLiveScreen(
                             Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                         }
                     }
-                }
 
-                // Viewer count top-right matching .viewer-count-tag
-                Surface(
-                    color = Color.Black.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
                     ) {
-                        Icon(Icons.Rounded.Groups, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(12.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("$viewerCount watching", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Groups, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("$viewerCount watching", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -711,6 +730,9 @@ fun EmbeddedOrNativeVideoPlayer(
     hlsVideoUrl: String = "",
     mimeType: String = "",
     sourceMode: String = "",
+    title: String = "",
+    viewerCount: Int = 0,
+    isSignalConnecting: Boolean = false,
     isFullscreen: Boolean = false,
     isLiveStream: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null
@@ -810,11 +832,12 @@ fun EmbeddedOrNativeVideoPlayer(
 
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 1200,
-                    /* maxBufferMs = */ 5000,
-                    /* bufferForPlaybackMs = */ 300,
-                    /* bufferForPlaybackAfterRebufferMs = */ 800
+                    /* minBufferMs = */ 1500,
+                    /* maxBufferMs = */ 8000,
+                    /* bufferForPlaybackMs = */ 450,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1100
                 )
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(/* backBufferDurationMs = */ 180_000, /* retainBackBufferFromKeyframe = */ true)
                 .build()
 
@@ -830,14 +853,69 @@ fun EmbeddedOrNativeVideoPlayer(
         }
 
         var tierIndex by remember(candidates) { mutableIntStateOf(0) }
+        var isRecoveringNetwork by remember(candidates) { mutableStateOf(false) }
+        var errorRetryCount by remember(candidates) { mutableIntStateOf(0) }
+
+        LaunchedEffect(isRecoveringNetwork, errorRetryCount, candidates) {
+            if (isRecoveringNetwork) {
+                val backoffMs = when {
+                    errorRetryCount <= 1 -> 1200L
+                    errorRetryCount == 2 -> 2500L
+                    else -> 4000L
+                }
+                delay(backoffMs)
+                tierIndex = (tierIndex + 1) % candidates.size
+                exoPlayer.setMediaItem(buildMediaItem(candidates[tierIndex]))
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+        }
+
+        LaunchedEffect(isSignalConnecting) {
+            if (!isSignalConnecting && isRecoveringNetwork) {
+                tierIndex = 0
+                exoPlayer.setMediaItem(buildMediaItem(candidates.first()))
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+        }
+
+        DisposableEffect(context, exoPlayer, candidates) {
+            val mainHandler = Handler(Looper.getMainLooper())
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val netCb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    mainHandler.post {
+                        if (isRecoveringNetwork) {
+                            isRecoveringNetwork = false
+                            errorRetryCount = 0
+                            exoPlayer.setMediaItem(buildMediaItem(candidates[tierIndex]))
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = true
+                        }
+                    }
+                }
+            }
+            runCatching {
+                val req = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+                cm?.registerNetworkCallback(req, netCb)
+            }
+            onDispose {
+                runCatching { cm?.unregisterNetworkCallback(netCb) }
+            }
+        }
 
         DisposableEffect(exoPlayer, candidates) {
             val listener = object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY && exoPlayer.isCurrentMediaItemDynamic) {
-                        val offset = exoPlayer.currentLiveOffset
-                        if (offset != C.TIME_UNSET && offset > 2200L) {
-                            exoPlayer.seekToDefaultPosition()
+                    if (playbackState == Player.STATE_READY) {
+                        isRecoveringNetwork = false
+                        errorRetryCount = 0
+                        if (exoPlayer.isCurrentMediaItemDynamic) {
+                            val offset = exoPlayer.currentLiveOffset
+                            if (offset != C.TIME_UNSET && offset > 2800L) {
+                                exoPlayer.seekToDefaultPosition()
+                            }
                         }
                     }
                 }
@@ -846,9 +924,14 @@ fun EmbeddedOrNativeVideoPlayer(
                     val nextTier = tierIndex + 1
                     if (nextTier < candidates.size) {
                         tierIndex = nextTier
+                        isRecoveringNetwork = true
                         exoPlayer.setMediaItem(buildMediaItem(candidates[nextTier]))
                         exoPlayer.prepare()
                         exoPlayer.playWhenReady = true
+                    } else if (isLiveStream) {
+                        // Never lock out when network drops during a live broadcast: keep cycling with YouTube roller
+                        errorRetryCount += 1
+                        isRecoveringNetwork = true
                     }
                 }
             }
@@ -884,6 +967,14 @@ fun EmbeddedOrNativeVideoPlayer(
                     YouTubeVideoOverlay(
                         exoPlayer = exoPlayer,
                         isLiveStream = isLiveStream || isRelayVideo,
+                        title = title,
+                        viewerCount = viewerCount,
+                        externalBuffering = isRecoveringNetwork || isSignalConnecting,
+                        reconnectStatusText = when {
+                            isRecoveringNetwork -> "Reconnecting stream…"
+                            isSignalConnecting -> "Connecting broadcast…"
+                            else -> null
+                        },
                         isFullscreen = effectiveFullscreen,
                         onToggleFullscreen = toggleFullscreenAction
                     )
@@ -969,6 +1060,10 @@ fun EmbeddedOrNativeVideoPlayer(
 private fun YouTubeVideoOverlay(
     exoPlayer: ExoPlayer,
     isLiveStream: Boolean,
+    title: String = "",
+    viewerCount: Int = 0,
+    externalBuffering: Boolean = false,
+    reconnectStatusText: String? = null,
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit
 ) {
@@ -977,6 +1072,7 @@ private fun YouTubeVideoOverlay(
     var isMuted by remember(exoPlayer) { mutableStateOf(exoPlayer.volume == 0f) }
     var playbackSpeed by remember(exoPlayer) { mutableFloatStateOf(exoPlayer.playbackParameters.speed) }
     var currentPosMs by remember(exoPlayer) { mutableLongStateOf(0L) }
+    var bufferedPosMs by remember(exoPlayer) { mutableLongStateOf(0L) }
     var liveEdgeMs by remember(exoPlayer) { mutableLongStateOf(4_000L) }
     var behindMs by remember(exoPlayer) { mutableLongStateOf(0L) }
     var isDynamicLive by remember(exoPlayer) { mutableStateOf(isLiveStream) }
@@ -1006,6 +1102,7 @@ private fun YouTubeVideoOverlay(
             val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dynamic = isLiveStream || exoPlayer.isCurrentMediaItemDynamic
             isDynamicLive = dynamic
+            bufferedPosMs = buf
 
             if (dynamic) {
                 val edge = maxOf(dur, buf, cur, 4_000L)
@@ -1028,13 +1125,16 @@ private fun YouTubeVideoOverlay(
         }
     }
 
+    val effectiveBuffering = externalBuffering || (isBuffering && isPlaying) ||
+        (exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING)
     val effectiveEnd = maxOf(liveEdgeMs, 4_000L)
-    val atLive = isDynamicLive && isPlaying && behindMs <= 2_400L
+    val atLive = isDynamicLive && isPlaying && behindMs <= 2_800L && !effectiveBuffering
     val currentRatio = when {
         isScrubbing -> scrubRatio.coerceIn(0f, 1f)
         atLive -> 1f
         else -> (currentPosMs.toFloat() / effectiveEnd.toFloat()).coerceIn(0f, 1f)
     }
+    val bufferedRatio = (bufferedPosMs.toFloat() / effectiveEnd.toFloat()).coerceIn(0f, 1f)
 
     val jumpRelative: (Long) -> Unit = { deltaMs ->
         val edge = maxOf(liveEdgeMs, exoPlayer.bufferedPosition, exoPlayer.currentPosition)
@@ -1083,20 +1183,127 @@ private fun YouTubeVideoOverlay(
                 )
             }
     ) {
-        if (isBuffering && isPlaying) {
-            Box(
+        // Auto-hiding YouTube Top Gradient Header (LIVE + Title + Viewer Count)
+        AnimatedVisibility(
+            visible = controlsVisible || !isPlaying || effectiveBuffering,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Row(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.78f),
+                                Color.Black.copy(alpha = 0.30f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .then(if (isFullscreen) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+                    .padding(horizontal = if (isFullscreen) 16.dp else 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.6.dp,
-                    modifier = Modifier.size(24.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isLiveStream) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (effectiveBuffering) Color(0xFFFACC15) else Color(0xFFFF0033))
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (effectiveBuffering) "BUFFERING" else "LIVE",
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+                    if (title.isNotBlank()) {
+                        Text(
+                            text = title,
+                            color = Color.White.copy(alpha = 0.94f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (isLiveStream && viewerCount > 0) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.60f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Groups, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(11.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("$viewerCount", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sleek YouTube Circular Roller Spinner (centered over stage on buffering or network drop)
+        if (effectiveBuffering) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.20f),
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                if (!reconnectStatusText.isNullOrBlank()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = reconnectStatusText,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
         } else if (!isPlaying) {
             Box(
@@ -1105,6 +1312,7 @@ private fun YouTubeVideoOverlay(
                     .size(54.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.72f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                     .clickable {
                         exoPlayer.play()
                         lastInteractionMs = System.currentTimeMillis()
@@ -1165,34 +1373,88 @@ private fun YouTubeVideoOverlay(
                     )
                     .padding(horizontal = if (isFullscreen) 16.dp else 10.dp, vertical = 4.dp)
             ) {
-                Slider(
-                    value = currentRatio,
-                    onValueChange = { ratio ->
-                        isScrubbing = true
-                        scrubRatio = ratio
-                        lastInteractionMs = System.currentTimeMillis()
-                    },
-                    onValueChangeFinished = {
-                        val targetMs = (scrubRatio * effectiveEnd).toLong().coerceIn(0L, effectiveEnd)
-                        if (isDynamicLive && scrubRatio >= 0.97f) {
-                            exoPlayer.seekToDefaultPosition()
-                            exoPlayer.setPlaybackSpeed(1f)
-                        } else {
-                            exoPlayer.seekTo(targetMs)
-                        }
-                        exoPlayer.playWhenReady = true
-                        isScrubbing = false
-                        lastInteractionMs = System.currentTimeMillis()
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFFFF0033),
-                        activeTrackColor = Color(0xFFFF0033),
-                        inactiveTrackColor = Color.White.copy(alpha = 0.30f)
-                    ),
+                // Custom Thin YouTube Crimson Scrubber Bar (Replaces bulky Slider)
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(22.dp)
-                )
+                        .pointerInput(exoPlayer, effectiveEnd, isDynamicLive) {
+                            detectTapGestures { offset ->
+                                val ratio = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                val targetMs = (ratio * effectiveEnd).toLong().coerceIn(0L, effectiveEnd)
+                                if (isDynamicLive && ratio >= 0.97f) {
+                                    exoPlayer.seekToDefaultPosition()
+                                    exoPlayer.setPlaybackSpeed(1f)
+                                } else {
+                                    exoPlayer.seekTo(targetMs)
+                                }
+                                exoPlayer.playWhenReady = true
+                                lastInteractionMs = System.currentTimeMillis()
+                            }
+                        }
+                        .pointerInput(exoPlayer, effectiveEnd, isDynamicLive) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    isScrubbing = true
+                                    scrubRatio = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    lastInteractionMs = System.currentTimeMillis()
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    scrubRatio = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    lastInteractionMs = System.currentTimeMillis()
+                                },
+                                onDragEnd = {
+                                    val targetMs = (scrubRatio * effectiveEnd).toLong().coerceIn(0L, effectiveEnd)
+                                    if (isDynamicLive && scrubRatio >= 0.97f) {
+                                        exoPlayer.seekToDefaultPosition()
+                                        exoPlayer.setPlaybackSpeed(1f)
+                                    } else {
+                                        exoPlayer.seekTo(targetMs)
+                                    }
+                                    exoPlayer.playWhenReady = true
+                                    isScrubbing = false
+                                    lastInteractionMs = System.currentTimeMillis()
+                                },
+                                onDragCancel = {
+                                    isScrubbing = false
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    val trackWidth = maxWidth
+                    val trackHeight = if (isScrubbing) 4.5.dp else 3.dp
+                    val thumbSize = if (isScrubbing) 14.dp else 10.dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(trackHeight)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.25f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(bufferedRatio.coerceAtLeast(currentRatio))
+                                .background(Color.White.copy(alpha = 0.42f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(currentRatio)
+                                .background(Color(0xFFFF0033))
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .offset(x = (trackWidth * currentRatio - thumbSize / 2f).coerceIn(0.dp, (trackWidth - thumbSize).coerceAtLeast(0.dp)))
+                            .size(thumbSize)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF0033))
+                            .border(1.5.dp, Color.White, CircleShape)
+                    )
+                }
 
                 Row(
                     modifier = Modifier

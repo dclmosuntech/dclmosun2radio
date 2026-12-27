@@ -8,7 +8,7 @@
     <link rel="shortcut icon" type="image/png" href="/dclm%20logo.png">
     <link rel="apple-touch-icon" href="/dclm%20logo.png">
     <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css">
-    <link rel="stylesheet" href="/style.css?v=20261227_v30_hd_mp3">
+    <link rel="stylesheet" href="/style.css?v=20261227_v33_low_data_player">
 </head>
 <body>
 
@@ -417,7 +417,7 @@
                     
                     <div class="video-player-wrapper" id="video-player-wrapper">
                         <!-- Native / HLS Video Element -->
-                        <video id="live-video-player" poster="https://images.unsplash.com/photo-1515162305285-0293e4767cc2?w=800&auto=format&fit=crop" playsinline>
+                        <video id="live-video-player" preload="none" playsinline>
                             <source id="video-stream-source" src="" type="application/x-mpegURL">
                             Your device configuration does not support inline HLS video playback.
                         </video>
@@ -429,10 +429,26 @@
 
                         <!-- YouTube-Standard Live Player Overlay & DVR Controls -->
                         <div id="yt-player-overlay" class="yt-player-overlay yt-controls-visible">
+                            <div class="yt-top-bar" id="yt-top-bar">
+                                <div class="yt-top-left">
+                                    <span class="yt-top-live-chip is-live" id="yt-top-live-chip"><span class="yt-live-dot"></span> <span id="yt-top-status-label">LIVE</span></span>
+                                    <span class="yt-top-title" id="yt-top-title">DCLM Osun State II Live Broadcast</span>
+                                </div>
+                                <div class="yt-top-right">
+                                    <span class="yt-top-viewer-chip"><i class="fa-solid fa-eye"></i> <span id="yt-top-viewer-count">0</span></span>
+                                </div>
+                            </div>
+
                             <div id="yt-stage-hitarea" class="yt-stage-hitarea">
                                 <div id="yt-seek-feedback-left" class="yt-seek-toast left"><i class="fa-solid fa-rotate-left"></i> <span>10s</span></div>
                                 <button type="button" id="yt-center-play-btn" class="yt-center-play-btn" style="display:none;" aria-label="Play Broadcast"><i class="fa-solid fa-play"></i></button>
-                                <div id="yt-buffer-spinner" class="yt-buffer-spinner" style="display:none;"><i class="fa-solid fa-spinner fa-spin"></i></div>
+                                <div id="yt-buffer-spinner" class="yt-buffer-spinner" style="display:none;" aria-live="polite">
+                                    <svg class="yt-roller-svg" viewBox="0 0 50 50" aria-hidden="true">
+                                        <circle class="yt-roller-track" cx="25" cy="25" r="20" fill="none" stroke-width="3.6"></circle>
+                                        <circle class="yt-roller-arc" cx="25" cy="25" r="20" fill="none" stroke-width="3.6" stroke-linecap="round"></circle>
+                                    </svg>
+                                    <span id="yt-buffer-text" class="yt-buffer-text" style="display:none;">Reconnecting stream…</span>
+                                </div>
                                 <div id="yt-seek-feedback-right" class="yt-seek-toast right"><span>10s</span> <i class="fa-solid fa-rotate-right"></i></div>
                             </div>
 
@@ -2065,13 +2081,13 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261227_v32_video_radio_fix"></script>
+    <script src="/app.js?v=20261227_v33_low_data_player"></script>
     
-    <script type="module" src="/supabase-config.js?v=20261227_v32_video_radio_fix"></script>
+    <script type="module" src="/supabase-config.js?v=20261227_v33_low_data_player"></script>
     <script src="/bible-reader.js?v=20261226_v24_fast_radio" defer></script>
     <script src="/hymns.js?v=20261226_v24_fast_radio" defer></script>
     <script src="/vendor/hls.min.js" defer></script>
-    <script src="/live-stream.js?v=20261227_v32_video_radio_fix" defer></script>
+    <script src="/live-stream.js?v=20261227_v33_low_data_player" defer></script>
 
     <!-- Phone Number Country Code Select and Dynamic Validation Engine -->
     <script>

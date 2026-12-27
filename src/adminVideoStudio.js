@@ -17,32 +17,41 @@ import {
 } from './adminAudioStudio.js';
 
 export const VIDEO_QUALITY_PRESETS = {
+    economy: {
+        label: '360p Ultra-Low Data (~240 kbps / 119 MB/hr — 2G/3G Smooth)',
+        width: 640,
+        height: 360,
+        frameRate: 18,
+        videoBps: 240000,
+        audioBps: 24000,
+        estMbPerHrPerViewer: 119
+    },
     compact: {
-        label: '480p Ultra-Smooth (~450 kbps — Best for 3G/4G Mobile Viewers)',
+        label: '480p Data Saver (~380 kbps / 184 MB/hr — Recommended Mobile + Desktop)',
         width: 854,
         height: 480,
-        frameRate: 24,
-        videoBps: 450000,
-        audioBps: 48000,
-        estMbPerHrPerViewer: 224
+        frameRate: 20,
+        videoBps: 380000,
+        audioBps: 28000,
+        estMbPerHrPerViewer: 184
     },
     standard: {
-        label: '540p Crisp Sanctuary (~800 kbps — Recommended Smooth & Clear)',
+        label: '540p Crisp Sanctuary (~560 kbps / 266 MB/hr — Fast 4G / Wi-Fi)',
         width: 960,
         height: 540,
-        frameRate: 24,
-        videoBps: 800000,
-        audioBps: 48000,
-        estMbPerHrPerViewer: 381
+        frameRate: 22,
+        videoBps: 560000,
+        audioBps: 32000,
+        estMbPerHrPerViewer: 266
     },
     hd: {
-        label: '720p HD Broadcast (~1.25 Mbps — High-Speed Studio Wi-Fi)',
+        label: '720p HD Broadcast (~900 kbps / 427 MB/hr — Studio Fiber/Wi-Fi)',
         width: 1280,
         height: 720,
-        frameRate: 25,
-        videoBps: 1250000,
-        audioBps: 64000,
-        estMbPerHrPerViewer: 591
+        frameRate: 24,
+        videoBps: 900000,
+        audioBps: 48000,
+        estMbPerHrPerViewer: 427
     }
 };
 
@@ -50,7 +59,7 @@ export const studioVideoState = {
     studioMode: 'browser', // 'browser' | 'external'
     relayBaseUrl: '',
     captureSourceMode: 'camera', // 'camera' | 'screen'
-    qualityPreset: 'standard',
+    qualityPreset: 'compact',
     videoInputs: [],
     audioInputs: [],
     selectedVideoDeviceId: 'default',
@@ -572,32 +581,37 @@ function openVideoIngestWebSocket({ ingestWsUrl, adminAuth, mimeType, preset, ne
                 studioVideoState.ingestWs = null;
             }
             if (studioVideoState.broadcastActive && ev.code !== 1000) {
-                studioVideoState.broadcastStatusText = 'Network blip — reconnecting video stream...';
-                if (onUiSync) onUiSync();
-                if (studioVideoState.ingestReconnectTimer) clearTimeout(studioVideoState.ingestReconnectTimer);
-                const attempt = studioVideoState.ingestReconnectAttempts || 0;
-                const delayMs = attempt === 0 ? 450 : (attempt === 1 ? 950 : 1600);
-                studioVideoState.ingestReconnectAttempts = Math.min(8, attempt + 1);
-                studioVideoState.ingestReconnectTimer = setTimeout(async () => {
+                const scheduleVideoRetry = () => {
                     if (!studioVideoState.broadcastActive || !studioVideoState.ingestAuthConfig) return;
-                    try {
-                        const freshWs = await openVideoIngestWebSocket({
-                            ...studioVideoState.ingestAuthConfig,
-                            newSession: false
-                        });
-                        studioVideoState.ingestWs = freshWs;
-                        studioVideoState.ingestReconnectAttempts = 0;
-                        studioVideoState.broadcastStatusText = 'LIVE VIDEO FROM BROWSER';
-                        studioVideoState.broadcastError = '';
-                        if (typeof studioVideoState.flushQueueFn === 'function') {
-                            studioVideoState.flushQueueFn();
+                    studioVideoState.broadcastStatusText = 'Network blip — reconnecting video stream...';
+                    if (onUiSync) onUiSync();
+                    if (studioVideoState.ingestReconnectTimer) clearTimeout(studioVideoState.ingestReconnectTimer);
+                    const attempt = studioVideoState.ingestReconnectAttempts || 0;
+                    const delayMs = attempt === 0 ? 450 : (attempt === 1 ? 1000 : (attempt === 2 ? 2000 : 3500));
+                    studioVideoState.ingestReconnectAttempts = Math.min(12, attempt + 1);
+                    studioVideoState.ingestReconnectTimer = setTimeout(async () => {
+                        if (!studioVideoState.broadcastActive || !studioVideoState.ingestAuthConfig) return;
+                        try {
+                            const freshWs = await openVideoIngestWebSocket({
+                                ...studioVideoState.ingestAuthConfig,
+                                newSession: false
+                            });
+                            studioVideoState.ingestWs = freshWs;
+                            studioVideoState.ingestReconnectAttempts = 0;
+                            studioVideoState.broadcastStatusText = 'LIVE VIDEO FROM BROWSER';
+                            studioVideoState.broadcastError = '';
+                            if (typeof studioVideoState.flushQueueFn === 'function') {
+                                studioVideoState.flushQueueFn();
+                            }
+                            if (onUiSync) onUiSync();
+                        } catch (reErr) {
+                            studioVideoState.broadcastError = `Reconnecting video: ${reErr.message}`;
+                            if (onUiSync) onUiSync();
+                            scheduleVideoRetry();
                         }
-                        if (onUiSync) onUiSync();
-                    } catch (reErr) {
-                        studioVideoState.broadcastError = `Reconnecting video: ${reErr.message}`;
-                        if (onUiSync) onUiSync();
-                    }
-                }, delayMs);
+                    }, delayMs);
+                };
+                scheduleVideoRetry();
             }
         };
 
@@ -687,9 +701,9 @@ export async function startBrowserVideoBroadcast({
         studioVideoState.outageQueueBytes = 0;
         studioVideoState.broadcastStatusText = 'LIVE VIDEO FROM BROWSER';
 
-        const MAX_VIDEO_OUTAGE_BYTES = 1048576;
-        const MAX_VIDEO_SEND_BACKLOG = 1572864;
-        const SEVERE_VIDEO_CONGESTION = 3145728;
+        const MAX_VIDEO_OUTAGE_BYTES = 2097152; // ~40s cushion at 380 kbps during cellular blips
+        const MAX_VIDEO_SEND_BACKLOG = 2097152;
+        const SEVERE_VIDEO_CONGESTION = 4194304;
         let congestionHighSince = 0;
 
         const pushOutage = (buf) => {
@@ -719,7 +733,7 @@ export async function startBrowserVideoBroadcast({
                 mimeType,
                 videoBitsPerSecond: preset.videoBps,
                 audioBitsPerSecond: preset.audioBps,
-                videoKeyFrameIntervalDuration: 600
+                videoKeyFrameIntervalDuration: 1000
             });
         } catch (_) {
             try {

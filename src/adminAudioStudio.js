@@ -45,7 +45,7 @@ export const studioAudioState = {
     selectedDeviceId: 'default',
     activeInputLabel: '',
     audioProfile: 'music', // 'music' (raw/no noise suppression for mixers/choir) | 'voice'
-    broadcastBitrateKbps: 48,
+    broadcastBitrateKbps: 24,
     inputPreviewActive: false,
     broadcastActive: false,
     broadcastConnecting: false,
@@ -1014,31 +1014,36 @@ function openIngestWebSocket({ ingestWsUrl, adminAuth, sampleRate, bitrateKbps, 
             if (studioAudioState.ingestWs === ws) {
                 studioAudioState.ingestWs = null;
             }
-            // Unexpected drop while broadcast is active -> fast progressive reconnect within relay's 10s grace window
+            // Unexpected drop while broadcast is active -> keep retrying across relay's 25s grace window
             if (studioAudioState.broadcastActive && ev.code !== 1000) {
-                studioAudioState.broadcastStatusText = 'Network blip — reconnecting studio stream...';
-                if (onUiSync) onUiSync();
-                if (studioAudioState.ingestReconnectTimer) clearTimeout(studioAudioState.ingestReconnectTimer);
-                const attempt = studioAudioState.ingestReconnectAttempts || 0;
-                const retryDelayMs = attempt === 0 ? 450 : (attempt === 1 ? 950 : 1600);
-                studioAudioState.ingestReconnectAttempts = Math.min(8, attempt + 1);
-                studioAudioState.ingestReconnectTimer = setTimeout(async () => {
+                const scheduleRetry = () => {
                     if (!studioAudioState.broadcastActive || !studioAudioState.ingestAuthConfig) return;
-                    try {
-                        const freshWs = await openIngestWebSocket(studioAudioState.ingestAuthConfig);
-                        studioAudioState.ingestWs = freshWs;
-                        studioAudioState.ingestReconnectAttempts = 0;
-                        studioAudioState.broadcastStatusText = 'LIVE FROM BROWSER STUDIO';
-                        studioAudioState.broadcastError = '';
-                        if (typeof studioAudioState.ingestFlushQueue === 'function') {
-                            studioAudioState.ingestFlushQueue();
+                    studioAudioState.broadcastStatusText = 'Network blip — reconnecting studio stream...';
+                    if (onUiSync) onUiSync();
+                    if (studioAudioState.ingestReconnectTimer) clearTimeout(studioAudioState.ingestReconnectTimer);
+                    const attempt = studioAudioState.ingestReconnectAttempts || 0;
+                    const retryDelayMs = attempt === 0 ? 450 : (attempt === 1 ? 1000 : (attempt === 2 ? 2000 : 3500));
+                    studioAudioState.ingestReconnectAttempts = Math.min(12, attempt + 1);
+                    studioAudioState.ingestReconnectTimer = setTimeout(async () => {
+                        if (!studioAudioState.broadcastActive || !studioAudioState.ingestAuthConfig) return;
+                        try {
+                            const freshWs = await openIngestWebSocket(studioAudioState.ingestAuthConfig);
+                            studioAudioState.ingestWs = freshWs;
+                            studioAudioState.ingestReconnectAttempts = 0;
+                            studioAudioState.broadcastStatusText = 'LIVE FROM BROWSER STUDIO';
+                            studioAudioState.broadcastError = '';
+                            if (typeof studioAudioState.ingestFlushQueue === 'function') {
+                                studioAudioState.ingestFlushQueue();
+                            }
+                            if (onUiSync) onUiSync();
+                        } catch (reErr) {
+                            studioAudioState.broadcastError = `Reconnecting: ${reErr.message}`;
+                            if (onUiSync) onUiSync();
+                            scheduleRetry();
                         }
-                        if (onUiSync) onUiSync();
-                    } catch (reErr) {
-                        studioAudioState.broadcastError = `Reconnecting: ${reErr.message}`;
-                        if (onUiSync) onUiSync();
-                    }
-                }, retryDelayMs);
+                    }, retryDelayMs);
+                };
+                scheduleRetry();
             }
         };
 
@@ -1073,7 +1078,7 @@ export async function startBrowserBroadcast({
     studioAudioState.broadcastStatusText = 'Opening audio input & waking Cloud Relay...';
     studioAudioState.selectedDeviceId = deviceId || studioAudioState.selectedDeviceId;
     studioAudioState.audioProfile = audioProfile || studioAudioState.audioProfile;
-    studioAudioState.broadcastBitrateKbps = Number(bitrateKbps) || 48;
+    studioAudioState.broadcastBitrateKbps = Number(bitrateKbps) || 24;
     if (onUiSync) onUiSync();
 
     try {
@@ -1087,11 +1092,14 @@ export async function startBrowserBroadcast({
         }
 
         // 3. Connect authenticated ingest WebSocket
-        const sampleRate = studioAudioState.audioCtx?.sampleRate || 44100;
+        const rawSampleRate = studioAudioState.audioCtx?.sampleRate || 44100;
+        const encodedSampleRate = (studioAudioState.broadcastBitrateKbps <= 32 && rawSampleRate >= 40000)
+            ? Math.round(rawSampleRate / 2)
+            : rawSampleRate;
         const ingestConfig = {
             ingestWsUrl: urls.ingestWsUrl,
             adminAuth,
-            sampleRate,
+            sampleRate: encodedSampleRate,
             bitrateKbps: studioAudioState.broadcastBitrateKbps,
             onTelemetry,
             onUiSync
@@ -1111,9 +1119,9 @@ export async function startBrowserBroadcast({
         studioAudioState.broadcastStatusText = 'LIVE FROM BROWSER STUDIO';
         applySoundSettingsToGraph();
 
-        const MAX_OUTAGE_QUEUE_BYTES = 16384; // ~2.7s outage cushion at 48 kbps
-        const MAX_WS_SEND_BACKLOG = 20480;    // ~3.4s TCP send cushion before trimming drift
-        const SEVERE_WS_CONGESTION = 40960;   // Recycle stalled TCP upload socket
+        const MAX_OUTAGE_QUEUE_BYTES = 65536; // ~21s outage cushion at 24 kbps
+        const MAX_WS_SEND_BACKLOG = 32768;    // ~10.9s TCP send cushion before trimming drift
+        const SEVERE_WS_CONGESTION = 65536;   // Recycle stalled TCP upload socket
         let frameAcc = [];
         let frameAccBytes = 0;
         let flushTimer = null;
@@ -1786,11 +1794,11 @@ export function evaluateStreamHealth({ isLive, isStaged, streamUrl, liveAudio, s
     }
 
     const qualityTitle = upstreamOnline
-        ? `${bitrateKbps || measuredKbps || 48} kbps ${activeStats.codec || 'MP3'}`
+        ? `${bitrateKbps || measuredKbps || 24} kbps ${activeStats.codec || 'MP3'}`
         : `${studioAudioState.broadcastBitrateKbps} kbps Ready`;
     const qualitySub = upstreamOnline
-        ? `${sampleRate ? `${(sampleRate / 1000).toFixed(1)} kHz` : '32 kHz'} • ${channels === 1 ? 'Mono (Low-BW)' : 'Stereo'} • ${activeStats.hlsReady ? 'WS + HLS' : 'WS + HTTP'}`
-        : '48 kbps Mono optimal';
+        ? `${sampleRate ? `${(sampleRate / 1000).toFixed(1)} kHz` : '24 kHz'} • ${channels === 1 ? 'Mono (Low-BW)' : 'Stereo'} • ${activeStats.hlsReady ? 'WS + HLS' : 'WS + HTTP'}`
+        : '24 kbps Mono (Low-Data optimal)';
 
     let netQualityLabel = 'Idle';
     if (upstreamOnline || hb) {

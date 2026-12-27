@@ -15,10 +15,10 @@ const DEFAULT_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzd
 
 const HTTP_BURST_BYTES = 6144;
 const WS_BURST_BYTES = 3584;
-const MAX_HTTP_BACKLOG = 98304;
-const MAX_WS_BACKLOG = 49152;
-const MAX_VIDEO_HTTP_BACKLOG = 3145728; // 3 MB per HTTP viewer cap (supports 1080p HD bursts)
-const MAX_VIDEO_WS_BACKLOG = 2097152;    // 2 MB per WS viewer cap
+const MAX_HTTP_BACKLOG = 163840;
+const MAX_WS_BACKLOG = 98304;
+const MAX_VIDEO_HTTP_BACKLOG = 5242880; // 5 MB per HTTP viewer cap (survives temporary mobile slowdowns)
+const MAX_VIDEO_WS_BACKLOG = 4194304;    // 4 MB per WS viewer cap
 const INGRESS_WINDOW_MS = 5000;
 const DROP_WINDOW_MS = 60000;
 
@@ -1062,14 +1062,14 @@ export function createBroadcastRelay({
             }
             if (explicitStop) return;
 
-            // Give 10s grace period so brief studio Wi-Fi/cellular blips don't drop listeners
+            // Give 25s grace period so brief studio Wi-Fi/cellular blips don't drop listeners
             ingestGraceTimer = setTimeout(() => {
                 ingestGraceTimer = null;
                 if (!activeIngestWs && upstreamSource === 'browser-studio') {
                     teardownUpstreamListeners('Browser Studio connection lost');
                     scheduleUpstreamConnect(1200);
                 }
-            }, 10000);
+            }, 25000);
         });
 
         ws.on('error', () => {
@@ -1251,7 +1251,7 @@ export function createBroadcastRelay({
                 if (!activeVideoIngestWs && videoUpstreamActive) {
                     teardownVideoListeners('Video Studio connection lost');
                 }
-            }, 10000);
+            }, 25000);
         });
 
         ws.on('error', () => {

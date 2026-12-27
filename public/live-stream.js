@@ -170,6 +170,12 @@ function stopRelayStandbyWatcher() {
     }
 }
 
+function isStreamOfflineInAdminSettings(settingsOverride) {
+    const s = settingsOverride || window._liveVideoSettings || {};
+    const url = (s.videoUrl || document.getElementById("stream-url-input")?.value || "").trim();
+    return Boolean(s.isLive === false || s.sourceMode === 'offline' || !url);
+}
+
 function startRelayStandbyWatcher() {
     if (relayStandbyTimer) return;
     relayStandbyTimer = setInterval(() => {
@@ -180,7 +186,7 @@ function startRelayStandbyWatcher() {
         }
         if (document.visibilityState === 'hidden') return;
         syncActiveLivestreamPlayer(false);
-    }, 6000);
+    }, 3500);
 }
 
 function showLiveStandbyScreen(options = {}) {
@@ -235,6 +241,8 @@ const liveDvrState = {
     toastTimer: null,
     uiTickTimer: null,
     controlsInitialized: false,
+    reconnecting: false,
+    reconnectReason: '',
     lastTapAt: 0,
     lastTapSide: ''
 };
@@ -328,10 +336,15 @@ function updateYtPlayerUi() {
         const nextLb = isIframe ? "flex" : "none";
         if (liveBadge.style.display !== nextLb) liveBadge.style.display = nextLb;
     }
-    const toolbarLeftGroup = document.querySelector("#player-quick-toolbar .toolbar-left-group");
-    if (toolbarLeftGroup) {
-        const nextTl = isNativePlayer ? "none" : "flex";
-        if (toolbarLeftGroup.style.display !== nextTl) toolbarLeftGroup.style.display = nextTl;
+    const viewerBadge = document.getElementById("viewer-count-tag");
+    if (viewerBadge) {
+        const nextVb = isIframe ? "flex" : "none";
+        if (viewerBadge.style.display !== nextVb) viewerBadge.style.display = nextVb;
+    }
+    const quickToolbar = document.getElementById("player-quick-toolbar");
+    if (quickToolbar) {
+        const nextQt = isNativePlayer ? "none" : "flex";
+        if (quickToolbar.style.display !== nextQt) quickToolbar.style.display = nextQt;
     }
     if (isIframe) {
         const toolbarLiveBtn = document.getElementById("btn-sync-live-toolbar");
@@ -343,10 +356,27 @@ function updateYtPlayerUi() {
     }
     if (!isNativePlayer) return;
 
+    const topTitleEl = document.getElementById("yt-top-title");
+    const mainTitleEl = document.getElementById("stream-broadcast-title");
+    if (topTitleEl && mainTitleEl && topTitleEl.textContent !== mainTitleEl.textContent) {
+        topTitleEl.textContent = mainTitleEl.textContent;
+    }
+    const topViewerEl = document.getElementById("yt-top-viewer-count");
+    const mainViewerEl = document.getElementById("live-viewer-count");
+    if (topViewerEl && mainViewerEl && topViewerEl.textContent !== mainViewerEl.textContent) {
+        topViewerEl.textContent = mainViewerEl.textContent;
+    }
+
     const range = getLiveTimelineRange(videoEl);
     const span = Math.max(4, range.end - range.start);
     const behindSec = Math.max(0, range.end - range.cur);
-    const atLive = liveDvrState.followLive && !videoEl.paused && behindSec <= 2.6;
+    const atLive = liveDvrState.followLive && !videoEl.paused && behindSec <= 3.0;
+    const msSinceWsByte = wsVideoController?.active ? (Date.now() - (wsVideoController.lastByteAt || 0)) : 0;
+    const isBufferingWait = Boolean(
+        liveDvrState.reconnecting ||
+        navigator.onLine === false ||
+        (!videoEl.paused && videoEl.readyState < 3 && (range.end - range.cur <= 0.4 || msSinceWsByte > 2500))
+    );
 
     const playBtn = document.getElementById("yt-play-btn");
     if (playBtn) {
@@ -358,14 +388,31 @@ function updateYtPlayerUi() {
     }
     const centerPlay = document.getElementById("yt-center-play-btn");
     if (centerPlay) {
-        const nextCenterDisp = (videoEl.paused && !liveDvrState.scrubbing) ? "flex" : "none";
+        const nextCenterDisp = (videoEl.paused && !liveDvrState.scrubbing && !isBufferingWait) ? "flex" : "none";
         if (centerPlay.style.display !== nextCenterDisp) centerPlay.style.display = nextCenterDisp;
     }
     const spinner = document.getElementById("yt-buffer-spinner");
+    const spinnerText = document.getElementById("yt-buffer-text");
     if (spinner) {
-        const waiting = !videoEl.paused && videoEl.readyState < 3 && range.end - range.cur <= 0.15;
-        const nextSpinDisp = waiting ? "flex" : "none";
+        const nextSpinDisp = isBufferingWait ? "flex" : "none";
         if (spinner.style.display !== nextSpinDisp) spinner.style.display = nextSpinDisp;
+    }
+    if (spinnerText) {
+        const showReason = Boolean(liveDvrState.reconnecting || navigator.onLine === false);
+        const nextTxtDisp = showReason ? "inline-block" : "none";
+        if (spinnerText.style.display !== nextTxtDisp) spinnerText.style.display = nextTxtDisp;
+        const msg = navigator.onLine === false
+            ? "No internet · Waiting to reconnect…"
+            : (liveDvrState.reconnectReason || "Reconnecting live broadcast…");
+        if (spinnerText.textContent !== msg) spinnerText.textContent = msg;
+    }
+
+    const topLiveChip = document.getElementById("yt-top-live-chip");
+    const topStatusLabel = document.getElementById("yt-top-status-label");
+    if (topLiveChip) topLiveChip.classList.toggle("is-live", atLive && !isBufferingWait);
+    if (topStatusLabel) {
+        const nextTopLbl = isBufferingWait ? "BUFFERING" : (range.isLiveStream ? (atLive ? "LIVE" : "DVR") : "VIDEO");
+        if (topStatusLabel.textContent !== nextTopLbl) topStatusLabel.textContent = nextTopLbl;
     }
 
     const muteBtn = document.getElementById("yt-mute-btn");
@@ -734,6 +781,27 @@ function initYtPlayerControls() {
 
     if (liveDvrState.uiTickTimer) clearInterval(liveDvrState.uiTickTimer);
     liveDvrState.uiTickTimer = setInterval(updateYtPlayerUi, 250);
+
+    if (!window._liveVideoNetworkHooksAttached) {
+        window._liveVideoNetworkHooksAttached = true;
+        window.addEventListener("online", () => {
+            const liveView = document.getElementById("live-view");
+            if (liveView && liveView.classList.contains("active") && !isStreamOfflineInAdminSettings()) {
+                liveDvrState.reconnecting = true;
+                liveDvrState.reconnectReason = "Network restored · Reconnecting stream…";
+                updateYtPlayerUi();
+                syncActiveLivestreamPlayer(true);
+            }
+        });
+        window.addEventListener("offline", () => {
+            const liveView = document.getElementById("live-view");
+            if (liveView && liveView.classList.contains("active") && !isStreamOfflineInAdminSettings()) {
+                liveDvrState.reconnecting = true;
+                liveDvrState.reconnectReason = "No internet · Waiting to reconnect…";
+                updateYtPlayerUi();
+            }
+        });
+    }
 }
 
 function pauseBackgroundAudioForVideo() {
@@ -929,44 +997,53 @@ function startHlsOrDirectVideo(videoElement, hlsUrl, directUrl) {
         hlsInstance = new Hls({
             enableWorker: true,
             lowLatencyMode: true,
-            liveSyncDurationCount: 1,
-            liveMaxLatencyDurationCount: 2.5,
-            maxLiveSyncPlaybackRate: 1.15,
+            liveSyncDurationCount: 2,
+            liveMaxLatencyDurationCount: 4,
+            maxLiveSyncPlaybackRate: 1.08,
             backBufferLength: 300,
-            maxBufferLength: 4,
-            maxMaxBufferLength: 10
+            maxBufferLength: 8,
+            maxMaxBufferLength: 16,
+            manifestLoadingMaxRetry: 12,
+            manifestLoadingRetryDelay: 1000,
+            fragLoadingMaxRetry: 12,
+            fragLoadingRetryDelay: 1000
         });
         hlsInstance.loadSource(targetHls);
         hlsInstance.attachMedia(videoElement);
         hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+            liveDvrState.reconnecting = false;
+            liveDvrState.reconnectReason = '';
             liveDvrState.followLive = true;
-            attemptAutoPlayVideo(videoElement, "Sanctuary Live (<2s Adaptive HLS)");
+            attemptAutoPlayVideo(videoElement, "Sanctuary Live (Adaptive Low-Data HLS)");
             updateYtPlayerUi();
         });
-        let hlsFatalNetworkCount = 0;
+        hlsInstance.on(Hls.Events.FRAG_BUFFERED, () => {
+            if (liveDvrState.reconnecting) {
+                liveDvrState.reconnecting = false;
+                liveDvrState.reconnectReason = '';
+                updateYtPlayerUi();
+            }
+        });
         hlsInstance.on(Hls.Events.ERROR, (event, data) => {
             if (!data.fatal) return;
+            if (isStreamOfflineInAdminSettings()) {
+                showLiveStandbyScreen({ watchRelay: false });
+                return;
+            }
+            liveDvrState.reconnecting = true;
+            liveDvrState.reconnectReason = navigator.onLine === false
+                ? "No internet · Waiting to reconnect…"
+                : "Weak signal · Reconnecting video stream…";
+            setVideoStatusBadge("Weak signal · Reconnecting stream...", "#facc15", "rgba(250, 204, 21, 0.12)");
+            updateYtPlayerUi();
+
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                hlsFatalNetworkCount += 1;
-                if (liveDvrState.activeParsed?.type === 'relay-video' && hlsFatalNetworkCount >= 2) {
-                    checkRelayVideoOnline(liveDvrState.activeParsed, true).then((st) => {
-                        if (!st.online) {
-                            showLiveStandbyScreen({ watchRelay: true });
-                        } else {
-                            hlsInstance?.startLoad();
-                        }
-                    });
-                    return;
-                }
-                hlsInstance?.startLoad();
+                setTimeout(() => {
+                    if (!hlsInstance || isStreamOfflineInAdminSettings()) return;
+                    hlsInstance.startLoad();
+                }, 1400);
             } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
                 hlsInstance?.recoverMediaError();
-            } else if (liveDvrState.activeParsed?.type === 'relay-video') {
-                checkRelayVideoOnline(liveDvrState.activeParsed, true).then((st) => {
-                    if (!st.online) {
-                        showLiveStandbyScreen({ watchRelay: true });
-                    }
-                });
             } else if (directUrl && directUrl !== targetHls) {
                 try { hlsInstance?.destroy(); } catch (_) {}
                 hlsInstance = null;
@@ -975,9 +1052,11 @@ function startHlsOrDirectVideo(videoElement, hlsUrl, directUrl) {
             }
         });
     } else if (canNativeHls && /\.m3u8(?:$|\?)/i.test(targetHls)) {
+        liveDvrState.reconnecting = false;
         videoElement.src = targetHls;
         videoElement.onloadedmetadata = () => attemptAutoPlayVideo(videoElement, "Sanctuary HQ Feed Active");
     } else if (directUrl) {
+        liveDvrState.reconnecting = false;
         videoElement.src = directUrl;
         attemptAutoPlayVideo(videoElement, "Sanctuary HQ Feed Active");
     }
@@ -1001,6 +1080,8 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
         liveDvrState.followLive = false;
     }
 
+    liveDvrState.reconnecting = true;
+    liveDvrState.reconnectReason = initialBackSec > 0 ? `Loading ${initialBackSec}s DVR replay…` : "Connecting to broadcast…";
     const ms = new MediaSource();
     const objectUrl = URL.createObjectURL(ms);
     const ctrl = {
@@ -1018,6 +1099,7 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
         backfillSeekDone: initialBackSec <= 0,
         expectedSnapshotCount: 0,
         appendedCount: 0,
+        lastByteAt: Date.now(),
         reconnectAttempts: 0,
         reconnectTimer: null,
         latencySyncTimer: null
@@ -1057,20 +1139,33 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
 
             const drift = end - cur;
             if (liveDvrState.followLive) {
-                // Only hard-seek when decoder ALREADY has future frames (readyState >= 3) and fell > 4.2s behind
-                if (drift > 4.2 && videoElement.readyState >= 3) {
-                    videoElement.currentTime = Math.max(start, end - 0.8);
+                // Cellular-friendly drift smoothing: catch up gradually so weak networks avoid micro-stutters
+                if (drift > 6.5 && videoElement.readyState >= 3) {
+                    videoElement.currentTime = Math.max(start, end - 1.0);
                     videoElement.playbackRate = 1.0;
-                } else if (drift > 2.2) {
-                    videoElement.playbackRate = 1.15;
-                } else if (drift > 1.35) {
-                    videoElement.playbackRate = 1.07;
-                } else if (drift <= 0.9 && videoElement.playbackRate !== 1.0) {
+                } else if (drift > 2.8) {
+                    videoElement.playbackRate = 1.12;
+                } else if (drift > 1.7) {
+                    videoElement.playbackRate = 1.06;
+                } else if (drift <= 1.1 && videoElement.playbackRate !== 1.0) {
                     videoElement.playbackRate = 1.0;
                 }
             } else if ((liveDvrState.userSpeed || 1) > 1.0 && drift <= 0.9) {
                 // Rewound viewer fast-forwarding (>1x) caught up to live edge -> auto-lock LIVE
                 window.syncToLiveEdge();
+            }
+
+            // Detect stalled upstream or mobile packet loss while live -> show circular YouTube roller & silently cycle socket
+            const idleMs = Date.now() - (ctrl.lastByteAt || 0);
+            if (idleMs > 4500 && !videoElement.paused) {
+                liveDvrState.reconnecting = true;
+                liveDvrState.reconnectReason = navigator.onLine === false
+                    ? "No internet · Waiting to reconnect…"
+                    : "Reconnecting to video stream…";
+                if (idleMs > 8500 && ctrl.ws && ctrl.ws.readyState <= 1) {
+                    ctrl.lastByteAt = Date.now();
+                    try { ctrl.ws.close(4009, 'stall-reconnect'); } catch (_) {}
+                }
             }
         } catch (_) {}
     };
@@ -1210,6 +1305,9 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
                 return;
             }
             if (ev.data instanceof ArrayBuffer) {
+                ctrl.lastByteAt = Date.now();
+                liveDvrState.reconnecting = false;
+                liveDvrState.reconnectReason = '';
                 const bytes = new Uint8Array(ev.data);
                 if (ctrl.initialBackSec <= 0 && ctrl.appendQueue.length > 48) {
                     ctrl.appendQueue.splice(0, ctrl.appendQueue.length - 24);
@@ -1228,32 +1326,29 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
             ctrl.ws = null;
             if (ev.code === 1000) return;
 
-            if (ev.code === 1013 || ev.code === 1001) {
-                checkRelayVideoOnline(parsed, true).then((st) => {
-                    if (!st.online) {
-                        showLiveStandbyScreen({ watchRelay: true });
-                        return;
-                    }
-                    ctrl.reconnectTimer = setTimeout(() => connectVideoWs(true), 600);
-                });
+            // Keep the video player mounted with YouTube roller spinner whenever Admin still has live enabled!
+            if (isStreamOfflineInAdminSettings()) {
+                liveDvrState.reconnecting = false;
+                showLiveStandbyScreen({ watchRelay: false });
                 return;
             }
 
+            liveDvrState.reconnecting = true;
+            liveDvrState.reconnectReason = navigator.onLine === false
+                ? "No internet · Waiting to reconnect…"
+                : "Reconnecting to video stream…";
+            setVideoStatusBadge("Reconnecting video signal...", "#facc15", "rgba(250, 204, 21, 0.12)");
+            updateYtPlayerUi();
+
             ctrl.reconnectAttempts += 1;
-            if (ctrl.reconnectAttempts > 4) {
-                checkRelayVideoOnline(parsed, true).then((st) => {
-                    if (!st.online) {
-                        showLiveStandbyScreen({ watchRelay: true });
-                        return;
-                    }
-                    setVideoStatusBadge("Switching to Smooth Adaptive HLS...", "#facc15", "rgba(250, 204, 21, 0.12)");
-                    stopWsMseVideoLive(videoElement);
-                    startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
-                });
+            const delayMs = ctrl.reconnectAttempts <= 1 ? 500 : (ctrl.reconnectAttempts === 2 ? 1200 : (ctrl.reconnectAttempts === 3 ? 2500 : 4000));
+
+            if (ctrl.reconnectAttempts === 5 && parsed.hlsUrl) {
+                setVideoStatusBadge("Switching to Low-Data Adaptive HLS...", "#facc15", "rgba(250, 204, 21, 0.12)");
+                stopWsMseVideoLive(videoElement);
+                startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
                 return;
             }
-            const delayMs = ctrl.reconnectAttempts === 1 ? 350 : (ctrl.reconnectAttempts === 2 ? 900 : 1700);
-            setVideoStatusBadge("Reconnecting video signal...", "#facc15", "rgba(250, 204, 21, 0.12)");
             ctrl.reconnectTimer = setTimeout(() => {
                 connectVideoWs(true);
             }, delayMs);
@@ -1390,34 +1485,36 @@ function syncActiveLivestreamPlayer(forceReload = false) {
         return;
     }
 
-    // For Browser Studio Relay streams, verify Cloud Relay is ONLINE without flashing layout while standby is already shown
+    // For Browser Studio Relay streams: NEVER bounce back to "No Live Stream" while Admin still has isLive active!
+    // Keep the player open with the YouTube roller spinner during network drops / relay reconnects.
     if (parsed.type === 'relay-video') {
         const mySeq = ++relayProbeSeq;
-        const playerVisible = Boolean(onlineContent && onlineContent.style.display !== 'none');
-        if (!activeStreamSignature && playerVisible) {
-            showLiveStandbyScreen({ watchRelay: true });
-        } else {
-            const liveView = document.getElementById("live-view");
-            if (!activeStreamSignature && liveView && liveView.classList.contains("active")) {
-                startRelayStandbyWatcher();
-            }
-        }
+        activateVerifiedLivestream(parsed, settings, forceReload);
         checkRelayVideoOnline(parsed, Boolean(forceReload)).then((status) => {
             if (mySeq !== relayProbeSeq) return;
             const latestSettings = window._liveVideoSettings || {};
-            if (latestSettings.isLive === false || latestSettings.sourceMode === 'offline') {
+            if (isStreamOfflineInAdminSettings(latestSettings)) {
+                liveDvrState.reconnecting = false;
                 if (activeStreamSignature || (onlineContent && onlineContent.style.display !== 'none')) {
                     showLiveStandbyScreen({ watchRelay: false });
                 }
                 return;
             }
             if (!status.online) {
-                if (activeStreamSignature || (onlineContent && onlineContent.style.display !== 'none')) {
-                    showLiveStandbyScreen({ watchRelay: true });
-                }
+                liveDvrState.reconnecting = true;
+                liveDvrState.reconnectReason = navigator.onLine === false
+                    ? "No internet · Waiting to reconnect…"
+                    : "Connecting to live broadcast…";
+                setVideoStatusBadge("Connecting to broadcast signal...", "#facc15", "rgba(250, 204, 21, 0.12)");
+                updateYtPlayerUi();
+                startRelayStandbyWatcher();
                 return;
             }
-            activateVerifiedLivestream(parsed, latestSettings, forceReload);
+            const wasRecovering = liveDvrState.reconnecting;
+            liveDvrState.reconnecting = false;
+            liveDvrState.reconnectReason = '';
+            stopRelayStandbyWatcher();
+            activateVerifiedLivestream(parsed, latestSettings, Boolean(forceReload || wasRecovering));
         });
         return;
     }

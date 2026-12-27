@@ -1609,8 +1609,8 @@ function renderVideoWorkspace(canvas) {
     const currentTitle = escapeHtml(consoleState.liveVideo?.title || 'Sunday Worship Service');
     const currentAnnounce = escapeHtml(consoleState.liveVideo?.announcement || '');
     const currentExternalUrl = escapeHtml(consoleState.liveVideo?.sourceMode === 'external' ? (consoleState.liveVideo?.videoUrl || '') : '');
-    const selectedPresetKey = studioVideoState.qualityPreset || 'standard';
-    const activePreset = VIDEO_QUALITY_PRESETS[selectedPresetKey] || VIDEO_QUALITY_PRESETS.standard;
+    const selectedPresetKey = studioVideoState.qualityPreset || 'compact';
+    const activePreset = VIDEO_QUALITY_PRESETS[selectedPresetKey] || VIDEO_QUALITY_PRESETS.compact;
     const estViewerHours = Math.floor((100 * 1024) / activePreset.estMbPerHrPerViewer);
 
     const buildDeviceOptions = (items, selectedId, fallbackLabel) => {
@@ -2431,9 +2431,10 @@ function buildBrowserStudioCardHtml(studioMeta = {}) {
                 <div>
                     <label class="hq-label" for="studio-audio-bitrate">Upload Bitrate</label>
                     <select id="studio-audio-bitrate" class="hq-input">
-                        <option value="32" ${studioAudioState.broadcastBitrateKbps === 32 ? 'selected' : ''}>32 kbps Mono (Ultra-Low / Weak Network)</option>
-                        <option value="48" ${studioAudioState.broadcastBitrateKbps === 48 ? 'selected' : ''}>48 kbps Mono (Best Low-Latency Balance)</option>
-                        <option value="64" ${studioAudioState.broadcastBitrateKbps === 64 ? 'selected' : ''}>64 kbps Mono (Higher Crispness)</option>
+                        <option value="16" ${studioAudioState.broadcastBitrateKbps === 16 ? 'selected' : ''}>16 kbps Mono (~7.2 MB/hr — Extreme 2G Saver)</option>
+                        <option value="24" ${studioAudioState.broadcastBitrateKbps === 24 ? 'selected' : ''}>24 kbps Mono (~10.8 MB/hr — Ultra-Low Data Default)</option>
+                        <option value="32" ${studioAudioState.broadcastBitrateKbps === 32 ? 'selected' : ''}>32 kbps Mono (~14.4 MB/hr — Balanced Voice &amp; Choir)</option>
+                        <option value="48" ${studioAudioState.broadcastBitrateKbps === 48 ? 'selected' : ''}>48 kbps Mono (~21.6 MB/hr — High Crispness)</option>
                     </select>
                 </div>
             </div>

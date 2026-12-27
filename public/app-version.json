@@ -1,8 +1,8 @@
 {
-  "versionCode": 8,
-  "versionName": "2.6",
-  "apkUrl": "https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.6",
-  "releaseNotes": "Watch Live strict standby until stream starts, HD 720p/1080p Video Studio quality, polished responsive YouTube Live player, and MP3 Broadcast Recorder.",
+  "versionCode": 9,
+  "versionName": "2.7",
+  "apkUrl": "https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.7",
+  "releaseNotes": "Ultra-low-data audio & video streaming for weak connections, sleek non-fluctuating YouTube live player, and continuous circular roller loading instead of disconnecting on network drops.",
   "mandatory": false,
-  "publishedAt": "2026-12-27T12:30:00Z"
+  "publishedAt": "2026-12-27T14:25:00Z"
 }

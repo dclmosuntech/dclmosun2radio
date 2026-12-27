@@ -910,10 +910,10 @@ function applyLiveAdaptiveRateLock(player, isWsMse) {
     const canSnapSeek = isWsMse || (engine?.mode === 'hls' && !_radioHlsInstance);
     const effectiveJitterMs = Math.min(2400, (engine?.jitterScoreMs || 150) + (engine?.stutterBoostMs || 0));
 
-    // Adaptive cushion: tight (~0.6s-1.2s) on stable connections, expands cleanly (~1.6s-2.4s) during jitter
-    const targetLowSec = Math.min(1.85, Math.max(0.55, 0.45 + effectiveJitterMs / 1600));
-    const targetIdealSec = targetLowSec + 0.55;
-    const snapCeilingSec = Math.max(4.5, targetIdealSec + 3.0);
+    // Adaptive cushion: tight (~0.7s-1.3s) on stable connections, expands cleanly (~2.2s-2.9s) during cellular jitter
+    const targetLowSec = Math.min(2.35, Math.max(0.65, 0.55 + effectiveJitterMs / 1350));
+    const targetIdealSec = targetLowSec + 0.6;
+    const snapCeilingSec = Math.max(5.5, targetIdealSec + 3.6);
 
     if (canSnapSeek) {
         if (ahead > snapCeilingSec && player.buffered && player.buffered.length > 0) {
@@ -924,14 +924,14 @@ function applyLiveAdaptiveRateLock(player, isWsMse) {
                 return;
             } catch (e) {}
         }
-        if (ahead > targetIdealSec + 1.5) {
-            setPitchPreservedRate(player, 1.06);
-        } else if (ahead > targetIdealSec + 0.65) {
-            setPitchPreservedRate(player, 1.03);
-        } else if (ahead < targetLowSec * 0.72) {
+        if (ahead > targetIdealSec + 1.8) {
+            setPitchPreservedRate(player, 1.05);
+        } else if (ahead > targetIdealSec + 0.8) {
+            setPitchPreservedRate(player, 1.02);
+        } else if (ahead < targetLowSec * 0.65) {
             setPitchPreservedRate(player, 0.96);
         } else if (ahead < targetLowSec) {
-            setPitchPreservedRate(player, 0.98);
+            setPitchPreservedRate(player, 0.985);
         } else {
             setPitchPreservedRate(player, 1.0);
         }
@@ -1165,7 +1165,7 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
                 if (!engine.hasReceivedAudio && !engine.destroyed) {
                     fallbackToHttp('WS initial frame timeout');
                 }
-            }, 4500);
+            }, 6000);
         }
 
         ws.onmessage = (event) => {
@@ -1278,14 +1278,28 @@ function startWsMseLive(player, cleanUrl, wsUrl) {
 
         applyLiveAdaptiveRateLock(player, true);
 
-        // Detect stalled silent WS TCP socket cleanly without resetting buffered playback
-        if (engine.hasReceivedAudio && (Date.now() - engine.lastByteAt) > 5000 && !engine.wsReconnectTimer) {
-            console.warn("[Live Engine] No audio bytes received for 5.0s — silently cycling WS connection without stopping playback...");
+            // Detect stalled silent WS TCP socket cleanly without resetting buffered playback
+        if (engine.hasReceivedAudio && (Date.now() - engine.lastByteAt) > 6500 && !engine.wsReconnectTimer) {
+            console.warn("[Live Engine] No audio bytes received for 6.5s — silently cycling WS connection without stopping playback...");
             engine.stutterBoostMs = Math.min(1200, (engine.stutterBoostMs || 0) + 400);
             engine.lastByteAt = Date.now();
             connectWs();
         }
     }, 450);
+
+    if (!window._liveAudioOnlineHookAttached) {
+        window._liveAudioOnlineHookAttached = true;
+        window.addEventListener('online', () => {
+            const eng = window._liveAudioEngine;
+            const gp = document.getElementById("global-radio-player");
+            if (eng && eng.active && !eng.destroyed && window.isAudioPlaying && gp?.playbackMode === 'live') {
+                if (window.playAudioStream && eng.httpUrl) {
+                    window._forceLiveReconnect = true;
+                    window.syncPlayerWithGlobalBroadcast?.(true);
+                }
+            }
+        });
+    }
 
     console.log(`[Live Engine] ⚡ Initialized WebSocket+MSE sub-second live stream: ${wsUrl}`);
 }

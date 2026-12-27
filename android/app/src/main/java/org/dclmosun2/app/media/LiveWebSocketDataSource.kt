@@ -36,15 +36,15 @@ class LiveWebSocketDataSource(
     }
 
     companion object {
-        private const val AUDIO_CONNECT_TIMEOUT_MS = 5000L
-        private const val VIDEO_CONNECT_TIMEOUT_MS = 9000L
-        private const val AUDIO_SILENCE_FAILOVER_MS = 12000L
-        private const val VIDEO_SILENCE_FAILOVER_MS = 16000L
-        private const val SILENT_CYCLE_MS = 5000L
-        private const val AUDIO_MAX_QUEUE_BYTES = 44000 // ~7.3s @ 48kbps
-        private const val AUDIO_TRIM_TARGET_BYTES = 14000 // ~2.3s @ 48kbps
-        private const val VIDEO_MAX_QUEUE_BYTES = 1_572_864 // ~1.5MB fMP4 cushion
-        private const val VIDEO_TRIM_TARGET_BYTES = 524_288 // ~512KB
+        private const val AUDIO_CONNECT_TIMEOUT_MS = 7000L
+        private const val VIDEO_CONNECT_TIMEOUT_MS = 12000L
+        private const val AUDIO_SILENCE_FAILOVER_MS = 22000L
+        private const val VIDEO_SILENCE_FAILOVER_MS = 26000L
+        private const val SILENT_CYCLE_MS = 6500L
+        private const val AUDIO_MAX_QUEUE_BYTES = 64000 // ~21s @ 24kbps
+        private const val AUDIO_TRIM_TARGET_BYTES = 20000 // ~6.6s @ 24kbps
+        private const val VIDEO_MAX_QUEUE_BYTES = 2_097_152 // ~2MB fMP4 cushion
+        private const val VIDEO_TRIM_TARGET_BYTES = 655_360 // ~640KB
     }
 
     private val chunks = LinkedBlockingDeque<ByteArray>()
