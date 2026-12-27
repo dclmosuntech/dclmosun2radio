@@ -162,6 +162,7 @@ export function createBroadcastRelay({
             upstreamDrops: videoDrops,
             totalBytesIn: videoTotalBytesIn,
             hlsReady: videoFramer.isHlsReady(),
+            dvrAvailableSec: Number((videoFramer?.getDvrDurationSec?.() || 0).toFixed(1)),
             health,
             healthReason,
         };
@@ -261,8 +262,8 @@ export function createBroadcastRelay({
         videoMimeType = mime;
         videoContentType = isWebm ? 'video/webm' : 'video/mp4';
         videoFramer = isWebm
-            ? new WebmClusterFramer({ maxRetained: 4 })
-            : new Fmp4VideoFramer({ maxRetained: 6, playlistWindow: 4 });
+            ? new WebmClusterFramer({ maxRetained: 240, maxRetainedBytes: 12 * 1024 * 1024 })
+            : new Fmp4VideoFramer({ maxRetained: 300, maxRetainedBytes: 12 * 1024 * 1024, playlistWindow: 6 });
         videoUpstreamActive = true;
         videoHostLabel = hostLabel || 'Browser Video Studio';
         videoStartedAt = Date.now();
@@ -1092,7 +1093,17 @@ export function createBroadcastRelay({
 
         const reqUrl = new URL(request.url || '/', 'http://127.0.0.1');
         const resumeSession = reqUrl.searchParams.get('resumeSession') || '';
+        const backSec = Math.max(0, Math.min(180, Number(reqUrl.searchParams.get('backSec')) || 0));
         const currentSessionId = videoFramer?.sessionId || '';
+        const dvrAvailableSec = Number((videoFramer?.getDvrDurationSec?.() || 0).toFixed(1));
+        const shouldUseResume = Boolean(
+            backSec <= 0 &&
+            resumeSession &&
+            currentSessionId &&
+            resumeSession === currentSessionId &&
+            (videoFramer.initSegment || videoFramer.fragments?.length)
+        );
+        const snapshot = shouldUseResume ? [] : videoFramer.getJoinSnapshot(backSec);
 
         try {
             ws.send(JSON.stringify({
@@ -1103,17 +1114,26 @@ export function createBroadcastRelay({
                 width: videoMeta.width,
                 height: videoMeta.height,
                 bitrateKbps: videoMeta.videoKbps,
+                dvrAvailableSec,
+                appliedBackSec: backSec,
+                snapshotCount: snapshot.length,
             }));
         } catch (_) {}
 
-        if (resumeSession && currentSessionId && resumeSession === currentSessionId && (videoFramer.initSegment || videoFramer.fragments?.length)) {
+        if (shouldUseResume) {
             videoWsListeners.add(ws);
         } else {
-            const snapshot = videoFramer.getJoinSnapshot();
             if (snapshot.length > 0) {
                 let ok = true;
                 for (const piece of snapshot) {
-                    if (!sendVideoBufferToWs(ws, piece)) {
+                    if (backSec > 0) {
+                        try {
+                            ws.send(piece, { binary: true, compress: false });
+                        } catch (_) {
+                            ok = false;
+                            break;
+                        }
+                    } else if (!sendVideoBufferToWs(ws, piece)) {
                         ok = false;
                         break;
                     }

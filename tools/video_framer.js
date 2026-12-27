@@ -11,8 +11,9 @@ const WEBM_CLUSTER_ID = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
 
 export class Fmp4VideoFramer {
     constructor(options = {}) {
-        this.maxRetained = options.maxRetained || 6;
-        this.playlistWindow = options.playlistWindow || 4;
+        this.maxRetained = options.maxRetained || 300;
+        this.maxRetainedBytes = options.maxRetainedBytes || 12 * 1024 * 1024;
+        this.playlistWindow = options.playlistWindow || 6;
         this.reset();
     }
 
@@ -23,6 +24,7 @@ export class Fmp4VideoFramer {
         this.initSegment = null;
         this.pendingMoof = null;
         this.fragments = []; // [{ seq, durationSec, bytes }]
+        this.retainedBytes = 0;
         this.nextSeq = 1;
         this.lastFragAt = 0;
     }
@@ -74,7 +76,7 @@ export class Fmp4VideoFramer {
                 this.pendingMoof = null;
 
                 const now = Date.now();
-                const deltaSec = this.lastFragAt ? Math.min(3.5, Math.max(0.4, (now - this.lastFragAt) / 1000)) : 1.0;
+                const deltaSec = this.lastFragAt ? Math.min(3.5, Math.max(0.25, (now - this.lastFragAt) / 1000)) : 0.4;
                 this.lastFragAt = now;
 
                 const entry = {
@@ -83,8 +85,13 @@ export class Fmp4VideoFramer {
                     bytes: fragBytes,
                 };
                 this.fragments.push(entry);
-                while (this.fragments.length > this.maxRetained) {
-                    this.fragments.shift();
+                this.retainedBytes += fragBytes.length;
+                while (
+                    this.fragments.length > 1 &&
+                    (this.fragments.length > this.maxRetained || this.retainedBytes > this.maxRetainedBytes)
+                ) {
+                    const dropped = this.fragments.shift();
+                    this.retainedBytes -= dropped.bytes.length;
                 }
                 emittedFragments.push(entry.bytes);
             }
@@ -94,10 +101,28 @@ export class Fmp4VideoFramer {
         return { newlyReadyInit, fragments: emittedFragments };
     }
 
-    getJoinSnapshot() {
+    getDvrDurationSec() {
+        let total = 0;
+        for (const f of this.fragments) total += f.durationSec || 0.35;
+        return total;
+    }
+
+    getJoinSnapshot(backSec = 0) {
         if (!this.initSegment) return [];
         const list = [this.initSegment];
-        // Replay only the single most recent complete [moof+mdat] fragment for ultra-low ~0.5-1s join latency
+        if (backSec > 0 && this.fragments.length > 1) {
+            let acc = 0;
+            const picked = [];
+            for (let i = this.fragments.length - 1; i >= 0; i--) {
+                const frag = this.fragments[i];
+                picked.unshift(frag.bytes);
+                acc += frag.durationSec || 0.35;
+                if (acc >= backSec + 1.0) break;
+            }
+            for (const b of picked) list.push(b);
+            return list;
+        }
+        // Replay only the single most recent complete [moof+mdat] fragment for ultra-low <0.5s live join latency
         const recent = this.fragments.slice(-1);
         for (const f of recent) list.push(f.bytes);
         return list;
@@ -144,7 +169,8 @@ export class Fmp4VideoFramer {
 
 export class WebmClusterFramer {
     constructor(options = {}) {
-        this.maxRetained = options.maxRetained || 4;
+        this.maxRetained = options.maxRetained || 240;
+        this.maxRetainedBytes = options.maxRetainedBytes || 12 * 1024 * 1024;
         this.reset();
     }
 
@@ -152,7 +178,9 @@ export class WebmClusterFramer {
         this.sessionId = Math.random().toString(36).slice(2, 8);
         this.pending = Buffer.alloc(0);
         this.initSegment = null;
-        this.recentClusters = [];
+        this.recentClusters = []; // [{ durationSec, bytes }]
+        this.retainedBytes = 0;
+        this.lastClusterAt = 0;
     }
 
     push(chunk) {
@@ -165,10 +193,7 @@ export class WebmClusterFramer {
         while (true) {
             const firstIdx = this.pending.indexOf(WEBM_CLUSTER_ID);
             if (firstIdx === -1) {
-                // Haven't hit any cluster yet; keep accumulating EBML header safely up to 256 KB
-                if (this.initSegment) {
-                    // Already past init, emit tail? No, buffer belongs to ongoing cluster
-                } else if (this.pending.length > 262144) {
+                if (!this.initSegment && this.pending.length > 262144) {
                     this.pending = Buffer.from(this.pending.subarray(this.pending.length - 65536));
                 }
                 break;
@@ -190,9 +215,18 @@ export class WebmClusterFramer {
             const clusterBuf = Buffer.from(this.pending.subarray(firstIdx, nextIdx));
             this.pending = Buffer.from(this.pending.subarray(nextIdx));
 
-            this.recentClusters.push(clusterBuf);
-            while (this.recentClusters.length > this.maxRetained) {
-                this.recentClusters.shift();
+            const now = Date.now();
+            const deltaSec = this.lastClusterAt ? Math.min(3.5, Math.max(0.25, (now - this.lastClusterAt) / 1000)) : 0.4;
+            this.lastClusterAt = now;
+
+            this.recentClusters.push({ durationSec: Number(deltaSec.toFixed(3)), bytes: clusterBuf });
+            this.retainedBytes += clusterBuf.length;
+            while (
+                this.recentClusters.length > 1 &&
+                (this.recentClusters.length > this.maxRetained || this.retainedBytes > this.maxRetainedBytes)
+            ) {
+                const dropped = this.recentClusters.shift();
+                this.retainedBytes -= dropped.bytes.length;
             }
             clusters.push(clusterBuf);
         }
@@ -201,11 +235,29 @@ export class WebmClusterFramer {
         return { newlyReadyInit, fragments: clusters };
     }
 
-    getJoinSnapshot() {
+    getDvrDurationSec() {
+        let total = 0;
+        for (const c of this.recentClusters) total += c.durationSec || 0.35;
+        return total;
+    }
+
+    getJoinSnapshot(backSec = 0) {
         if (!this.initSegment) return [];
         const list = [this.initSegment];
-        const recent = this.recentClusters.slice(-2);
-        for (const c of recent) list.push(c);
+        if (backSec > 0 && this.recentClusters.length > 1) {
+            let acc = 0;
+            const picked = [];
+            for (let i = this.recentClusters.length - 1; i >= 0; i--) {
+                const c = this.recentClusters[i];
+                picked.unshift(c.bytes);
+                acc += c.durationSec || 0.35;
+                if (acc >= backSec + 1.0) break;
+            }
+            for (const b of picked) list.push(b);
+            return list;
+        }
+        const recent = this.recentClusters.slice(-1);
+        for (const c of recent) list.push(c.bytes);
         return list;
     }
 

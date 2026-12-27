@@ -8,7 +8,7 @@
     <link rel="shortcut icon" type="image/png" href="/dclm%20logo.png">
     <link rel="apple-touch-icon" href="/dclm%20logo.png">
     <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css">
-    <link rel="stylesheet" href="/style.css?v=20261227_v27_vmix_audio">
+    <link rel="stylesheet" href="/style.css?v=20261227_v28_yt_dvr">
 </head>
 <body>
 
@@ -417,7 +417,7 @@
                     
                     <div class="video-player-wrapper" id="video-player-wrapper">
                         <!-- Native / HLS Video Element -->
-                        <video id="live-video-player" controls poster="https://images.unsplash.com/photo-1515162305285-0293e4767cc2?w=800&auto=format&fit=crop" playsinline>
+                        <video id="live-video-player" poster="https://images.unsplash.com/photo-1515162305285-0293e4767cc2?w=800&auto=format&fit=crop" playsinline>
                             <source id="video-stream-source" src="" type="application/x-mpegURL">
                             Your device configuration does not support inline HLS video playback.
                         </video>
@@ -425,6 +425,53 @@
                         <!-- Universal Embedded iFrame for YouTube / Facebook / Web Streams -->
                         <div id="live-iframe-wrapper" class="live-iframe-wrapper" style="display: none; width: 100%; height: 100%; position: absolute; top: 0; left: 0; z-index: 2;">
                             <iframe id="live-embed-iframe" src="" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen style="width: 100%; height: 100%; border: none;"></iframe>
+                        </div>
+
+                        <!-- YouTube-Standard Live Player Overlay & DVR Controls -->
+                        <div id="yt-player-overlay" class="yt-player-overlay yt-controls-visible">
+                            <div id="yt-stage-hitarea" class="yt-stage-hitarea">
+                                <div id="yt-seek-feedback-left" class="yt-seek-toast left"><i class="fa-solid fa-rotate-left"></i> <span>10s</span></div>
+                                <button type="button" id="yt-center-play-btn" class="yt-center-play-btn" style="display:none;" aria-label="Play Broadcast"><i class="fa-solid fa-play"></i></button>
+                                <div id="yt-buffer-spinner" class="yt-buffer-spinner" style="display:none;"><i class="fa-solid fa-spinner fa-spin"></i></div>
+                                <div id="yt-seek-feedback-right" class="yt-seek-toast right"><span>10s</span> <i class="fa-solid fa-rotate-right"></i></div>
+                            </div>
+
+                            <div id="yt-controls-bar" class="yt-controls-bar">
+                                <div id="yt-seekbar-wrap" class="yt-seekbar-wrap" role="slider" aria-label="Live DVR timeline" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" tabindex="0">
+                                    <div id="yt-seek-tooltip" class="yt-seek-tooltip" style="display:none;">LIVE</div>
+                                    <div class="yt-seekbar-track">
+                                        <div id="yt-seekbar-buffered" class="yt-seekbar-buffered" style="width:100%;"></div>
+                                        <div id="yt-seekbar-progress" class="yt-seekbar-progress" style="width:100%;"></div>
+                                        <div id="yt-seekbar-thumb" class="yt-seekbar-thumb" style="left:100%;"></div>
+                                    </div>
+                                </div>
+
+                                <div class="yt-controls-row">
+                                    <div class="yt-controls-left">
+                                        <button type="button" id="yt-play-btn" class="yt-ctrl-btn" title="Play / Pause (K)"><i class="fa-solid fa-pause"></i></button>
+                                        <button type="button" id="yt-back10-btn" class="yt-ctrl-btn yt-skip-btn" title="Go Back 10 Seconds (J)"><i class="fa-solid fa-rotate-left"></i><span>10</span></button>
+                                        <button type="button" id="yt-fwd10-btn" class="yt-ctrl-btn yt-skip-btn" title="Forward 10 Seconds (L)"><i class="fa-solid fa-rotate-right"></i><span>10</span></button>
+
+                                        <div class="yt-volume-group">
+                                            <button type="button" id="yt-mute-btn" class="yt-ctrl-btn" title="Mute / Unmute (M)"><i class="fa-solid fa-volume-high"></i></button>
+                                            <input type="range" id="yt-volume-slider" class="yt-volume-slider" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+                                        </div>
+
+                                        <button type="button" id="yt-live-sync-btn" class="yt-live-pill is-live" title="Sync to Real-Time Live Edge">
+                                            <span class="yt-live-dot"></span>
+                                            <span id="yt-live-pill-text">LIVE</span>
+                                        </button>
+                                        <span id="yt-time-readout" class="yt-time-readout">LIVE</span>
+                                    </div>
+
+                                    <div class="yt-controls-right">
+                                        <button type="button" id="yt-speed-btn" class="yt-ctrl-btn yt-speed-pill" title="Playback Speed">1x</button>
+                                        <button type="button" id="yt-pip-btn" class="yt-ctrl-btn" onclick="window.toggleVideoPiP()" title="Mini Player / PiP (I)"><i class="fa-regular fa-clone"></i></button>
+                                        <button type="button" id="yt-theater-btn" class="yt-ctrl-btn yt-hide-mobile" onclick="window.toggleTheaterMode()" title="Theater Mode (T)"><i class="fa-solid fa-tv"></i></button>
+                                        <button type="button" id="yt-fs-btn" class="yt-ctrl-btn" onclick="window.toggleVideoFullscreen()" title="Full Screen (F)"><i class="fa-solid fa-expand"></i></button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Floating Praise & Emoji Reactions Canvas on Video Frame -->
@@ -436,7 +483,7 @@
                             <i class="fa-solid fa-users"></i> <span id="live-viewer-count">0</span> watching
                         </div>
 
-                        <button type="button" id="video-overlay-fs-btn" class="video-fs-overlay-btn" onclick="window.toggleVideoFullscreen()" title="Enlarge / Full Screen">
+                        <button type="button" id="video-overlay-fs-btn" class="video-fs-overlay-btn" style="display:none;" onclick="window.toggleVideoFullscreen()" title="Enlarge / Full Screen">
                             <i class="fa-solid fa-expand"></i> <span>Full Screen</span>
                         </button>
 
@@ -445,7 +492,7 @@
                         </button>
                     </div>
 
-                    <!-- Video Controls Toolbar (Theater, PiP, Reload, Fullscreen) -->
+                    <!-- Video Controls Toolbar (Theater, PiP, Sync Live, Reload, Fullscreen) -->
                     <div class="player-quick-toolbar" id="player-quick-toolbar">
                         <div class="toolbar-left-group">
                             <button type="button" class="toolbar-tool-btn" id="btn-theater-mode" onclick="window.toggleTheaterMode()" title="Theater / Cinema Mode">
@@ -456,6 +503,9 @@
                             </button>
                         </div>
                         <div class="toolbar-right-group">
+                            <button type="button" class="toolbar-tool-btn" id="btn-sync-live-toolbar" onclick="window.syncToLiveEdge()" title="Jump Back to Real-Time Live">
+                                <i class="fa-solid fa-circle" style="color:#ef4444;font-size:8px;"></i> <span>Sync to Live</span>
+                            </button>
                             <button type="button" class="toolbar-tool-btn" onclick="window.syncActiveLivestreamPlayer(true)" title="Reload Stream">
                                 <i class="fa-solid fa-arrows-rotate"></i> <span>Reload</span>
                             </button>
@@ -2025,7 +2075,7 @@
     <script src="/bible-reader.js?v=20261226_v24_fast_radio" defer></script>
     <script src="/hymns.js?v=20261226_v24_fast_radio" defer></script>
     <script src="/vendor/hls.min.js" defer></script>
-    <script src="/live-stream.js?v=20261227_v27_vmix_audio" defer></script>
+    <script src="/live-stream.js?v=20261227_v28_yt_dvr" defer></script>
 
     <!-- Phone Number Country Code Select and Dynamic Validation Engine -->
     <script>

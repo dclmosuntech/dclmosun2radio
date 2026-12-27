@@ -21,7 +21,7 @@ export const VIDEO_QUALITY_PRESETS = {
         label: '360p Low-Bandwidth (~400 kbps — Smooth 3G/4G & Max Render Free Hours)',
         width: 640,
         height: 360,
-        frameRate: 18,
+        frameRate: 24,
         videoBps: 400000,
         audioBps: 32000,
         estMbPerHrPerViewer: 194
@@ -715,10 +715,19 @@ export async function startBrowserVideoBroadcast({
             recorder = new MediaRecorder(stream, {
                 mimeType,
                 videoBitsPerSecond: preset.videoBps,
-                audioBitsPerSecond: preset.audioBps
+                audioBitsPerSecond: preset.audioBps,
+                videoKeyFrameIntervalDuration: 400
             });
         } catch (_) {
-            recorder = new MediaRecorder(stream, { mimeType });
+            try {
+                recorder = new MediaRecorder(stream, {
+                    mimeType,
+                    videoBitsPerSecond: preset.videoBps,
+                    audioBitsPerSecond: preset.audioBps
+                });
+            } catch (_) {
+                recorder = new MediaRecorder(stream, { mimeType });
+            }
         }
         studioVideoState.mediaRecorder = recorder;
 
@@ -751,7 +760,7 @@ export async function startBrowserVideoBroadcast({
             }
         };
 
-        recorder.start(500);
+        recorder.start(400);
         if (onUiSync) onUiSync();
         return { ...urls, mimeType };
     } catch (err) {

@@ -750,9 +750,9 @@ body {
 
 .video-unmute-overlay-btn {
     position: absolute;
-    bottom: 12px;
-    right: 12px;
-    z-index: 14;
+    bottom: 66px;
+    right: 14px;
+    z-index: 18;
     display: inline-flex;
     align-items: center;
     gap: 7px;
@@ -771,6 +771,331 @@ body {
 .video-unmute-overlay-btn:hover {
     background: #fbbf24;
     transform: translateY(-1px);
+}
+
+/* ==========================================================================
+   YOUTUBE-STANDARD INTERACTIVE LIVE VIDEO PLAYER OVERLAY & DVR SEEKBAR
+   ========================================================================== */
+.yt-player-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.yt-stage-hitarea {
+    flex: 1;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.yt-center-play-btn {
+    width: 62px;
+    height: 62px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1.5px solid rgba(255, 255, 255, 0.25);
+    color: #ffffff;
+    font-size: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-left: 3px;
+    cursor: pointer;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(8px);
+    transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.yt-center-play-btn:hover {
+    background: #ff0033;
+    border-color: #ff4d6d;
+    transform: scale(1.06);
+}
+
+.yt-buffer-spinner {
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    background: rgba(6, 15, 29, 0.72);
+    color: #ffffff;
+    font-size: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.yt-seek-toast {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%) scale(0.9);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 14px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 800;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.yt-seek-toast.left { left: 16%; }
+.yt-seek-toast.right { right: 16%; }
+.yt-seek-toast.active {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+}
+
+.yt-controls-bar {
+    pointer-events: auto;
+    padding: 22px 12px 9px;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.62) 45%, rgba(0, 0, 0, 0.9) 100%);
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.yt-player-overlay.yt-controls-visible .yt-controls-bar,
+.video-player-wrapper:hover .yt-player-overlay .yt-controls-bar {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.yt-seekbar-wrap {
+    position: relative;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+    margin-bottom: 2px;
+}
+
+.yt-seekbar-track {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.26);
+    transition: height 0.12s ease;
+}
+
+.yt-seekbar-wrap:hover .yt-seekbar-track,
+.yt-seekbar-wrap.scrubbing .yt-seekbar-track {
+    height: 6px;
+}
+
+.yt-seekbar-buffered {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.45);
+}
+
+.yt-seekbar-progress {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    background: #ff0033;
+}
+
+.yt-seekbar-thumb {
+    position: absolute;
+    top: 50%;
+    width: 13px;
+    height: 13px;
+    border-radius: 999px;
+    background: #ff0033;
+    border: 2px solid #ffffff;
+    transform: translate(-50%, -50%) scale(0.85);
+    transition: transform 0.12s ease;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.yt-seekbar-wrap:hover .yt-seekbar-thumb,
+.yt-seekbar-wrap.scrubbing .yt-seekbar-thumb {
+    transform: translate(-50%, -50%) scale(1.15);
+}
+
+.yt-seek-tooltip {
+    position: absolute;
+    bottom: 18px;
+    transform: translateX(-50%);
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: rgba(15, 23, 42, 0.94);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    pointer-events: none;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.yt-controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.yt-controls-left,
+.yt-controls-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.yt-ctrl-btn {
+    background: transparent;
+    border: none;
+    color: #f8fafc;
+    height: 32px;
+    min-width: 30px;
+    padding: 0 6px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 14px;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.yt-ctrl-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+}
+
+.yt-skip-btn {
+    font-size: 12px;
+    font-weight: 800;
+}
+
+.yt-skip-btn span {
+    font-size: 10px;
+}
+
+.yt-volume-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.yt-volume-slider {
+    width: 0;
+    opacity: 0;
+    accent-color: #ffffff;
+    cursor: pointer;
+    transition: width 0.18s ease, opacity 0.18s ease;
+    height: 4px;
+}
+
+.yt-volume-group:hover .yt-volume-slider,
+.yt-volume-group:focus-within .yt-volume-slider {
+    width: 56px;
+    opacity: 1;
+    margin-right: 4px;
+}
+
+.yt-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(15, 23, 42, 0.72);
+    color: #e2e8f0;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.yt-live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #94a3b8;
+    flex-shrink: 0;
+}
+
+.yt-live-pill.is-live .yt-live-dot {
+    background: #ff0033;
+    box-shadow: 0 0 8px #ff0033;
+}
+
+.yt-live-pill:not(.is-live) {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.45);
+    color: #ffffff;
+}
+
+.yt-live-pill:not(.is-live):hover {
+    background: #ff0033;
+    border-color: #ff4d6d;
+}
+
+.yt-time-readout {
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    margin-left: 2px;
+    white-space: nowrap;
+}
+
+.yt-speed-pill {
+    font-size: 11px;
+    font-weight: 800;
+    background: rgba(255, 255, 255, 0.1);
+    padding: 0 8px;
+}
+
+@media (max-width: 520px) {
+    .yt-controls-bar {
+        padding: 16px 8px 6px;
+    }
+    .yt-ctrl-btn {
+        min-width: 24px;
+        height: 28px;
+        padding: 0 3px;
+        font-size: 12px;
+    }
+    .yt-live-pill {
+        font-size: 9.5px;
+        padding: 3px 7px;
+        gap: 4px;
+    }
+    .yt-hide-mobile,
+    .yt-volume-slider {
+        display: none !important;
+    }
+    .yt-time-readout {
+        display: none;
+    }
 }
 
 .video-player-wrapper:fullscreen,

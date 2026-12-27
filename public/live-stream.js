@@ -12,12 +12,17 @@ const liveStreamState = {
 
 // Global Boot Trigger Hooks
 document.addEventListener("DOMContentLoaded", () => {
+    initYtPlayerControls();
     const player = document.getElementById("live-video-player");
     if (player && !player.dataset.unmuteListenerAttached) {
         player.dataset.unmuteListenerAttached = "1";
-        player.addEventListener("volumechange", () => syncUnmuteOverlayState(player));
-        player.addEventListener("play", () => syncUnmuteOverlayState(player));
-        player.addEventListener("pause", () => syncUnmuteOverlayState(player));
+        player.addEventListener("volumechange", () => { syncUnmuteOverlayState(player); updateYtPlayerUi(); });
+        player.addEventListener("play", () => { syncUnmuteOverlayState(player); wakeYtControls(); updateYtPlayerUi(); });
+        player.addEventListener("pause", () => { syncUnmuteOverlayState(player); wakeYtControls(true); updateYtPlayerUi(); });
+        player.addEventListener("waiting", () => updateYtPlayerUi());
+        player.addEventListener("playing", () => updateYtPlayerUi());
+        player.addEventListener("timeupdate", () => updateYtPlayerUi());
+        player.addEventListener("ratechange", () => updateYtPlayerUi());
     }
     // Check if we are currently active on the live view tab
     const liveView = document.getElementById("live-view");
@@ -108,6 +113,487 @@ function deactivateLiveViewSystems() {
 let hlsInstance = null;
 let wsVideoController = null;
 let activeStreamSignature = '';
+
+const liveDvrState = {
+    followLive: true,
+    userSpeed: 1.0,
+    scrubbing: false,
+    scrubRatio: 1.0,
+    serverDvrSec: 0,
+    activeParsed: null,
+    controlsTimer: null,
+    toastTimer: null,
+    uiTickTimer: null,
+    controlsInitialized: false,
+    lastTapAt: 0,
+    lastTapSide: ''
+};
+
+function formatDvrOffset(sec) {
+    const s = Math.max(0, Math.round(sec || 0));
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `-${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+function getLiveTimelineRange(videoElement) {
+    if (!videoElement) return { start: 0, bufStart: 0, end: 0, cur: 0, isLiveStream: true };
+
+    if (wsVideoController && wsVideoController.active && wsVideoController.sb && wsVideoController.sb.buffered?.length > 0) {
+        const buf = wsVideoController.sb.buffered;
+        const bufStart = buf.start(0);
+        const end = buf.end(buf.length - 1);
+        const localSpan = Math.max(0, end - bufStart);
+        const serverSpan = Math.max(localSpan, liveDvrState.serverDvrSec || 0);
+        const virtualStart = Math.min(bufStart, end - serverSpan);
+        const cur = Math.min(end, Math.max(bufStart, videoElement.currentTime || 0));
+        return { start: virtualStart, bufStart, end, cur, isLiveStream: true };
+    }
+
+    if (videoElement.seekable && videoElement.seekable.length > 0) {
+        const bufStart = videoElement.seekable.start(0);
+        const end = videoElement.seekable.end(videoElement.seekable.length - 1);
+        const cur = Math.min(end, Math.max(bufStart, videoElement.currentTime || 0));
+        const isLive = liveDvrState.activeParsed?.type !== 'video';
+        return { start: bufStart, bufStart, end, cur, isLiveStream: isLive };
+    }
+
+    const dur = Number.isFinite(videoElement.duration) ? videoElement.duration : 0;
+    return {
+        start: 0,
+        bufStart: 0,
+        end: dur,
+        cur: Math.min(dur, Math.max(0, videoElement.currentTime || 0)),
+        isLiveStream: liveDvrState.activeParsed?.type !== 'video'
+    };
+}
+
+function wakeYtControls(keepPersistent = false) {
+    const overlay = document.getElementById("yt-player-overlay");
+    if (!overlay) return;
+    overlay.classList.add("yt-controls-visible");
+    if (liveDvrState.controlsTimer) {
+        clearTimeout(liveDvrState.controlsTimer);
+        liveDvrState.controlsTimer = null;
+    }
+    const videoEl = document.getElementById("live-video-player");
+    if (!keepPersistent && !liveDvrState.scrubbing && videoEl && !videoEl.paused) {
+        liveDvrState.controlsTimer = setTimeout(() => {
+            const v = document.getElementById("live-video-player");
+            if (v && !v.paused && !liveDvrState.scrubbing) {
+                overlay.classList.remove("yt-controls-visible");
+            }
+        }, 3200);
+    }
+}
+
+function triggerSeekToast(side, text) {
+    const el = document.getElementById(side === 'left' ? "yt-seek-feedback-left" : "yt-seek-feedback-right");
+    if (!el) return;
+    const span = el.querySelector('span');
+    if (span) span.textContent = text;
+    el.classList.add("active");
+    if (liveDvrState.toastTimer) clearTimeout(liveDvrState.toastTimer);
+    liveDvrState.toastTimer = setTimeout(() => {
+        el.classList.remove("active");
+    }, 520);
+}
+
+function updateYtPlayerUi() {
+    const videoEl = document.getElementById("live-video-player");
+    const overlay = document.getElementById("yt-player-overlay");
+    const fsOverlayBtn = document.getElementById("video-overlay-fs-btn");
+    const iframeWrap = document.getElementById("live-iframe-wrapper");
+    const isIframe = iframeWrap && iframeWrap.style.display !== 'none';
+
+    if (overlay) {
+        overlay.style.display = (!isIframe && videoEl && videoEl.style.display !== 'none') ? "flex" : "none";
+    }
+    if (fsOverlayBtn) {
+        fsOverlayBtn.style.display = isIframe ? "inline-flex" : "none";
+    }
+    if (isIframe) {
+        const toolbarLiveBtn = document.getElementById("btn-sync-live-toolbar");
+        if (toolbarLiveBtn) {
+            toolbarLiveBtn.classList.remove("active");
+            const spanEl = toolbarLiveBtn.querySelector("span");
+            if (spanEl) spanEl.textContent = "Sync to Live";
+        }
+    }
+    if (!videoEl || isIframe || videoEl.style.display === 'none') return;
+
+    const range = getLiveTimelineRange(videoEl);
+    const span = Math.max(4, range.end - range.start);
+    const behindSec = Math.max(0, range.end - range.cur);
+    const atLive = liveDvrState.followLive && !videoEl.paused && behindSec <= 2.2;
+
+    const playBtn = document.getElementById("yt-play-btn");
+    if (playBtn) {
+        playBtn.innerHTML = videoEl.paused ? '<i class="fa-solid fa-play"></i>' : '<i class="fa-solid fa-pause"></i>';
+    }
+    const centerPlay = document.getElementById("yt-center-play-btn");
+    if (centerPlay) {
+        centerPlay.style.display = (videoEl.paused && !liveDvrState.scrubbing) ? "flex" : "none";
+    }
+    const spinner = document.getElementById("yt-buffer-spinner");
+    if (spinner) {
+        const waiting = !videoEl.paused && videoEl.readyState < 3 && range.end - range.cur <= 0.1;
+        spinner.style.display = waiting ? "flex" : "none";
+    }
+
+    const muteBtn = document.getElementById("yt-mute-btn");
+    const volSlider = document.getElementById("yt-volume-slider");
+    const effVol = videoEl.muted ? 0 : videoEl.volume;
+    if (muteBtn) {
+        muteBtn.innerHTML = effVol === 0
+            ? '<i class="fa-solid fa-volume-xmark"></i>'
+            : (effVol < 0.5 ? '<i class="fa-solid fa-volume-low"></i>' : '<i class="fa-solid fa-volume-high"></i>');
+    }
+    if (volSlider && document.activeElement !== volSlider) {
+        volSlider.value = String(effVol);
+    }
+
+    const livePill = document.getElementById("yt-live-sync-btn");
+    const liveText = document.getElementById("yt-live-pill-text");
+    const readout = document.getElementById("yt-time-readout");
+    const toolbarLiveBtn = document.getElementById("btn-sync-live-toolbar");
+    if (range.isLiveStream) {
+        if (livePill) livePill.classList.toggle("is-live", atLive);
+        if (liveText) liveText.textContent = atLive ? "LIVE" : `GO LIVE (${formatDvrOffset(behindSec)})`;
+        if (readout) readout.textContent = atLive ? "LIVE" : `${formatDvrOffset(behindSec)} behind`;
+        if (toolbarLiveBtn) {
+            toolbarLiveBtn.classList.toggle("active", !atLive);
+            const spanEl = toolbarLiveBtn.querySelector("span");
+            if (spanEl) spanEl.textContent = atLive ? "Live Synced" : `Go Live (${formatDvrOffset(behindSec)})`;
+        }
+    } else {
+        if (livePill) livePill.classList.remove("is-live");
+        if (liveText) liveText.textContent = "VIDEO";
+        if (readout) readout.textContent = `${Math.floor(range.cur)}s / ${Math.floor(range.end)}s`;
+    }
+
+    const speedBtn = document.getElementById("yt-speed-btn");
+    if (speedBtn) {
+        const shownSpeed = atLive ? 1 : (liveDvrState.userSpeed || videoEl.playbackRate || 1);
+        speedBtn.textContent = `${Number(shownSpeed.toFixed(2))}x`;
+    }
+
+    const progressEl = document.getElementById("yt-seekbar-progress");
+    const bufferedEl = document.getElementById("yt-seekbar-buffered");
+    const thumbEl = document.getElementById("yt-seekbar-thumb");
+    const pct = liveDvrState.scrubbing
+        ? Math.max(0, Math.min(100, liveDvrState.scrubRatio * 100))
+        : (atLive ? 100 : Math.max(0, Math.min(100, ((range.cur - range.start) / span) * 100)));
+    if (progressEl) progressEl.style.width = `${pct.toFixed(2)}%`;
+    if (bufferedEl) bufferedEl.style.width = '100%';
+    if (thumbEl) thumbEl.style.left = `${pct.toFixed(2)}%`;
+}
+
+window.syncToLiveEdge = function() {
+    const videoEl = document.getElementById("live-video-player");
+    const iframeWrap = document.getElementById("live-iframe-wrapper");
+    const iframeEl = document.getElementById("live-embed-iframe");
+    if (iframeWrap && iframeWrap.style.display !== 'none' && iframeEl) {
+        syncActiveLivestreamPlayer(true);
+        return;
+    }
+    if (!videoEl) return;
+
+    liveDvrState.followLive = true;
+    liveDvrState.userSpeed = 1.0;
+
+    if (wsVideoController && wsVideoController.active && wsVideoController.sb?.buffered?.length > 0) {
+        const buf = wsVideoController.sb.buffered;
+        const start = buf.start(0);
+        const end = buf.end(buf.length - 1);
+        if (end > start) {
+            videoEl.currentTime = Math.max(start, end - 0.18);
+        }
+        videoEl.playbackRate = 1.0;
+        videoEl.play().catch(() => {});
+        wakeYtControls();
+        updateYtPlayerUi();
+        return;
+    }
+
+    if (hlsInstance && Number.isFinite(hlsInstance.liveSyncPosition)) {
+        videoEl.currentTime = Math.max(0, hlsInstance.liveSyncPosition - 0.2);
+        videoEl.playbackRate = 1.0;
+        videoEl.play().catch(() => {});
+        wakeYtControls();
+        updateYtPlayerUi();
+        return;
+    }
+
+    const range = getLiveTimelineRange(videoEl);
+    if (range.end > range.bufStart) {
+        videoEl.currentTime = Math.max(range.bufStart, range.end - 0.25);
+    }
+    videoEl.playbackRate = 1.0;
+    videoEl.play().catch(() => {});
+    wakeYtControls();
+    updateYtPlayerUi();
+};
+
+function seekLiveByTargetTime(targetTime) {
+    const videoEl = document.getElementById("live-video-player");
+    if (!videoEl) return;
+    const range = getLiveTimelineRange(videoEl);
+    if (range.end <= range.start) return;
+
+    // Snap right to live edge when within 1.2s of live head
+    if (targetTime >= range.end - 1.2) {
+        window.syncToLiveEdge();
+        return;
+    }
+
+    liveDvrState.followLive = false;
+    const clampedTarget = Math.max(range.start, Math.min(range.end - 0.25, targetTime));
+
+    if (clampedTarget >= range.bufStart) {
+        try {
+            videoEl.currentTime = clampedTarget;
+        } catch (_) {}
+        if (videoEl.playbackRate !== liveDvrState.userSpeed) {
+            videoEl.playbackRate = liveDvrState.userSpeed || 1.0;
+        }
+        if (videoEl.paused) {
+            videoEl.play().catch(() => {});
+        }
+        wakeYtControls();
+        updateYtPlayerUi();
+        return;
+    }
+
+    // Requested timestamp is earlier than local browser buffer but exists on Relay DVR history
+    if (liveDvrState.activeParsed?.type === 'relay-video' && liveDvrState.serverDvrSec > 2) {
+        const backSec = Math.min(Math.ceil(liveDvrState.serverDvrSec), Math.max(5, Math.ceil(range.end - clampedTarget)));
+        startWsMseVideoLive(videoEl, liveDvrState.activeParsed, {
+            initialBackSec: backSec,
+            seekBackAfterLoad: Math.max(1.5, range.end - clampedTarget)
+        });
+        return;
+    }
+
+    try { videoEl.currentTime = range.bufStart; } catch (_) {}
+    wakeYtControls();
+    updateYtPlayerUi();
+}
+
+window.seekLiveRelative = function(deltaSec) {
+    const videoEl = document.getElementById("live-video-player");
+    if (!videoEl || videoEl.style.display === 'none') return;
+    const range = getLiveTimelineRange(videoEl);
+    const nextTime = (range.cur || 0) + deltaSec;
+    triggerSeekToast(deltaSec < 0 ? 'left' : 'right', `${Math.abs(deltaSec)}s`);
+    seekLiveByTargetTime(nextTime);
+};
+
+window.toggleLiveVideoPlayPause = function() {
+    const videoEl = document.getElementById("live-video-player");
+    if (!videoEl || videoEl.style.display === 'none') return;
+    if (videoEl.paused) {
+        videoEl.play().catch(() => {});
+        wakeYtControls();
+    } else {
+        liveDvrState.followLive = false;
+        videoEl.pause();
+        wakeYtControls(true);
+    }
+    updateYtPlayerUi();
+};
+
+function initYtPlayerControls() {
+    if (liveDvrState.controlsInitialized) return;
+    const wrapper = document.getElementById("video-player-wrapper");
+    const overlay = document.getElementById("yt-player-overlay");
+    if (!wrapper || !overlay) return;
+    liveDvrState.controlsInitialized = true;
+
+    const seekWrap = document.getElementById("yt-seekbar-wrap");
+    const seekTooltip = document.getElementById("yt-seek-tooltip");
+
+    const ratioFromClientX = (clientX) => {
+        if (!seekWrap) return 1;
+        const rect = seekWrap.getBoundingClientRect();
+        if (!rect.width) return 1;
+        return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    };
+
+    const updateTooltipForRatio = (ratio) => {
+        if (!seekTooltip) return;
+        const videoEl = document.getElementById("live-video-player");
+        const range = getLiveTimelineRange(videoEl);
+        const span = Math.max(4, range.end - range.start);
+        const behind = (1 - ratio) * span;
+        seekTooltip.textContent = behind <= 1.4 ? "LIVE" : formatDvrOffset(behind);
+        seekTooltip.style.left = `${(ratio * 100).toFixed(1)}%`;
+        seekTooltip.style.display = "block";
+    };
+
+    if (seekWrap) {
+        seekWrap.addEventListener("pointermove", (e) => {
+            if (!liveDvrState.scrubbing) {
+                updateTooltipForRatio(ratioFromClientX(e.clientX));
+            }
+        });
+        seekWrap.addEventListener("pointerleave", () => {
+            if (!liveDvrState.scrubbing && seekTooltip) seekTooltip.style.display = "none";
+        });
+        seekWrap.addEventListener("pointerdown", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            liveDvrState.scrubbing = true;
+            seekWrap.classList.add("scrubbing");
+            try { seekWrap.setPointerCapture(e.pointerId); } catch (_) {}
+            const ratio = ratioFromClientX(e.clientX);
+            liveDvrState.scrubRatio = ratio;
+            updateTooltipForRatio(ratio);
+            wakeYtControls(true);
+            updateYtPlayerUi();
+        });
+        seekWrap.addEventListener("pointermove", (e) => {
+            if (!liveDvrState.scrubbing) return;
+            const ratio = ratioFromClientX(e.clientX);
+            liveDvrState.scrubRatio = ratio;
+            updateTooltipForRatio(ratio);
+            updateYtPlayerUi();
+        });
+        const finishScrub = (e) => {
+            if (!liveDvrState.scrubbing) return;
+            liveDvrState.scrubbing = false;
+            seekWrap.classList.remove("scrubbing");
+            if (seekTooltip) seekTooltip.style.display = "none";
+            try { seekWrap.releasePointerCapture(e.pointerId); } catch (_) {}
+            const ratio = ratioFromClientX(e.clientX);
+            const videoEl = document.getElementById("live-video-player");
+            const range = getLiveTimelineRange(videoEl);
+            const span = Math.max(4, range.end - range.start);
+            seekLiveByTargetTime(range.start + ratio * span);
+        };
+        seekWrap.addEventListener("pointerup", finishScrub);
+        seekWrap.addEventListener("pointercancel", finishScrub);
+    }
+
+    document.getElementById("yt-play-btn")?.addEventListener("click", (e) => { e.stopPropagation(); window.toggleLiveVideoPlayPause(); });
+    document.getElementById("yt-center-play-btn")?.addEventListener("click", (e) => { e.stopPropagation(); window.toggleLiveVideoPlayPause(); });
+    document.getElementById("yt-back10-btn")?.addEventListener("click", (e) => { e.stopPropagation(); window.seekLiveRelative(-10); });
+    document.getElementById("yt-fwd10-btn")?.addEventListener("click", (e) => { e.stopPropagation(); window.seekLiveRelative(10); });
+    document.getElementById("yt-live-sync-btn")?.addEventListener("click", (e) => { e.stopPropagation(); window.syncToLiveEdge(); });
+
+    document.getElementById("yt-mute-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const v = document.getElementById("live-video-player");
+        if (!v) return;
+        v.muted = !v.muted;
+        if (!v.muted && v.volume === 0) v.volume = 1.0;
+        syncUnmuteOverlayState(v);
+        updateYtPlayerUi();
+    });
+
+    document.getElementById("yt-volume-slider")?.addEventListener("input", (e) => {
+        e.stopPropagation();
+        const v = document.getElementById("live-video-player");
+        if (!v) return;
+        const val = Math.max(0, Math.min(1, Number(e.target.value)));
+        v.volume = val;
+        v.muted = val === 0;
+        syncUnmuteOverlayState(v);
+        updateYtPlayerUi();
+    });
+
+    const speeds = [1.0, 1.25, 1.5, 2.0, 0.5];
+    document.getElementById("yt-speed-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const v = document.getElementById("live-video-player");
+        if (!v) return;
+        const idx = speeds.indexOf(liveDvrState.userSpeed);
+        const next = speeds[(idx + 1) % speeds.length];
+        liveDvrState.userSpeed = next;
+        const range = getLiveTimelineRange(v);
+        if (next < 1.0 || (range.end - range.cur) > 1.5) {
+            if (next < 1.0) liveDvrState.followLive = false;
+            v.playbackRate = next;
+        } else {
+            // At live edge cleanly keep 1x unless rewound first
+            v.playbackRate = next === 0.5 ? 0.5 : 1.0;
+        }
+        updateYtPlayerUi();
+    });
+
+    const hitarea = document.getElementById("yt-stage-hitarea");
+    if (hitarea) {
+        hitarea.addEventListener("pointerup", (e) => {
+            if (e.target.closest("#yt-center-play-btn")) return;
+            const now = Date.now();
+            const rect = hitarea.getBoundingClientRect();
+            const relX = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
+            const side = relX < 0.35 ? 'left' : (relX > 0.65 ? 'right' : 'center');
+
+            if (now - liveDvrState.lastTapAt < 280 && side !== 'center' && liveDvrState.lastTapSide === side) {
+                liveDvrState.lastTapAt = 0;
+                window.seekLiveRelative(side === 'left' ? -10 : 10);
+                return;
+            }
+            liveDvrState.lastTapAt = now;
+            liveDvrState.lastTapSide = side;
+
+            if (e.pointerType === 'touch') {
+                const isVis = overlay.classList.contains("yt-controls-visible");
+                if (isVis) {
+                    const v = document.getElementById("live-video-player");
+                    if (v && !v.paused && !liveDvrState.scrubbing) overlay.classList.remove("yt-controls-visible");
+                } else {
+                    wakeYtControls();
+                }
+            } else {
+                window.toggleLiveVideoPlayPause();
+            }
+        });
+        hitarea.addEventListener("dblclick", (e) => {
+            if (e.pointerType === 'touch') return;
+            const rect = hitarea.getBoundingClientRect();
+            const relX = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
+            if (relX >= 0.35 && relX <= 0.65) {
+                window.toggleVideoFullscreen();
+            }
+        });
+    }
+
+    wrapper.addEventListener("mousemove", () => wakeYtControls());
+    wrapper.addEventListener("mouseleave", () => {
+        const v = document.getElementById("live-video-player");
+        if (v && !v.paused && !liveDvrState.scrubbing) {
+            overlay.classList.remove("yt-controls-visible");
+        }
+    });
+
+    if (!document.body.dataset.ytHotkeysAttached) {
+        document.body.dataset.ytHotkeysAttached = "1";
+        document.addEventListener("keydown", (e) => {
+            const liveView = document.getElementById("live-view");
+            if (!liveView || !liveView.classList.contains("active")) return;
+            const tag = (e.target?.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+            const videoEl = document.getElementById("live-video-player");
+            if (!videoEl || videoEl.style.display === 'none') return;
+
+            const k = e.key.toLowerCase();
+            if (k === ' ' || k === 'k') { e.preventDefault(); window.toggleLiveVideoPlayPause(); }
+            else if (k === 'j') { e.preventDefault(); window.seekLiveRelative(-10); }
+            else if (k === 'l') { e.preventDefault(); window.seekLiveRelative(10); }
+            else if (e.key === 'ArrowLeft') { e.preventDefault(); window.seekLiveRelative(-5); }
+            else if (e.key === 'ArrowRight') { e.preventDefault(); window.seekLiveRelative(5); }
+            else if (k === 'm') { e.preventDefault(); document.getElementById("yt-mute-btn")?.click(); }
+            else if (k === 'f') { e.preventDefault(); window.toggleVideoFullscreen(); }
+            else if (k === 't') { e.preventDefault(); window.toggleTheaterMode(); }
+            else if (k === 'i') { e.preventDefault(); window.toggleVideoPiP(); }
+        });
+    }
+
+    if (liveDvrState.uiTickTimer) clearInterval(liveDvrState.uiTickTimer);
+    liveDvrState.uiTickTimer = setInterval(updateYtPlayerUi, 250);
+}
 
 function pauseBackgroundAudioForVideo() {
     const gp = document.getElementById("global-radio-player");
@@ -299,15 +785,18 @@ function startHlsOrDirectVideo(videoElement, hlsUrl, directUrl) {
             enableWorker: true,
             lowLatencyMode: true,
             liveSyncDurationCount: 1,
-            liveMaxLatencyDurationCount: 2,
-            backBufferLength: 10,
-            maxBufferLength: 3,
-            maxMaxBufferLength: 6
+            liveMaxLatencyDurationCount: 2.5,
+            maxLiveSyncPlaybackRate: 1.15,
+            backBufferLength: 300,
+            maxBufferLength: 4,
+            maxMaxBufferLength: 10
         });
         hlsInstance.loadSource(targetHls);
         hlsInstance.attachMedia(videoElement);
         hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
-            attemptAutoPlayVideo(videoElement, "Sanctuary HQ Feed Active (HLS)");
+            liveDvrState.followLive = true;
+            attemptAutoPlayVideo(videoElement, "Sanctuary Live (<2s Adaptive HLS)");
+            updateYtPlayerUi();
         });
         hlsInstance.on(Hls.Events.ERROR, (event, data) => {
             if (!data.fatal) return;
@@ -331,13 +820,22 @@ function startHlsOrDirectVideo(videoElement, hlsUrl, directUrl) {
     }
 }
 
-function startWsMseVideoLive(videoElement, parsed) {
+function startWsMseVideoLive(videoElement, parsed, opts = {}) {
     stopWsMseVideoLive(videoElement);
 
     const hasMse = typeof window.MediaSource !== 'undefined';
     if (!hasMse || !parsed.wsUrl) {
         startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
         return;
+    }
+
+    const initialBackSec = Math.max(0, Number(opts.initialBackSec) || 0);
+    const seekBackAfterLoad = Math.max(0, Number(opts.seekBackAfterLoad) || 0);
+    if (initialBackSec <= 0) {
+        liveDvrState.followLive = true;
+        liveDvrState.userSpeed = 1.0;
+    } else {
+        liveDvrState.followLive = false;
     }
 
     const ms = new MediaSource();
@@ -352,16 +850,28 @@ function startWsMseVideoLive(videoElement, parsed) {
         mimeType: parsed.mimeType || 'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
         appendQueue: [],
         firstPlayTried: false,
+        initialBackSec,
+        seekBackAfterLoad,
+        backfillSeekDone: initialBackSec <= 0,
+        expectedSnapshotCount: 0,
+        appendedCount: 0,
         reconnectAttempts: 0,
         reconnectTimer: null,
         latencySyncTimer: null
     };
     wsVideoController = ctrl;
 
+    const srcChild = videoElement.querySelector('source');
+    if (srcChild) srcChild.removeAttribute('src');
     videoElement.dataset.wsMseActive = '1';
     videoElement.src = objectUrl;
-    setVideoStatusBadge("Connecting to Low-Latency Video Studio...", "#38bdf8", "rgba(56, 189, 248, 0.12)");
+    setVideoStatusBadge(
+        initialBackSec > 0 ? `Loading ${initialBackSec}s DVR replay...` : "Connecting to Ultra-Low Latency Studio...",
+        "#38bdf8",
+        "rgba(56, 189, 248, 0.12)"
+    );
 
+    const dvrRetentionSec = window.innerWidth <= 768 ? 180 : 300;
     const pruneAndCatchUp = () => {
         if (!ctrl.active || !ctrl.sb || ctrl.sb.updating || ms.readyState !== 'open') return;
         try {
@@ -370,23 +880,38 @@ function startWsMseVideoLive(videoElement, parsed) {
             const start = buf.start(0);
             const end = buf.end(buf.length - 1);
             const cur = videoElement.currentTime || 0;
-            if (cur - start > 14 && cur - 8 > start) {
-                ctrl.sb.remove(start, cur - 8);
-                return;
+
+            // Keep full 3-5 min DVR window locally for scrubbing back; evict only oldest tail beyond cap
+            if (end - start > dvrRetentionSec + 12) {
+                const trimEnd = Math.min(cur - 15, end - dvrRetentionSec);
+                if (trimEnd > start + 1) {
+                    ctrl.sb.remove(start, trimEnd);
+                    return;
+                }
             }
+
+            if (liveDvrState.scrubbing || videoElement.paused || !ctrl.backfillSeekDone) return;
+
             const drift = end - cur;
-            if (!videoElement.paused && drift > 2.4) {
-                videoElement.currentTime = Math.max(start, end - 0.4);
-                videoElement.playbackRate = 1.0;
-            } else if (!videoElement.paused && drift > 1.05) {
-                videoElement.playbackRate = 1.08;
-            } else if (drift <= 0.65 && videoElement.playbackRate !== 1.0) {
-                videoElement.playbackRate = 1.0;
+            if (liveDvrState.followLive) {
+                if (drift > 1.35) {
+                    videoElement.currentTime = Math.max(start, end - 0.18);
+                    videoElement.playbackRate = 1.0;
+                } else if (drift > 0.65) {
+                    videoElement.playbackRate = 1.14;
+                } else if (drift > 0.36) {
+                    videoElement.playbackRate = 1.06;
+                } else if (drift <= 0.24 && videoElement.playbackRate !== 1.0) {
+                    videoElement.playbackRate = 1.0;
+                }
+            } else if ((liveDvrState.userSpeed || 1) > 1.0 && drift <= 0.9) {
+                // Rewound viewer fast-forwarding (>1x) caught up to live edge -> auto-lock LIVE
+                window.syncToLiveEdge();
             }
         } catch (_) {}
     };
 
-    ctrl.latencySyncTimer = setInterval(pruneAndCatchUp, 650);
+    ctrl.latencySyncTimer = setInterval(pruneAndCatchUp, 250);
 
     const flushAppendQueue = () => {
         if (!ctrl.active || !ctrl.sb || ctrl.sb.updating || ms.readyState !== 'open') return;
@@ -401,9 +926,10 @@ function startWsMseVideoLive(videoElement, parsed) {
             if (err && err.name === 'QuotaExceededError') {
                 try {
                     const buf = ctrl.sb.buffered;
-                    if (buf.length > 0 && videoElement.currentTime - buf.start(0) > 4) {
+                    const trimEnd = Math.min((videoElement.currentTime || 0) - 12, buf.length > 0 ? buf.start(0) + 45 : 0);
+                    if (buf.length > 0 && trimEnd > buf.start(0)) {
                         ctrl.appendQueue.unshift(chunk);
-                        ctrl.sb.remove(buf.start(0), videoElement.currentTime - 2);
+                        ctrl.sb.remove(buf.start(0), trimEnd);
                         return;
                     }
                 } catch (_) {}
@@ -435,17 +961,35 @@ function startWsMseVideoLive(videoElement, parsed) {
         try { sb.mode = 'sequence'; } catch (_) {}
         sb.addEventListener('updateend', () => {
             if (!ctrl.active) return;
-            if (!ctrl.firstPlayTried && ctrl.sb?.buffered?.length > 0) {
-                ctrl.firstPlayTried = true;
-                try {
-                    const bEnd = ctrl.sb.buffered.end(ctrl.sb.buffered.length - 1);
-                    if (bEnd > 0.5) {
-                        videoElement.currentTime = Math.max(ctrl.sb.buffered.start(0), bEnd - 0.35);
+            ctrl.appendedCount += 1;
+            if (ctrl.sb?.buffered?.length > 0) {
+                const bStart = ctrl.sb.buffered.start(0);
+                const bEnd = ctrl.sb.buffered.end(ctrl.sb.buffered.length - 1);
+                const backfillReady = ctrl.expectedSnapshotCount > 0
+                    ? ctrl.appendedCount >= ctrl.expectedSnapshotCount
+                    : ctrl.appendQueue.length === 0;
+                if (!ctrl.backfillSeekDone && backfillReady) {
+                    ctrl.backfillSeekDone = true;
+                    liveDvrState.followLive = false;
+                    try {
+                        videoElement.currentTime = Math.max(bStart, bEnd - Math.min(ctrl.seekBackAfterLoad, Math.max(0.2, bEnd - bStart - 0.25)));
+                    } catch (_) {}
+                    if (!ctrl.firstPlayTried) {
+                        ctrl.firstPlayTried = true;
+                        attemptAutoPlayVideo(videoElement, "Sanctuary Live DVR Playback");
                     }
-                } catch (_) {}
-                attemptAutoPlayVideo(videoElement, "Sanctuary Live Video (<1s ultra-low latency)");
+                } else if (!ctrl.firstPlayTried && ctrl.backfillSeekDone) {
+                    ctrl.firstPlayTried = true;
+                    try {
+                        if (bEnd > 0.25) {
+                            videoElement.currentTime = Math.max(bStart, bEnd - 0.18);
+                        }
+                    } catch (_) {}
+                    attemptAutoPlayVideo(videoElement, "Sanctuary Live (<1s real-time sync)");
+                }
             }
             flushAppendQueue();
+            updateYtPlayerUi();
         });
         sb.addEventListener('error', () => {
             if (!ctrl.active) return;
@@ -459,10 +1003,14 @@ function startWsMseVideoLive(videoElement, parsed) {
 
     const connectVideoWs = (isReconnect = false) => {
         if (!ctrl.active) return;
-        const resumeParam = isReconnect && ctrl.sessionId
-            ? `${parsed.wsUrl.includes('?') ? '&' : '?'}resumeSession=${encodeURIComponent(ctrl.sessionId)}`
-            : '';
-        const ws = new WebSocket(`${parsed.wsUrl}${resumeParam}`);
+        const params = [];
+        if (isReconnect && ctrl.sessionId) {
+            params.push(`resumeSession=${encodeURIComponent(ctrl.sessionId)}`);
+        } else if (!isReconnect && ctrl.initialBackSec > 0) {
+            params.push(`backSec=${encodeURIComponent(String(ctrl.initialBackSec))}`);
+        }
+        const qs = params.length > 0 ? `${parsed.wsUrl.includes('?') ? '&' : '?'}${params.join('&')}` : '';
+        const ws = new WebSocket(`${parsed.wsUrl}${qs}`);
         ws.binaryType = 'arraybuffer';
         ctrl.ws = ws;
 
@@ -481,6 +1029,12 @@ function startWsMseVideoLive(videoElement, parsed) {
                         return;
                     }
                     ctrl.sessionId = nextSid;
+                    if (typeof meta.dvrAvailableSec === 'number') {
+                        liveDvrState.serverDvrSec = Math.max(liveDvrState.serverDvrSec, meta.dvrAvailableSec);
+                    }
+                    if (typeof meta.snapshotCount === 'number' && !isReconnect) {
+                        ctrl.expectedSnapshotCount = meta.snapshotCount;
+                    }
                     if (meta.mimeType) ctrl.mimeType = meta.mimeType;
                     ctrl.reconnectAttempts = 0;
                     if (ms.readyState === 'open' && !ctrl.sb) {
@@ -491,7 +1045,7 @@ function startWsMseVideoLive(videoElement, parsed) {
             }
             if (ev.data instanceof ArrayBuffer) {
                 const bytes = new Uint8Array(ev.data);
-                if (ctrl.appendQueue.length > 48) {
+                if (ctrl.initialBackSec <= 0 && ctrl.appendQueue.length > 48) {
                     ctrl.appendQueue.splice(0, ctrl.appendQueue.length - 24);
                 }
                 ctrl.appendQueue.push(bytes);
@@ -560,6 +1114,7 @@ function syncActiveLivestreamPlayer(forceReload = false) {
     }
 
     const parsed = parseVideoStreamUrl(streamUrl, settings);
+    liveDvrState.activeParsed = parsed;
     if (parsed.type === 'empty') {
         activeStreamSignature = '';
         stopWsMseVideoLive(videoElement);
@@ -621,8 +1176,10 @@ function syncActiveLivestreamPlayer(forceReload = false) {
 
     const platformLabel = parsed.type === 'youtube' ? 'YouTube Live Active' :
                           parsed.type === 'facebook' ? 'Facebook Live Active' :
-                          parsed.type === 'relay-video' ? 'Sanctuary Browser Video Live (~1.5s latency)' : 'Sanctuary HQ Feed Active';
+                          parsed.type === 'relay-video' ? 'Sanctuary Browser Video Live (<1s sync)' : 'Sanctuary HQ Feed Active';
     setVideoStatusBadge(platformLabel);
+    initYtPlayerControls();
+    liveDvrState.serverDvrSec = 0;
 
     if (parsed.type === 'youtube' || parsed.type === 'facebook' || parsed.type === 'iframe') {
         pauseBackgroundAudioForVideo();
@@ -634,22 +1191,26 @@ function syncActiveLivestreamPlayer(forceReload = false) {
                 iframeElement.src = parsed.embedUrl;
             }
         }
+        updateYtPlayerUi();
     } else if (parsed.type === 'relay-video') {
         if (iframeWrapper) iframeWrapper.style.display = "none";
         if (iframeElement) iframeElement.src = "";
         videoElement.style.display = "block";
         startWsMseVideoLive(videoElement, parsed);
+        updateYtPlayerUi();
     } else if (parsed.type === 'video') {
         if (iframeWrapper) iframeWrapper.style.display = "none";
         if (iframeElement) iframeElement.src = "";
         videoElement.style.display = "block";
         videoElement.src = parsed.url;
         attemptAutoPlayVideo(videoElement, platformLabel);
+        updateYtPlayerUi();
     } else {
         if (iframeWrapper) iframeWrapper.style.display = "none";
         if (iframeElement) iframeElement.src = "";
         videoElement.style.display = "block";
         startHlsOrDirectVideo(videoElement, parsed.url, parsed.url);
+        updateYtPlayerUi();
     }
 }
 window.syncActiveLivestreamPlayer = syncActiveLivestreamPlayer;
@@ -710,6 +1271,7 @@ window.toggleVideoPiP = async function() {
 function updateFullscreenButtonsUi(active) {
     const btn = document.getElementById("btn-fullscreen-mode");
     const overlayBtn = document.getElementById("video-overlay-fs-btn");
+    const ytFsBtn = document.getElementById("yt-fs-btn");
     if (btn) {
         btn.classList.toggle("active", active);
         btn.innerHTML = active
@@ -720,6 +1282,9 @@ function updateFullscreenButtonsUi(active) {
         overlayBtn.innerHTML = active
             ? '<i class="fa-solid fa-compress"></i> <span>Exit Full Screen</span>'
             : '<i class="fa-solid fa-expand"></i> <span>Full Screen</span>';
+    }
+    if (ytFsBtn) {
+        ytFsBtn.innerHTML = active ? '<i class="fa-solid fa-compress"></i>' : '<i class="fa-solid fa-expand"></i>';
     }
 }
 
