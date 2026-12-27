@@ -2468,6 +2468,10 @@ function buildBrowserStudioCardHtml(studioMeta = {}) {
                     <select id="studio-audio-input-select" class="hq-input">
                         ${inputOptionsHtml}
                     </select>
+                    <div id="studio-active-input-badge" style="margin-top:6px;font-size:11px;font-weight:700;color:${studioAudioState.activeInputLabel ? (/microphone array|internal/i.test(studioAudioState.activeInputLabel) ? '#b45309' : '#0f766e') : '#64748b'};display:flex;align-items:center;gap:5px;">
+                        <i class="fa-solid ${studioAudioState.activeInputLabel ? 'fa-circle-check' : 'fa-circle-dot'}"></i>
+                        <span>${studioAudioState.activeInputLabel ? `Isolated Capture Active: ${escapeHtml(studioAudioState.activeInputLabel)}` : 'No hardware capture active yet (isolated mode)'}</span>
+                    </div>
                 </div>
                 <div>
                     <label class="hq-label" for="studio-audio-profile">Sound Source Profile</label>
@@ -2936,6 +2940,14 @@ function syncStudioMonitorAndRecUi() {
         browserErr.style.display = studioAudioState.broadcastError ? 'block' : 'none';
     }
 
+    const activeInputBadge = document.getElementById('studio-active-input-badge');
+    if (activeInputBadge) {
+        const lbl = studioAudioState.activeInputLabel || '';
+        const isSysMic = /microphone array|internal mic/i.test(lbl);
+        activeInputBadge.style.color = lbl ? (isSysMic ? '#b45309' : '#0f766e') : '#64748b';
+        activeInputBadge.innerHTML = `<i class="fa-solid ${lbl ? 'fa-circle-check' : 'fa-circle-dot'}"></i> <span>${lbl ? `Isolated Capture Active: ${escapeHtml(lbl)}${isSysMic ? ' (Built-in System Mic — switch if using Mixer!)' : ''}` : 'No hardware capture active yet (isolated mode)'}</span>`;
+    }
+
     const isDbLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
 
     const goLiveBtn = document.getElementById('studio-browser-golive-btn');
@@ -3392,11 +3404,34 @@ function bindAudioStudioConsole(getBannerUrl) {
         syncStudioMonitorAndRecUi();
     });
 
-    document.getElementById('studio-audio-input-select')?.addEventListener('change', (ev) => {
+    document.getElementById('studio-audio-input-select')?.addEventListener('change', async (ev) => {
         studioAudioState.selectedDeviceId = ev.target.value;
+        // If already previewing or broadcasting, immediately swap hardware capture cleanly so prior mic closes!
+        if (studioAudioState.inputPreviewActive || studioAudioState.broadcastActive) {
+            await startInputPreviewTest(
+                studioAudioState.selectedDeviceId,
+                document.getElementById('studio-audio-profile')?.value || studioAudioState.audioProfile,
+                () => {
+                    populateInputsSelect(studioAudioState.audioInputs);
+                    syncStudioMonitorAndRecUi();
+                }
+            );
+        } else {
+            syncStudioMonitorAndRecUi();
+        }
     });
-    document.getElementById('studio-audio-profile')?.addEventListener('change', (ev) => {
+    document.getElementById('studio-audio-profile')?.addEventListener('change', async (ev) => {
         studioAudioState.audioProfile = ev.target.value;
+        if (studioAudioState.inputPreviewActive || studioAudioState.broadcastActive) {
+            await startInputPreviewTest(
+                document.getElementById('studio-audio-input-select')?.value || studioAudioState.selectedDeviceId,
+                studioAudioState.audioProfile,
+                () => {
+                    populateInputsSelect(studioAudioState.audioInputs);
+                    syncStudioMonitorAndRecUi();
+                }
+            );
+        }
     });
     document.getElementById('studio-audio-bitrate')?.addEventListener('change', (ev) => {
         studioAudioState.broadcastBitrateKbps = Number(ev.target.value) || 48;
@@ -3524,10 +3559,22 @@ function bindAudioStudioConsole(getBannerUrl) {
         btn.addEventListener('click', () => deleteStudioRecording(btn.dataset.delRec, syncStudioMonitorAndRecUi));
     });
 
-    refreshAudioInputDevices(false).then((inputs) => populateInputsSelect(inputs)).catch(() => {});
+    refreshAudioInputDevices(false).then(async (inputs) => {
+        const hasRealNamed = inputs.some((d) => Boolean(d.deviceId) && !d.label.includes('Tap "Detect Inputs"'));
+        if (!hasRealNamed && navigator.mediaDevices?.getUserMedia) {
+            const permitted = await refreshAudioInputDevices(true).catch(() => inputs);
+            populateInputsSelect(permitted);
+        } else {
+            populateInputsSelect(inputs);
+        }
+    }).catch(() => {});
 }
 
 function renderAudioWorkspace(canvas, options = {}) {
+    // Release offline Video Studio mic/camera so Video Studio's laptop mic never mixes into Audio Studio
+    if (!studioVideoState.broadcastActive && (studioVideoState.previewActive || studioAudioState.videoSourceNode)) {
+        pauseVideoPreview(null);
+    }
     const isLive = Boolean(consoleState.liveAudio?.audioUrl && consoleState.liveAudio?.isLive === true);
     if (!studioAudioState.relayBaseUrl && consoleState.cloudRelayConfig?.relayBaseUrl) {
         studioAudioState.relayBaseUrl = consoleState.cloudRelayConfig.relayBaseUrl;

@@ -43,6 +43,7 @@ export const studioAudioState = {
     // Browser Studio Capture & Live Broadcast
     audioInputs: [],
     selectedDeviceId: 'default',
+    activeInputLabel: '',
     audioProfile: 'music', // 'music' (raw/no noise suppression for mixers/choir) | 'voice'
     broadcastBitrateKbps: 48,
     inputPreviewActive: false,
@@ -371,6 +372,19 @@ export async function connectExternalAudioStreamToDsp(externalAudioStream) {
         try { studioAudioState.videoSourceNode.disconnect(); } catch (_) {}
         studioAudioState.videoSourceNode = null;
     }
+    // Keep Video Studio DSP chain clean from any offline Audio Studio microphone stream
+    if (!studioAudioState.broadcastActive) {
+        if (studioAudioState.micSourceNode) {
+            try { studioAudioState.micSourceNode.disconnect(); } catch (_) {}
+            studioAudioState.micSourceNode = null;
+        }
+        if (studioAudioState.micStream) {
+            studioAudioState.micStream.getTracks().forEach((t) => t.stop());
+            studioAudioState.micStream = null;
+        }
+        studioAudioState.activeInputLabel = '';
+        studioAudioState.inputPreviewActive = false;
+    }
     const audioTracks = externalAudioStream?.getAudioTracks() || [];
     if (audioTracks.length === 0) {
         studioAudioState.videoAudioActive = false;
@@ -416,6 +430,19 @@ export function disconnectVideoAudioFromDsp() {
     if (studioAudioState.videoSourceNode) {
         try { studioAudioState.videoSourceNode.disconnect(); } catch (_) {}
         studioAudioState.videoSourceNode = null;
+    }
+    // Keep Video Studio DSP chain clean from any offline Audio Studio microphone stream
+    if (!studioAudioState.broadcastActive) {
+        if (studioAudioState.micSourceNode) {
+            try { studioAudioState.micSourceNode.disconnect(); } catch (_) {}
+            studioAudioState.micSourceNode = null;
+        }
+        if (studioAudioState.micStream) {
+            studioAudioState.micStream.getTracks().forEach((t) => t.stop());
+            studioAudioState.micStream = null;
+        }
+        studioAudioState.activeInputLabel = '';
+        studioAudioState.inputPreviewActive = false;
     }
     studioAudioState.videoAudioActive = false;
     applySoundSettingsToGraph();
@@ -587,20 +614,64 @@ export async function refreshAudioInputDevices(requestPermission = false) {
         } finally {
             tempStream?.getTracks().forEach((t) => t.stop());
         }
+        // Let Windows USB/virtual audio drivers finish releasing the temp handle
+        await new Promise((r) => setTimeout(r, 140));
     }
 
     const devices = await navigator.mediaDevices.enumerateDevices();
-    const inputs = devices
-        .filter((d) => d.kind === 'audioinput')
-        .map((d, idx) => ({
-            deviceId: d.deviceId,
-            label: d.label || `Audio Input ${idx + 1} (Tap "Detect Inputs" to show name)`
-        }));
+    const rawAudios = devices.filter((d) => d.kind === 'audioinput');
+    const physicalInputs = rawAudios.filter(
+        (d) => Boolean(d.deviceId) && d.deviceId !== 'default' && d.deviceId !== 'communications'
+    );
+    const hasNonEmptyIds = rawAudios.some((d) => Boolean(d.deviceId));
+    const filtered = physicalInputs.length > 0
+        ? physicalInputs
+        : (hasNonEmptyIds ? rawAudios.filter((d) => Boolean(d.deviceId)) : rawAudios);
+
+    const inputs = filtered.map((d, idx) => ({
+        deviceId: d.deviceId || '',
+        label: d.label || `Audio Input ${idx + 1} (Tap "Detect Inputs" to show name)`
+    }));
     studioAudioState.audioInputs = inputs;
-    if (inputs.length > 0 && !inputs.some((i) => i.deviceId === studioAudioState.selectedDeviceId)) {
-        studioAudioState.selectedDeviceId = inputs[0].deviceId;
+
+    const validInputs = inputs.filter((i) => Boolean(i.deviceId));
+    if (validInputs.length > 0) {
+        if (!validInputs.some((i) => i.deviceId === studioAudioState.selectedDeviceId)) {
+            // Prefer external/line-in/mixer devices over built-in laptop array when picking initial default
+            const preferredExternal = validInputs.find((i) =>
+                /mixer|line|usb|scarlett|behringer|focusrite|vmix|cable|virtual|interface|aux/i.test(i.label)
+            );
+            studioAudioState.selectedDeviceId = (preferredExternal || validInputs[0]).deviceId;
+        }
+    } else if (!studioAudioState.selectedDeviceId) {
+        studioAudioState.selectedDeviceId = 'default';
     }
     return inputs;
+}
+
+function verifyStrictAudioMatch(stream, expectedDeviceId, expectedLabel) {
+    const track = stream?.getAudioTracks?.()[0];
+    if (!track) {
+        return { ok: false, reason: `No active audio track returned for "${expectedLabel}".` };
+    }
+    const settingsId = track.getSettings?.()?.deviceId || '';
+    if (expectedDeviceId && settingsId && settingsId !== expectedDeviceId) {
+        return {
+            ok: false,
+            reason: `Browser returned "${track.label || 'System Microphone'}" instead of "${expectedLabel}".`
+        };
+    }
+    const expLower = String(expectedLabel || '').toLowerCase();
+    const gotLower = String(track.label || '').toLowerCase();
+    const expExplicitExternal = /mixer|line|usb|vmix|cable|virtual|scarlett|behringer|interface/i.test(expLower);
+    const gotBuiltInAlias = /^(default|communications)\s*-\s*/i.test(gotLower) || (/microphone array|internal mic/i.test(gotLower) && !expLower.includes('microphone array'));
+    if (expExplicitExternal && gotBuiltInAlias && !settingsId) {
+        return {
+            ok: false,
+            reason: `Browser fell back to "${track.label}" instead of "${expectedLabel}".`
+        };
+    }
+    return { ok: true, track };
 }
 
 async function openSelectedMicCapture(deviceId, audioProfile) {
@@ -613,13 +684,20 @@ async function openSelectedMicCapture(deviceId, audioProfile) {
         await studioAudioState.audioCtx.resume();
     }
 
-    // Stop any previous capture or remote monitor element to avoid echo
+    // Disconnect ALL other competing audio sources from shared dspInputNode so System Mic never mixes in
     if (studioAudioState.monitorActive) {
         stopStudioMonitor();
     }
     if (studioAudioState.elementSourceNode) {
         try { studioAudioState.elementSourceNode.disconnect(); } catch (_) {}
     }
+    if (studioAudioState.videoSourceNode) {
+        try { studioAudioState.videoSourceNode.disconnect(); } catch (_) {}
+        studioAudioState.videoSourceNode = null;
+        studioAudioState.videoAudioActive = false;
+    }
+
+    const hadPriorMic = Boolean(studioAudioState.micStream || studioAudioState.micSourceNode);
     if (studioAudioState.micSourceNode) {
         try { studioAudioState.micSourceNode.disconnect(); } catch (_) {}
         studioAudioState.micSourceNode = null;
@@ -628,29 +706,67 @@ async function openSelectedMicCapture(deviceId, audioProfile) {
         studioAudioState.micStream.getTracks().forEach((t) => t.stop());
         studioAudioState.micStream = null;
     }
+    studioAudioState.activeInputLabel = '';
+    if (hadPriorMic) {
+        await new Promise((r) => setTimeout(r, 120));
+    }
 
     const isVoice = audioProfile === 'voice';
-    const audioConstraints = {
+    // Omit rigid channelCount:2 / sampleRate:44100 so Windows USB mixers & mono interfaces at native 48kHz open cleanly
+    const baseConstraints = {
         echoCancellation: isVoice,
         noiseSuppression: isVoice,
-        autoGainControl: false,
-        channelCount: { ideal: 2 },
-        sampleRate: { ideal: 44100 }
+        autoGainControl: false
     };
-    if (deviceId && deviceId !== 'default') {
-        audioConstraints.deviceId = { exact: deviceId };
+
+    const explicitSelected = Boolean(deviceId && deviceId !== 'default' && deviceId !== 'communications' && deviceId !== '');
+    const selectedLabel = studioAudioState.audioInputs.find((d) => d.deviceId === deviceId)?.label || 'Selected Audio Input';
+
+    let stream = null;
+    if (explicitSelected) {
+        const attempts = [
+            { ...baseConstraints, deviceId: { exact: deviceId } },
+            // Retry exact selected hardware device WITHOUT WebRTC processing hints if driver rejects DSP flags
+            { deviceId: { exact: deviceId } }
+        ];
+        let lastErr = null;
+        for (const audioConstraint of attempts) {
+            try {
+                const candidate = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: false });
+                const check = verifyStrictAudioMatch(candidate, deviceId, selectedLabel);
+                if (check.ok) {
+                    stream = candidate;
+                    break;
+                }
+                candidate.getTracks().forEach((t) => t.stop());
+                lastErr = new Error(check.reason);
+            } catch (err) {
+                lastErr = err;
+            }
+        }
+        if (!stream) {
+            studioAudioState.inputPreviewActive = false;
+            const errMsg = lastErr?.message || lastErr?.name || 'Device unavailable';
+            throw new Error(
+                `Could not open "${selectedLabel}" (${errMsg}). System Mic fallback was blocked so unwanted room noise cannot mix into your stream. Check cable/USB connection and click Detect Inputs.`
+            );
+        }
+    } else {
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: baseConstraints, video: false });
+        } catch (_) {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        }
     }
 
-    let stream;
-    try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
-    } catch (_) {
-        // Fallback if exact deviceId is unavailable (e.g., USB unplugged -> re-plugged)
-        delete audioConstraints.deviceId;
-        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
-    }
+    const activeTrack = stream.getAudioTracks()[0];
+    const openedSettingsId = activeTrack?.getSettings?.()?.deviceId || '';
+    const openedLabel = activeTrack?.label || selectedLabel;
 
-    await refreshAudioInputDevices(false);
+    await refreshAudioInputDevices(false).catch(() => {});
+    if (openedSettingsId) {
+        studioAudioState.selectedDeviceId = openedSettingsId;
+    }
 
     const ctx = studioAudioState.audioCtx;
     const micSource = ctx.createMediaStreamSource(stream);
@@ -658,6 +774,7 @@ async function openSelectedMicCapture(deviceId, audioProfile) {
 
     studioAudioState.micStream = stream;
     studioAudioState.micSourceNode = micSource;
+    studioAudioState.activeInputLabel = openedLabel;
     studioAudioState.inputPreviewActive = true;
     applySoundSettingsToGraph();
     return stream;
@@ -769,12 +886,17 @@ export async function startInputPreviewTest(deviceId, audioProfile, onUiSync) {
     studioAudioState.audioProfile = audioProfile || studioAudioState.audioProfile;
     try {
         await openSelectedMicCapture(studioAudioState.selectedDeviceId, studioAudioState.audioProfile);
-        studioAudioState.broadcastStatusText = 'Input Tested Locally (Not Live Yet — Adjust EQ & Gain)';
+        if (!studioAudioState.broadcastActive) {
+            studioAudioState.broadcastStatusText = 'Input Tested Locally (Not Live Yet — Adjust EQ & Gain)';
+        }
         if (onUiSync) onUiSync();
         return true;
     } catch (err) {
         studioAudioState.broadcastError = err?.message || 'Could not access audio input device.';
-        studioAudioState.inputPreviewActive = false;
+        if (!studioAudioState.broadcastActive) {
+            studioAudioState.inputPreviewActive = false;
+            studioAudioState.broadcastStatusText = 'Input Error (System Mic Blocked)';
+        }
         if (onUiSync) onUiSync();
         return false;
     }
@@ -1136,6 +1258,7 @@ export function stopBrowserBroadcast(onUiSync, { keepInputTest = false } = {}) {
             studioAudioState.micStream.getTracks().forEach((t) => t.stop());
             studioAudioState.micStream = null;
         }
+        studioAudioState.activeInputLabel = '';
         studioAudioState.inputPreviewActive = false;
         studioAudioState.broadcastStatusText = 'Browser Studio Idle';
     } else {
