@@ -51,6 +51,14 @@ import {
     formatVideoSessionDuration,
     formatVideoSentSize
 } from './adminVideoStudio.js';
+import {
+    MEDIA_BUCKET_NAME,
+    probeMediaBucketStatus,
+    renderStorageStatusBannerHtml,
+    bindStorageSqlCopyButtons,
+    uploadMediaFileToBucketOrFallback
+} from './adminMediaUploader.js';
+import { renderLibraryWorkspace } from './adminLibraryWorkspace.js';
 
 const rawUrl = import.meta.env.VITE_SUPABASE_URL || 'https://tllrbrrvhslwcqioguxy.supabase.co';
 const rawKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbHJicnJ2aHNsd2NxaW9ndXh5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzODY0MzgsImV4cCI6MjA5Njk2MjQzOH0.qSPUCzF-sSEpDQhxrlR6oE0aHk9r9gbKI27B9NsCxCE';
@@ -180,94 +188,6 @@ function compressBannerImage(file) {
         reader.onerror = reject;
         reader.readAsDataURL(file);
     });
-}
-
-function writeWavString(view, offset, str) {
-    for (let i = 0; i < str.length; i++) {
-        view.setUint8(offset + i, str.charCodeAt(i));
-    }
-}
-
-function audioBufferToWavBlob(buffer) {
-    const numChannels = 1;
-    const sampleRate = buffer.sampleRate;
-    const bitDepth = 16;
-    const channelData = buffer.getChannelData(0);
-    const dataLength = channelData.length * 2;
-    const arrayBuffer = new ArrayBuffer(44 + dataLength);
-    const view = new DataView(arrayBuffer);
-
-    writeWavString(view, 0, 'RIFF');
-    view.setUint32(4, 36 + dataLength, true);
-    writeWavString(view, 8, 'WAVE');
-    writeWavString(view, 12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, numChannels, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, bitDepth, true);
-    writeWavString(view, 36, 'data');
-    view.setUint32(40, dataLength, true);
-
-    let offset = 44;
-    for (let i = 0; i < channelData.length; i++, offset += 2) {
-        let s = Math.max(-1, Math.min(1, channelData[i]));
-        s = s < 0 ? s * 0x8000 : s * 0x7FFF;
-        view.setInt16(offset, s, true);
-    }
-    return new Blob([view], { type: 'audio/wav' });
-}
-
-async function compressAudioFile(file) {
-    if (file.size <= 700 * 1024) {
-        return new Promise((resolve, reject) => {
-            const r = new FileReader();
-            r.onload = (e) => resolve({
-                dataUrl: e.target.result,
-                duration: 180,
-                sizeMB: (file.size / (1024 * 1024)).toFixed(2)
-            });
-            r.onerror = reject;
-            r.readAsDataURL(file);
-        });
-    }
-
-    try {
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        const buf = await file.arrayBuffer();
-        const decoded = await audioCtx.decodeAudioData(buf);
-        const duration = Math.round(decoded.duration) || 180;
-        const rate = 22050;
-        const offline = new OfflineAudioContext(1, Math.ceil(duration * rate), rate);
-        const src = offline.createBufferSource();
-        src.buffer = decoded;
-        src.connect(offline.destination);
-        src.start(0);
-        const rendered = await offline.startRendering();
-        audioCtx.close();
-
-        const wav = audioBufferToWavBlob(rendered);
-        const sizeMB = (wav.size / (1024 * 1024)).toFixed(2);
-        return await new Promise((resolve, reject) => {
-            const r = new FileReader();
-            r.onload = (e) => resolve({ dataUrl: e.target.result, duration, sizeMB });
-            r.onerror = reject;
-            r.readAsDataURL(wav);
-        });
-    } catch {
-        return new Promise((resolve, reject) => {
-            const r = new FileReader();
-            r.onload = (e) => resolve({
-                dataUrl: e.target.result,
-                duration: 180,
-                sizeMB: (file.size / (1024 * 1024)).toFixed(2)
-            });
-            r.onerror = reject;
-            r.readAsDataURL(file);
-        });
-    }
 }
 
 // ── Strict Admin Verification Against Supabase ──
@@ -669,7 +589,8 @@ function renderConsoleShell(root) {
         { id: 'audio', icon: 'fa-tower-broadcast', label: 'Audio Studio' },
         { id: 'offline', icon: 'fa-power-off', label: 'Offline Mode' },
         { id: 'updates', icon: 'fa-mobile-screen-button', label: 'App Updates' },
-        { id: 'radio', icon: 'fa-radio', label: 'Radio Playlist' },
+        { id: 'radio', icon: 'fa-radio', label: 'Radio & Audio Library' },
+        { id: 'library', icon: 'fa-book-open', label: 'Video & PDF Library' },
         { id: 'carousel', icon: 'fa-images', label: 'Home Banners' },
         { id: 'chat', icon: 'fa-comments', label: 'Live Chat' },
         { id: 'workforce', icon: 'fa-users-gear', label: 'Workforce' },
@@ -770,7 +691,8 @@ function renderConsoleShell(root) {
     document.getElementById('hq-global-search')?.addEventListener('input', (e) => {
         searchQuery = e.target.value.trim().toLowerCase();
         if (searchQuery) {
-            if (searchQuery.includes('video')) switchAdminTask('video');
+            if (searchQuery.includes('library') || searchQuery.includes('outline') || searchQuery.includes('pdf') || searchQuery.includes('book')) switchAdminTask('library');
+            else if (searchQuery.includes('video')) switchAdminTask('video');
             else if (searchQuery.includes('audio') || searchQuery.includes('live')) switchAdminTask('audio');
             else if (searchQuery.includes('offline')) switchAdminTask('offline');
             else if (searchQuery.includes('update') || searchQuery.includes('apk') || searchQuery.includes('app')) switchAdminTask('updates');
@@ -817,6 +739,7 @@ function switchAdminTask(task, options = {}) {
         else if (task === 'chat') renderChatWorkspace(canvas);
         else if (task === 'carousel') renderCarouselWorkspace(canvas);
         else if (task === 'radio') renderRadioWorkspace(canvas);
+        else if (task === 'library') renderLibraryWorkspace({ canvas, supabase, consoleState, renderSubHeader, bindBackToDashButtons, escapeHtml });
         else if (task === 'workforce') renderWorkforceWorkspace(canvas);
         else if (task === 'cells') renderCellsWorkspace(canvas);
         else if (task === 'support') renderSupportWorkspace(canvas);
@@ -4223,7 +4146,14 @@ function stopPreviewAudio() {
 
 function renderRadioWorkspace(canvas) {
     canvas.innerHTML = `
-        ${renderSubHeader('Radio Playlist & Audio Library', 'Upload sermons or choir tracks synced directly to the 24/7 radio engine and member Audio Library.')}
+        ${renderSubHeader(
+            'Radio Playlist & Audio Library',
+            'Upload sermons or choir tracks synced directly to the 24/7 radio engine and member Audio Library.',
+            `<button type="button" id="radio-open-library-btn" class="btn-pill-outline">
+                <i class="fa-solid fa-book-open"></i> Open Video &amp; PDF Library
+            </button>`
+        )}
+        <div id="admin-radio-storage-banner"></div>
         <div class="hq-card">
             <form id="admin-radio-form" class="hq-form">
                 <div class="hq-field-grid">
@@ -4262,6 +4192,14 @@ function renderRadioWorkspace(canvas) {
     `;
 
     bindBackToDashButtons(canvas);
+    document.getElementById('radio-open-library-btn')?.addEventListener('click', () => switchAdminTask('library'));
+    probeMediaBucketStatus(supabase).then((status) => {
+        const host = document.getElementById('admin-radio-storage-banner');
+        if (!host) return;
+        host.innerHTML = renderStorageStatusBannerHtml(status, escapeHtml);
+        bindStorageSqlCopyButtons(host);
+    });
+
     const methodSel = document.getElementById('radio-input-method');
     methodSel?.addEventListener('change', () => {
         const isUrl = methodSel.value === 'url';
@@ -4323,7 +4261,15 @@ async function renderAdminTracksList() {
     listEl.querySelectorAll('.track-del-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
             if (!confirm('Confirm deleting this audio track?')) return;
+            const { data: rowMeta } = await supabase.from('radio_tracks').select('audio_url').eq('id', btn.dataset.id).maybeSingle();
             await supabase.from('radio_tracks').delete().eq('id', btn.dataset.id);
+            const marker = `/storage/v1/object/public/${MEDIA_BUCKET_NAME}/`;
+            const urlStr = String(rowMeta?.audio_url || '');
+            const idx = urlStr.indexOf(marker);
+            if (idx !== -1) {
+                const pathPart = decodeURIComponent(urlStr.slice(idx + marker.length).split('?')[0]);
+                await supabase.storage.from(MEDIA_BUCKET_NAME).remove([pathPart]).catch(() => {});
+            }
             renderAdminTracksList();
         });
     });
@@ -4379,9 +4325,16 @@ async function handleAddRadioTrack(e) {
     try {
         let duration = 180;
         if (file) {
-            const compressed = await compressAudioFile(file);
-            finalUrl = compressed.dataUrl;
-            duration = compressed.duration || 180;
+            const uploaded = await uploadMediaFileToBucketOrFallback(supabase, file, {
+                folder: 'audio',
+                defaultExt: 'mp3',
+                maxInlineBytes: 2.2 * 1024 * 1024,
+                onStatus: (msg) => {
+                    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(msg)}`;
+                }
+            });
+            finalUrl = uploaded.url;
+            duration = uploaded.duration || 180;
         } else {
             duration = await new Promise((resolve) => {
                 const audio = new Audio();
@@ -4403,6 +4356,8 @@ async function handleAddRadioTrack(e) {
         e.target.reset();
         document.getElementById('radio-url-group').style.display = 'block';
         document.getElementById('radio-file-group').style.display = 'none';
+        document.getElementById('radio-url-input').required = true;
+        document.getElementById('radio-file-input').required = false;
         renderAdminTracksList();
         alert('Audio track added cleanly!');
     } catch (err) {

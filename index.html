@@ -1704,9 +1704,10 @@
                     <h2 id="video-archive-modal-title" style="font-size: 15px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 85%; color: #ffffff;">Sermon Video</h2>
                     <i class="fa-solid fa-xmark close-modal" onclick="window.closeVideoArchiveModal()" style="font-size: 20px; cursor: pointer; opacity: 0.7;"></i>
                 </div>
-                <!-- Video tag -->
+                <!-- Video tag / YouTube embed -->
                 <div style="width: 100%; aspect-ratio: 16 / 9; background: #000000; border-radius: 12px; overflow: hidden; border: 1px solid rgba(255,255,255,0.05); margin-bottom: 12px;">
                     <video id="video-archive-player" controls playsinline style="width: 100%; height: 100%; object-fit: contain;"></video>
+                    <iframe id="video-archive-iframe" src="" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen style="display: none; width: 100%; height: 100%; border: 0;"></iframe>
                 </div>
                 <p id="video-archive-modal-speaker" style="font-size: 12px; color: #94a3b8; margin: 0; display: flex; align-items: center; gap: 6px;"><i class="fa-solid fa-user-tie" style="color: #38bdf8;"></i> Pastor W. F. Kumuyi</p>
             </div>
@@ -1724,10 +1725,12 @@
                     <h3 id="outline-modal-title" style="font-size: 14px; font-weight: 700; color: #ffffff; line-height: 1.4; margin-bottom: 6px;">Sermon Outline Topic</h3>
                     <p id="outline-modal-author" style="font-size: 11px; color: #94a3b8; margin: 0; display: flex; align-items: center; gap: 6px;"><i class="fa-solid fa-user-tie" style="color: #38bdf8;"></i> Pastor W. F. Kumuyi</p>
                 </div>
+
+                <div id="outline-modal-body" style="display: none; max-height: 220px; overflow-y: auto; background: rgba(9, 22, 38, 0.55); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 12px; font-size: 12.5px; color: #e2e8f0; line-height: 1.6; white-space: pre-wrap;"></div>
+
+                <p id="outline-modal-hint" style="font-size: 11.5px; color: #cbd5e1; line-height: 1.5; margin: 0; text-align: center;">Click the options below to study online or download the resource to your local device storage.</p>
                 
-                <p style="font-size: 11.5px; color: #cbd5e1; line-height: 1.5; margin: 0; text-align: center;">Click the options below to study online or download the resource to your local device storage.</p>
-                
-                <div style="display: flex; flex-direction: column; gap: 8px; width: 100%;">
+                <div id="outline-modal-actions" style="display: flex; flex-direction: column; gap: 8px; width: 100%;">
                     <a id="outline-modal-read-btn" href="#" target="_blank" class="notebook-export-btn" style="text-decoration: none; justify-content: center; height: 38px; border-radius: 8px; font-size: 12px; display: flex; align-items: center; gap: 6px; background: linear-gradient(135deg, #38bdf8, #0284c7); border: none; color: #ffffff;">
                         <i class="fa-solid fa-book-open"></i> Read Outline Online
                     </a>

@@ -3597,11 +3597,12 @@ window.handleRadioLanguageChange = function(lang) {
 // MEDIA VAULT — REAL-TIME ARCHIVE SEARCH ENGINE
 // ==========================================================================
 
-// Play sermon video in a beautiful popup modal directly inside the tab
+// Play sermon video in a beautiful popup modal directly inside the tab (supports direct MP4/Storage + YouTube/Facebook)
 window.playVideoArchive = function(url, title, speaker) {
-    url = window.getDirectMediaUrl(url);
+    url = window.getDirectMediaUrl(url) || '';
     const modal = document.getElementById("video-archive-modal");
     const player = document.getElementById("video-archive-player");
+    const iframeEl = document.getElementById("video-archive-iframe");
     const titleEl = document.getElementById("video-archive-modal-title");
     const speakerEl = document.getElementById("video-archive-modal-speaker");
 
@@ -3620,30 +3621,59 @@ window.playVideoArchive = function(url, title, speaker) {
     const liveVideo = document.getElementById("live-video-player");
     if (liveVideo) liveVideo.pause();
 
-    // Set source and labels
-    player.src = url;
-    player.load();
-    if (titleEl) titleEl.textContent = title.toUpperCase();
-    if (speakerEl) speakerEl.innerHTML = `<i class="fa-solid fa-user-tie" style="color: #38bdf8;"></i> ${escapeHtml(speaker)}`;
+    if (titleEl) titleEl.textContent = (title || 'Sermon Video').toUpperCase();
+    if (speakerEl) speakerEl.innerHTML = `<i class="fa-solid fa-user-tie" style="color: #38bdf8;"></i> ${escapeHtml(speaker || 'DCLM Osun II')}`;
 
-    // Show popup modal
+    const lower = url.toLowerCase();
+    const isYouTube = lower.includes("youtube.com") || lower.includes("youtu.be");
+    const isFacebook = lower.includes("facebook.com") || lower.includes("fb.watch");
+    const isIframeEmbed = isYouTube || isFacebook || lower.includes("player.vimeo.com");
+
+    if (isIframeEmbed && iframeEl) {
+        let embedSrc = url;
+        if (isYouTube) {
+            const matchYt = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|live\/|watch\?v=|watch\?.+&v=))([\w-]{6,})/);
+            if (matchYt && matchYt[1]) {
+                embedSrc = `https://www.youtube-nocookie.com/embed/${matchYt[1]}?autoplay=1&rel=0`;
+            }
+        } else if (isFacebook) {
+            embedSrc = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(url)}&show_text=false&autoplay=true`;
+        }
+        player.pause();
+        player.src = "";
+        player.style.display = "none";
+        iframeEl.src = embedSrc;
+        iframeEl.style.display = "block";
+    } else {
+        if (iframeEl) {
+            iframeEl.src = "";
+            iframeEl.style.display = "none";
+        }
+        player.style.display = "block";
+        player.src = url;
+        player.load();
+        player.play().catch(err => {
+            console.log("[Video Archive] Autoplay blocked:", err);
+        });
+    }
+
     modal.classList.add("active");
-
-    // Attempt autoplay
-    player.play().catch(err => {
-        console.log("[Video Archive] Autoplay blocked:", err);
-    });
 };
 
 // Close sermon video popup modal cleanly
 window.closeVideoArchiveModal = function() {
     const modal = document.getElementById("video-archive-modal");
     const player = document.getElementById("video-archive-player");
+    const iframeEl = document.getElementById("video-archive-iframe");
 
     if (modal) modal.classList.remove("active");
     if (player) {
         player.pause();
         player.src = "";
+    }
+    if (iframeEl) {
+        iframeEl.src = "";
+        iframeEl.style.display = "none";
     }
 };
 
@@ -3851,13 +3881,16 @@ window.renderLibraryTab = function() {
     
     // Apply search filter if query is present
     if (queryStr) {
-        items = items.filter(item => 
-            (item.title && item.title.toLowerCase().includes(queryStr)) ||
-            (item.speaker && item.speaker.toLowerCase().includes(queryStr)) ||
-            (item.author && item.author.toLowerCase().includes(queryStr)) ||
-            (item.category && item.category.toLowerCase().includes(queryStr)) ||
-            (item.hymnNumber && item.hymnNumber.toString() === queryStr)
-        );
+        items = items.filter(item => {
+            const parsedOutline = mode === 'outline' ? parseLibraryOutlineRecord(item) : null;
+            return (item.title && item.title.toLowerCase().includes(queryStr)) ||
+                (item.speaker && item.speaker.toLowerCase().includes(queryStr)) ||
+                (item.author && item.author.toLowerCase().includes(queryStr)) ||
+                (parsedOutline && parsedOutline.speaker.toLowerCase().includes(queryStr)) ||
+                (parsedOutline && parsedOutline.text.toLowerCase().includes(queryStr)) ||
+                (item.category && item.category.toLowerCase().includes(queryStr)) ||
+                (item.hymnNumber && item.hymnNumber.toString() === queryStr);
+        });
     }
     
     if (items.length === 0) {
@@ -3925,22 +3958,67 @@ window.renderLibraryTab = function() {
                 </div>
             `;
         } else if (mode === 'outline') {
-            const authorEscaped = escapedString(item.author || "DCLM Pulpit");
-            const outlineSrc = escapedString(item.content || item.outline_url || item.outlineUrl || "");
+            const parsed = parseLibraryOutlineRecord(item);
+            const speakerEscaped = escapeHtml(parsed.speaker || 'DCLM Pulpit');
+            const badgeLabel = parsed.pdfUrl ? 'PDF' : 'Study';
+            const outlineKey = escapedString(String(item.id || parsed.title || ''));
             return `
-                <div class="search-result-item search-result-card" onclick="window.openOutlineResource('${outlineSrc}', '${titleEscaped}', '${authorEscaped}')" style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background-color: rgba(13, 30, 49, 0.45); border: 1px solid rgba(255, 255, 255, 0.03); cursor: pointer; transition: all 0.2s;">
-                    <div style="width: 34px; height: 34px; background: rgba(56, 189, 248, 0.1); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.25); flex-shrink: 0;">
-                        <i class="fa-solid fa-file-pdf" style="font-size: 13px;"></i>
+                <div class="search-result-item search-result-card" onclick="window.openOutlineById('${outlineKey}')" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; background-color: rgba(13, 30, 49, 0.45); border: 1px solid rgba(255, 255, 255, 0.03); cursor: pointer; transition: all 0.2s;">
+                    <div style="display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;">
+                        <div style="width: 34px; height: 34px; background: rgba(56, 189, 248, 0.1); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.25); flex-shrink: 0;">
+                            <i class="fa-solid ${parsed.pdfUrl ? 'fa-file-pdf' : 'fa-book-open'}" style="font-size: 13px;"></i>
+                        </div>
+                        <div style="flex: 1; overflow: hidden; min-width: 0;">
+                            <span style="font-size: 13px; font-weight: 700; color: #ffffff; display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(parsed.title)}</span>
+                            <span style="font-size: 10px; color: #94a3b8; display: block; margin-top: 2px;">By ${speakerEscaped}</span>
+                        </div>
                     </div>
-                    <div style="flex: 1; overflow: hidden; min-width: 0;">
-                        <span style="font-size: 13px; font-weight: 700; color: #ffffff; display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(item.title)}</span>
-                        <span style="font-size: 10px; color: #94a3b8; display: block; margin-top: 2px;">By ${escapeHtml(item.author || 'DCLM Pulpit')}</span>
-                    </div>
-                    <div style="font-size: 9.5px; font-weight: 700; color: #38bdf8; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 20px; padding: 3px 8px; flex-shrink: 0; text-transform: uppercase; letter-spacing: 0.5px;">Study</div>
+                    <div style="font-size: 9.5px; font-weight: 700; color: #38bdf8; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 20px; padding: 3px 8px; flex-shrink: 0; text-transform: uppercase; letter-spacing: 0.5px;">${badgeLabel}</div>
                 </div>
             `;
         }
     }).join('');
+};
+
+function parseLibraryOutlineRecord(item) {
+    const raw = String(item?.content || item?.outline_url || item?.outlineUrl || '').trim();
+    let speaker = String(item?.author || item?.speaker || 'DCLM Pulpit').trim();
+    let pdfUrl = String(item?.pdf_url || item?.file_url || '').trim();
+    let text = '';
+
+    if (raw.startsWith('{')) {
+        try {
+            const j = JSON.parse(raw);
+            if (j.speaker || j.author) speaker = String(j.speaker || j.author).trim();
+            if (!pdfUrl && (j.pdfUrl || j.pdf_url || j.url)) pdfUrl = String(j.pdfUrl || j.pdf_url || j.url).trim();
+            if (j.text || j.summary) text = String(j.text || j.summary).trim();
+        } catch (_) {
+            text = raw;
+        }
+    } else if (/^(https?:\/\/|data:|\/)/i.test(raw)) {
+        if (!pdfUrl) pdfUrl = raw;
+    } else if (raw) {
+        text = raw;
+    }
+
+    if (pdfUrl && window.getDirectMediaUrl) {
+        pdfUrl = window.getDirectMediaUrl(pdfUrl);
+    }
+
+    return {
+        title: String(item?.title || 'Study Outline').trim(),
+        speaker: speaker || 'DCLM Pulpit',
+        pdfUrl,
+        text
+    };
+}
+
+window.openOutlineById = function(idOrTitle) {
+    const list = window._currentLibraryOutlines || [];
+    const found = list.find((o) => String(o.id || o.title || '') === String(idOrTitle || ''));
+    if (!found) return;
+    const parsed = parseLibraryOutlineRecord(found);
+    window.openOutlineResource(parsed.pdfUrl, parsed.title, parsed.speaker, parsed.text);
 };
 
 // Search outlines, sermons, or topics within active category
@@ -3949,33 +4027,52 @@ window.handleLibrarySearch = function(queryStr) {
     window.renderLibraryTab();
 };
 
-// Open the study outline modal player cleanly
-window.openOutlineResource = function(url, title, author) {
+// Open the study outline modal player cleanly (supports PDF links/files, written notes, or both)
+window.openOutlineResource = function(url, title, author, textNotes = '') {
     const modal = document.getElementById("outline-viewer-modal");
     const titleEl = document.getElementById("outline-modal-title");
     const authorEl = document.getElementById("outline-modal-author");
+    const bodyEl = document.getElementById("outline-modal-body");
+    const hintEl = document.getElementById("outline-modal-hint");
+    const actionsEl = document.getElementById("outline-modal-actions");
     const readBtn = document.getElementById("outline-modal-read-btn");
     const downloadBtn = document.getElementById("outline-modal-download-btn");
 
     if (!modal) return;
 
-    // Cache played outline metadata into persistent recently played list
-    if (url) {
-        const outlineId = url.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30);
+    const cleanUrl = url && window.getDirectMediaUrl ? window.getDirectMediaUrl(url) : (url || '');
+
+    if (cleanUrl) {
+        const outlineId = cleanUrl.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30);
         if (window.addToRecentlyPlayed) {
-            window.addToRecentlyPlayed({ id: outlineId, title, speaker: author, type: 'outline', url: url });
+            window.addToRecentlyPlayed({ id: outlineId, title, speaker: author, type: 'outline', url: cleanUrl });
         }
     }
 
-    if (titleEl) titleEl.textContent = title.toUpperCase();
-    if (authorEl) authorEl.innerHTML = `<i class="fa-solid fa-user-tie" style="color: #38bdf8;"></i> ${escapeHtml(author)}`;
+    if (titleEl) titleEl.textContent = (title || 'Study Outline').toUpperCase();
+    if (authorEl) authorEl.innerHTML = `<i class="fa-solid fa-user-tie" style="color: #38bdf8;"></i> ${escapeHtml(author || 'DCLM Pulpit')}`;
 
-    // Configure link URLs
-    if (readBtn) readBtn.href = url;
-    if (downloadBtn) {
-        downloadBtn.href = url;
-        // set dynamic file download name matching outlines
-        downloadBtn.download = `${title.replace(/\s+/g, '_')}_Outline.pdf`;
+    if (bodyEl) {
+        if (textNotes && textNotes.trim()) {
+            bodyEl.textContent = textNotes.trim();
+            bodyEl.style.display = "block";
+        } else {
+            bodyEl.textContent = "";
+            bodyEl.style.display = "none";
+        }
+    }
+
+    if (cleanUrl) {
+        if (actionsEl) actionsEl.style.display = "flex";
+        if (hintEl) hintEl.style.display = textNotes ? "none" : "block";
+        if (readBtn) readBtn.href = cleanUrl;
+        if (downloadBtn) {
+            downloadBtn.href = cleanUrl;
+            downloadBtn.download = `${(title || 'DCLM_Outline').replace(/\s+/g, '_')}_Outline.pdf`;
+        }
+    } else {
+        if (actionsEl) actionsEl.style.display = "none";
+        if (hintEl) hintEl.style.display = "none";
     }
 
     modal.classList.add("active");

@@ -1813,16 +1813,28 @@ window.updateRadioTrackDuration = async function(trackId, duration) {
 
 // ── Video tracks sync ──
 window._currentVideoTracks = [];
+let _videoTracksSyncSubscribed = false;
 window.refreshAdminMediaCatalog = async function() {
     try {
-        
-            const { data } = await supabase.from('video_tracks').select('*').order('created_at', { ascending: false });
-            if (data) {
-                window._currentVideoTracks = data;
-                if (window.renderLibraryVideos) window.renderLibraryVideos();
-                if (window.renderLibraryTab && window._currentLibraryTabMode === 'video') window.renderLibraryTab();
-            }
-        
+        const { data } = await supabase.from('video_tracks').select('*').order('created_at', { ascending: false });
+        if (data) {
+            window._currentVideoTracks = data;
+            if (window.renderLibraryVideos) window.renderLibraryVideos();
+            if (window.renderLibraryTab && window._currentLibraryTabMode === 'video') window.renderLibraryTab();
+        }
+        if (!_videoTracksSyncSubscribed) {
+            _videoTracksSyncSubscribed = true;
+            getFreshChannel('video_tracks_sync')
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'video_tracks' }, async () => {
+                    const { data: updated } = await supabase.from('video_tracks').select('*').order('created_at', { ascending: false });
+                    if (updated) {
+                        window._currentVideoTracks = updated;
+                        if (window.renderLibraryVideos) window.renderLibraryVideos();
+                        if (window.renderLibraryTab && window._currentLibraryTabMode === 'video') window.renderLibraryTab();
+                    }
+                })
+                .subscribe();
+        }
     } catch (err) {
         console.error("[DCLM] Library videos load error:", err);
     }

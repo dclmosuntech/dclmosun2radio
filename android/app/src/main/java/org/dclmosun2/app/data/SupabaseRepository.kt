@@ -470,13 +470,39 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
+                    val rawContent = o.optCleanString("content").trim()
+                    var parsedSpeaker = o.optCleanString("speaker").ifBlank { o.optCleanString("author") }
+                    var parsedText = ""
+                    var parsedPdf = normalizeDirectMediaUrl(o.optCleanString("pdf_url").ifBlank { o.optCleanString("file_url") })
+
+                    if (rawContent.startsWith("{")) {
+                        runCatching {
+                            val cj = JSONObject(rawContent)
+                            if (parsedSpeaker.isBlank()) {
+                                parsedSpeaker = cj.optCleanString("speaker").ifBlank { cj.optCleanString("author") }
+                            }
+                            parsedText = cj.optCleanString("text").ifBlank { cj.optCleanString("summary") }
+                            if (parsedPdf.isBlank()) {
+                                parsedPdf = normalizeDirectMediaUrl(cj.optCleanString("pdfUrl").ifBlank { cj.optCleanString("pdf_url") })
+                            }
+                        }
+                    } else if (rawContent.startsWith("http://", ignoreCase = true) ||
+                        rawContent.startsWith("https://", ignoreCase = true) ||
+                        rawContent.startsWith("data:", ignoreCase = true) ||
+                        rawContent.startsWith("/")
+                    ) {
+                        if (parsedPdf.isBlank()) parsedPdf = normalizeDirectMediaUrl(rawContent)
+                    } else {
+                        parsedText = rawContent
+                    }
+
                     add(
                         OutlineItem(
                             id = o.optString("id"),
                             title = o.optString("title", "Study Outline"),
-                            speaker = o.optString("speaker", "DCLM Osun II"),
-                            content = o.optString("content"),
-                            pdfUrl = normalizeDirectMediaUrl(o.optString("pdf_url").ifBlank { o.optString("file_url") }),
+                            speaker = parsedSpeaker.ifBlank { "DCLM Osun II" },
+                            content = parsedText,
+                            pdfUrl = parsedPdf,
                             createdAt = o.optString("created_at")
                         )
                     )
