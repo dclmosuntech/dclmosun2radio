@@ -370,12 +370,23 @@ function updateYtPlayerUi() {
     const range = getLiveTimelineRange(videoEl);
     const span = Math.max(4, range.end - range.start);
     const behindSec = Math.max(0, range.end - range.cur);
+    const aheadSec = Math.max(0, range.end - range.cur);
+    const activelyPlaying = Boolean(!videoEl.paused && videoEl.readyState >= 3 && aheadSec > 0.25);
+    if (activelyPlaying && liveDvrState.reconnecting) {
+        liveDvrState.reconnecting = false;
+        liveDvrState.reconnectReason = '';
+    }
     const atLive = liveDvrState.followLive && !videoEl.paused && behindSec <= 3.0;
     const msSinceWsByte = wsVideoController?.active ? (Date.now() - (wsVideoController.lastByteAt || 0)) : 0;
+    // YouTube-authentic roller rule: NEVER display roller over smoothly playing video!
+    // Only show when decoder is actually stopped/starved (readyState < 3) or network connection actively failed.
     const isBufferingWait = Boolean(
-        liveDvrState.reconnecting ||
-        navigator.onLine === false ||
-        (!videoEl.paused && videoEl.readyState < 3 && (range.end - range.cur <= 0.4 || msSinceWsByte > 2500))
+        !activelyPlaying &&
+        !videoEl.paused && (
+            liveDvrState.reconnecting ||
+            navigator.onLine === false ||
+            videoEl.readyState < 3
+        )
     );
 
     const playBtn = document.getElementById("yt-play-btn");
@@ -398,7 +409,10 @@ function updateYtPlayerUi() {
         if (spinner.style.display !== nextSpinDisp) spinner.style.display = nextSpinDisp;
     }
     if (spinnerText) {
-        const showReason = Boolean(liveDvrState.reconnecting || navigator.onLine === false);
+        const showReason = Boolean(
+            isBufferingWait &&
+            (navigator.onLine === false || (liveDvrState.reconnecting && (msSinceWsByte > 3500 || videoEl.readyState === 0)))
+        );
         const nextTxtDisp = showReason ? "inline-block" : "none";
         if (spinnerText.style.display !== nextTxtDisp) spinnerText.style.display = nextTxtDisp;
         const msg = navigator.onLine === false
@@ -782,6 +796,21 @@ function initYtPlayerControls() {
     if (liveDvrState.uiTickTimer) clearInterval(liveDvrState.uiTickTimer);
     liveDvrState.uiTickTimer = setInterval(updateYtPlayerUi, 250);
 
+    const videoElAttach = document.getElementById("live-video-player");
+    if (videoElAttach && !videoElAttach.dataset.rollerClearAttached) {
+        videoElAttach.dataset.rollerClearAttached = "1";
+        const clearRollerOnPlay = () => {
+            if (videoElAttach.readyState >= 3 && !videoElAttach.paused) {
+                liveDvrState.reconnecting = false;
+                liveDvrState.reconnectReason = '';
+                updateYtPlayerUi();
+            }
+        };
+        videoElAttach.addEventListener("playing", clearRollerOnPlay);
+        videoElAttach.addEventListener("canplay", clearRollerOnPlay);
+        videoElAttach.addEventListener("canplaythrough", clearRollerOnPlay);
+    }
+
     if (!window._liveVideoNetworkHooksAttached) {
         window._liveVideoNetworkHooksAttached = true;
         window.addEventListener("online", () => {
@@ -1155,9 +1184,10 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
                 window.syncToLiveEdge();
             }
 
-            // Detect stalled upstream or mobile packet loss while live -> show circular YouTube roller & silently cycle socket
+            // Detect stalled upstream or mobile packet loss while live ONLY when decoder buffer actually runs dry
             const idleMs = Date.now() - (ctrl.lastByteAt || 0);
-            if (idleMs > 4500 && !videoElement.paused) {
+            const isActuallyStarved = videoElement.readyState < 3 || (end - cur) <= 0.3;
+            if (idleMs > 5000 && !videoElement.paused && isActuallyStarved) {
                 liveDvrState.reconnecting = true;
                 liveDvrState.reconnectReason = navigator.onLine === false
                     ? "No internet · Waiting to reconnect…"
@@ -1501,12 +1531,22 @@ function syncActiveLivestreamPlayer(forceReload = false) {
                 return;
             }
             if (!status.online) {
-                liveDvrState.reconnecting = true;
-                liveDvrState.reconnectReason = navigator.onLine === false
-                    ? "No internet · Waiting to reconnect…"
-                    : "Connecting to live broadcast…";
-                setVideoStatusBadge("Connecting to broadcast signal...", "#facc15", "rgba(250, 204, 21, 0.12)");
-                updateYtPlayerUi();
+                const videoEl = document.getElementById("live-video-player");
+                const currentlyPlayingSmoothly = Boolean(
+                    wsVideoController?.active &&
+                    wsVideoController.firstPlayTried &&
+                    videoEl &&
+                    !videoEl.paused &&
+                    videoEl.readyState >= 3
+                );
+                if (!currentlyPlayingSmoothly) {
+                    liveDvrState.reconnecting = true;
+                    liveDvrState.reconnectReason = navigator.onLine === false
+                        ? "No internet · Waiting to reconnect…"
+                        : "Reconnecting to video stream…";
+                    setVideoStatusBadge("Waiting for broadcast signal...", "#facc15", "rgba(250, 204, 21, 0.12)");
+                    updateYtPlayerUi();
+                }
                 startRelayStandbyWatcher();
                 return;
             }
@@ -1594,6 +1634,22 @@ function updateFullscreenButtonsUi(active) {
     }
 }
 
+function lockMobileLandscapeFullscreen() {
+    try {
+        if (window.innerWidth <= 900 && screen.orientation && typeof screen.orientation.lock === 'function') {
+            screen.orientation.lock('landscape').catch(() => {});
+        }
+    } catch (_) {}
+}
+
+function unlockMobileOrientation() {
+    try {
+        if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+            screen.orientation.unlock();
+        }
+    } catch (_) {}
+}
+
 window.toggleVideoFullscreen = function() {
     const wrapper = document.getElementById("video-player-wrapper");
     const videoEl = document.getElementById("live-video-player");
@@ -1607,40 +1663,60 @@ window.toggleVideoFullscreen = function() {
         const exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
         if (exitFn) exitFn.call(document);
         wrapper.classList.remove("css-fullscreen");
+        document.body.classList.remove("video-css-fs-active");
+        document.body.style.overflow = "";
+        unlockMobileOrientation();
         updateFullscreenButtonsUi(false);
         return;
     }
 
     if (isCssFs) {
         wrapper.classList.remove("css-fullscreen");
+        document.body.classList.remove("video-css-fs-active");
         document.body.style.overflow = "";
+        unlockMobileOrientation();
         updateFullscreenButtonsUi(false);
         return;
     }
 
-    // Native fullscreen on wrapper (works across YouTube iframe + native video), fallback seamlessly to CSS viewport fullscreen on Android WebView/iOS
+    const isIframe = iframeWrapper && iframeWrapper.style.display !== 'none';
     const reqFn = wrapper.requestFullscreen || wrapper.webkitRequestFullscreen || wrapper.msRequestFullscreen;
+
+    // On iOS Safari where div requestFullscreen isn't available, open native iOS full-screen video directly
+    if (!reqFn && !isIframe && videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
+        try {
+            videoEl.webkitEnterFullscreen();
+            return;
+        } catch (_) {}
+    }
+
     if (reqFn) {
         try {
-            const p = reqFn.call(wrapper);
+            const p = wrapper.requestFullscreen
+                ? wrapper.requestFullscreen({ navigationUI: 'hide' })
+                : reqFn.call(wrapper);
             if (p && typeof p.then === 'function') {
-                p.then(() => updateFullscreenButtonsUi(true)).catch(() => {
-                    const isIframe = iframeWrapper && iframeWrapper.style.display !== 'none';
+                p.then(() => {
+                    lockMobileLandscapeFullscreen();
+                    updateFullscreenButtonsUi(true);
+                }).catch(() => {
                     if (!isIframe && videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
                         try { videoEl.webkitEnterFullscreen(); return; } catch (_) {}
                     }
                     wrapper.classList.add("css-fullscreen");
+                    document.body.classList.add("video-css-fs-active");
                     document.body.style.overflow = "hidden";
+                    lockMobileLandscapeFullscreen();
                     updateFullscreenButtonsUi(true);
                 });
                 return;
             }
+            lockMobileLandscapeFullscreen();
             updateFullscreenButtonsUi(true);
             return;
         } catch (_) {}
     }
 
-    const isIframe = iframeWrapper && iframeWrapper.style.display !== 'none';
     if (!isIframe && videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
         try {
             videoEl.webkitEnterFullscreen();
@@ -1649,27 +1725,39 @@ window.toggleVideoFullscreen = function() {
     }
 
     wrapper.classList.add("css-fullscreen");
+    document.body.classList.add("video-css-fs-active");
     document.body.style.overflow = "hidden";
+    lockMobileLandscapeFullscreen();
     updateFullscreenButtonsUi(true);
 };
 
 // Listen to native fullscreen changes and Escape key for CSS fullscreen fallback
-document.addEventListener("fullscreenchange", () => {
+const handleFsChange = () => {
     const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
     const wrapper = document.getElementById("video-player-wrapper");
-    if (!active && wrapper) {
-        wrapper.classList.remove("css-fullscreen");
-        document.body.style.overflow = "";
+    if (active) {
+        lockMobileLandscapeFullscreen();
+    } else {
+        unlockMobileOrientation();
+        if (wrapper) {
+            wrapper.classList.remove("css-fullscreen");
+            document.body.classList.remove("video-css-fs-active");
+            document.body.style.overflow = "";
+        }
     }
     updateFullscreenButtonsUi(active);
-});
+};
+document.addEventListener("fullscreenchange", handleFsChange);
+document.addEventListener("webkitfullscreenchange", handleFsChange);
 
 document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
         const wrapper = document.getElementById("video-player-wrapper");
         if (wrapper?.classList.contains("css-fullscreen")) {
             wrapper.classList.remove("css-fullscreen");
+            document.body.classList.remove("video-css-fs-active");
             document.body.style.overflow = "";
+            unlockMobileOrientation();
             updateFullscreenButtonsUi(false);
         }
     }

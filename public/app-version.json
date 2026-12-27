@@ -1,8 +1,8 @@
 {
-  "versionCode": 9,
-  "versionName": "2.7",
-  "apkUrl": "https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.7",
-  "releaseNotes": "Ultra-low-data audio & video streaming for weak connections, sleek non-fluctuating YouTube live player, and continuous circular roller loading instead of disconnecting on network drops.",
+  "versionCode": 10,
+  "versionName": "2.8",
+  "apkUrl": "https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.8",
+  "releaseNotes": "Removes buffering spinner during smooth playback, upgrades listener video quality with H.264 High Profile, and enables true edge-to-edge landscape fullscreen on mobile.",
   "mandatory": false,
-  "publishedAt": "2026-12-27T14:25:00Z"
+  "publishedAt": "2026-12-27T17:15:00Z"
 }

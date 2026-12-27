@@ -18,40 +18,40 @@ import {
 
 export const VIDEO_QUALITY_PRESETS = {
     economy: {
-        label: '360p Ultra-Low Data (~240 kbps / 119 MB/hr — 2G/3G Smooth)',
+        label: '360p Ultra-Low Data (~350 kbps / 168 MB/hr — 2G/3G Mobile)',
         width: 640,
         height: 360,
-        frameRate: 18,
-        videoBps: 240000,
+        frameRate: 20,
+        videoBps: 350000,
         audioBps: 24000,
-        estMbPerHrPerViewer: 119
+        estMbPerHrPerViewer: 168
     },
     compact: {
-        label: '480p Data Saver (~380 kbps / 184 MB/hr — Recommended Mobile + Desktop)',
+        label: '480p Crisp Balanced (~580 kbps / 275 MB/hr — Sharp Mobile + Desktop Default)',
         width: 854,
         height: 480,
-        frameRate: 20,
-        videoBps: 380000,
-        audioBps: 28000,
-        estMbPerHrPerViewer: 184
+        frameRate: 24,
+        videoBps: 580000,
+        audioBps: 32000,
+        estMbPerHrPerViewer: 275
     },
     standard: {
-        label: '540p Crisp Sanctuary (~560 kbps / 266 MB/hr — Fast 4G / Wi-Fi)',
-        width: 960,
-        height: 540,
-        frameRate: 22,
-        videoBps: 560000,
-        audioBps: 32000,
-        estMbPerHrPerViewer: 266
-    },
-    hd: {
-        label: '720p HD Broadcast (~900 kbps / 427 MB/hr — Studio Fiber/Wi-Fi)',
+        label: '720p HD Smooth (~950 kbps / 449 MB/hr — Crisp 4G / Wi-Fi)',
         width: 1280,
         height: 720,
         frameRate: 24,
-        videoBps: 900000,
+        videoBps: 950000,
         audioBps: 48000,
-        estMbPerHrPerViewer: 427
+        estMbPerHrPerViewer: 449
+    },
+    hd: {
+        label: '720p 30fps Studio (~1.45 Mbps / 681 MB/hr — High-Speed Fiber/Wi-Fi)',
+        width: 1280,
+        height: 720,
+        frameRate: 30,
+        videoBps: 1450000,
+        audioBps: 64000,
+        estMbPerHrPerViewer: 681
     }
 };
 
@@ -115,11 +115,14 @@ export function deriveVideoRelayUrls(relayBaseUrl) {
 export function getSupportedVideoMimeType() {
     if (typeof MediaRecorder === 'undefined') return '';
     const candidates = [
+        'video/mp4;codecs=avc1.64001F,mp4a.40.2',
+        'video/mp4;codecs=avc1.4D401F,mp4a.40.2',
+        'video/mp4;codecs=avc1.64001E,mp4a.40.2',
+        'video/mp4;codecs=avc1.4D401E,mp4a.40.2',
         'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-        'video/mp4;codecs=avc1,mp4a.40.2',
-        'video/mp4',
-        'video/webm;codecs=vp8,opus',
         'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/mp4',
         'video/webm'
     ];
     return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
@@ -733,7 +736,7 @@ export async function startBrowserVideoBroadcast({
                 mimeType,
                 videoBitsPerSecond: preset.videoBps,
                 audioBitsPerSecond: preset.audioBps,
-                videoKeyFrameIntervalDuration: 1000
+                videoKeyFrameIntervalDuration: 1500
             });
         } catch (_) {
             try {

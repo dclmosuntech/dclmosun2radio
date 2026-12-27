@@ -677,7 +677,6 @@ body {
     overflow: hidden;
     box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    contain: layout style;
 }
 
 .video-player-wrapper video {
@@ -1273,7 +1272,18 @@ body {
 .video-player-wrapper.css-fullscreen {
     position: fixed !important;
     inset: 0 !important;
-    z-index: 99999 !important;
+    z-index: 999999 !important;
+}
+
+body.video-css-fs-active .app-header,
+body.video-css-fs-active .bottom-nav,
+body.video-css-fs-active .audio-player-bar {
+    display: none !important;
+}
+
+body.video-css-fs-active .content-container {
+    padding: 0 !important;
+    overflow: visible !important;
 }
 
 .video-player-wrapper:fullscreen video,

@@ -140,6 +140,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -195,6 +196,8 @@ fun WatchLiveScreen(
     chatMessages: List<ChatMessage>,
     reactions: List<FloatingReaction>,
     isLoggedIn: Boolean,
+    isFullscreen: Boolean = false,
+    onFullscreenChanged: (Boolean) -> Unit = {},
     onPresenceChanged: (Boolean) -> Unit,
     onPauseAudioForVideo: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -369,8 +372,6 @@ fun WatchLiveScreen(
 
     // Online Live Stream State (#live-stream-online-content)
     var chatInput by remember { mutableStateOf("") }
-    var isFullscreen by remember { mutableStateOf(false) }
-    val ctx = LocalContext.current
 
     val trimmedUrl = liveVideo.videoUrl.trim()
     val lowerUrl = trimmedUrl.lowercase()
@@ -388,7 +389,7 @@ fun WatchLiveScreen(
     )
 
     val playerSlot = remember(liveVideo) {
-        movableContentOf {
+        movableContentOf<Boolean> { currentFs ->
             EmbeddedOrNativeVideoPlayer(
                 url = liveVideo.videoUrl,
                 wsVideoUrl = liveVideo.wsVideoUrl,
@@ -398,43 +399,23 @@ fun WatchLiveScreen(
                 title = liveVideo.title,
                 viewerCount = viewerCount,
                 isSignalConnecting = isRelayStream && !relayOnline,
-                isFullscreen = isFullscreen,
+                isFullscreen = currentFs,
                 isLiveStream = true,
-                onToggleFullscreen = { isFullscreen = !isFullscreen }
+                onToggleFullscreen = { onFullscreenChanged(!currentFs) }
             )
-        }
-    }
-
-    DisposableEffect(isFullscreen) {
-        val activity = ctx as? Activity
-        if (isFullscreen) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-        onDispose {
-            if (isFullscreen) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
         }
     }
 
     if (isFullscreen) {
-        Dialog(
-            onDismissRequest = { isFullscreen = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
+        // Render full-bleed inside the SAME MainActivity window with same live ExoPlayer instance
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                playerSlot()
-            }
+            playerSlot(true)
         }
+        return
     }
 
     Column(
@@ -456,9 +437,7 @@ fun WatchLiveScreen(
                 .aspectRatio(16f / 9f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (!isFullscreen) {
-                    playerSlot()
-                }
+                playerSlot(false)
 
                 // Red LIVE badge & viewer pill only needed here for iframe embeds; direct ExoPlayer uses sleek auto-hiding YouTube top bar
                 if (!isDirectVideo) {
@@ -942,6 +921,8 @@ fun EmbeddedOrNativeVideoPlayer(
             }
         }
 
+        var fillFullscreen by remember { mutableStateOf(false) }
+
         val playerStage = remember(exoPlayer, isLiveStream, isRelayVideo) {
             movableContentOf {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -951,6 +932,11 @@ fun EmbeddedOrNativeVideoPlayer(
                                 player = exoPlayer
                                 useController = false
                                 keepScreenOn = true
+                                resizeMode = if (effectiveFullscreen && fillFullscreen) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                } else {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -960,6 +946,11 @@ fun EmbeddedOrNativeVideoPlayer(
                         update = { pv ->
                             if (pv.player !== exoPlayer) pv.player = exoPlayer
                             pv.useController = false
+                            pv.resizeMode = if (effectiveFullscreen && fillFullscreen) {
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            } else {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -969,13 +960,11 @@ fun EmbeddedOrNativeVideoPlayer(
                         isLiveStream = isLiveStream || isRelayVideo,
                         title = title,
                         viewerCount = viewerCount,
-                        externalBuffering = isRecoveringNetwork || isSignalConnecting,
-                        reconnectStatusText = when {
-                            isRecoveringNetwork -> "Reconnecting stream…"
-                            isSignalConnecting -> "Connecting broadcast…"
-                            else -> null
-                        },
+                        externalBuffering = isRecoveringNetwork,
+                        reconnectStatusText = if (isRecoveringNetwork) "Reconnecting stream…" else null,
                         isFullscreen = effectiveFullscreen,
+                        isFillScreen = fillFullscreen,
+                        onToggleFillScreen = { fillFullscreen = !fillFullscreen },
                         onToggleFullscreen = toggleFullscreenAction
                     )
                 }
@@ -1065,10 +1054,13 @@ private fun YouTubeVideoOverlay(
     externalBuffering: Boolean = false,
     reconnectStatusText: String? = null,
     isFullscreen: Boolean,
+    isFillScreen: Boolean = false,
+    onToggleFillScreen: () -> Unit = {},
     onToggleFullscreen: () -> Unit
 ) {
     var isPlaying by remember(exoPlayer) { mutableStateOf(exoPlayer.isPlaying) }
-    var isBuffering by remember(exoPlayer) { mutableStateOf(exoPlayer.playbackState == Player.STATE_BUFFERING) }
+    var playbackState by remember(exoPlayer) { mutableIntStateOf(exoPlayer.playbackState) }
+    var showBufferingSpinner by remember(exoPlayer) { mutableStateOf(false) }
     var isMuted by remember(exoPlayer) { mutableStateOf(exoPlayer.volume == 0f) }
     var playbackSpeed by remember(exoPlayer) { mutableFloatStateOf(exoPlayer.playbackParameters.speed) }
     var currentPosMs by remember(exoPlayer) { mutableLongStateOf(0L) }
@@ -1093,7 +1085,7 @@ private fun YouTubeVideoOverlay(
     LaunchedEffect(exoPlayer) {
         while (isActive) {
             isPlaying = exoPlayer.isPlaying
-            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+            playbackState = exoPlayer.playbackState
             isMuted = exoPlayer.volume == 0f
             playbackSpeed = exoPlayer.playbackParameters.speed
 
@@ -1125,8 +1117,25 @@ private fun YouTubeVideoOverlay(
         }
     }
 
-    val effectiveBuffering = externalBuffering || (isBuffering && isPlaying) ||
-        (exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING)
+    val isActivelyPlaying = isPlaying || (playbackState == Player.STATE_READY && exoPlayer.playWhenReady)
+    val rawWantSpinner = !isActivelyPlaying && (
+        externalBuffering ||
+        (exoPlayer.playWhenReady && playbackState == Player.STATE_BUFFERING)
+    )
+
+    // Never flash roller on smooth playback or brief 300ms frame transitions; show immediately only on real stall/drop
+    LaunchedEffect(rawWantSpinner, externalBuffering) {
+        if (!rawWantSpinner) {
+            showBufferingSpinner = false
+        } else if (externalBuffering) {
+            showBufferingSpinner = true
+        } else {
+            delay(400L)
+            showBufferingSpinner = true
+        }
+    }
+
+    val effectiveBuffering = !isActivelyPlaying && showBufferingSpinner
     val effectiveEnd = maxOf(liveEdgeMs, 4_000L)
     val atLive = isDynamicLive && isPlaying && behindMs <= 2_800L && !effectiveBuffering
     val currentRatio = when {
@@ -1572,8 +1581,29 @@ private fun YouTubeVideoOverlay(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (isFullscreen) {
+                            Surface(
+                                color = if (isFillScreen) Color(0xFFFF0033).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onToggleFillScreen()
+                                        lastInteractionMs = System.currentTimeMillis()
+                                    }
+                            ) {
+                                Text(
+                                    text = if (isFillScreen) "FILL" else "FIT",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
                         Surface(
                             color = Color.White.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(6.dp),
@@ -1603,7 +1633,7 @@ private fun YouTubeVideoOverlay(
                                 lastInteractionMs = System.currentTimeMillis()
                                 onToggleFullscreen()
                             },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,

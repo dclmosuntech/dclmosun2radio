@@ -3,6 +3,7 @@ package org.dclmosun2.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -10,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -25,13 +27,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.dclmosun2.app.data.PlaybackMode
 import org.dclmosun2.app.ui.AppScreen
 import org.dclmosun2.app.ui.DclmViewModel
@@ -57,6 +65,7 @@ import org.dclmosun2.app.ui.theme.DclmTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: DclmViewModel by viewModels()
+    private var isVideoFullscreenState by mutableStateOf(false)
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -97,6 +106,10 @@ class MainActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
+                    if (isVideoFullscreenState) {
+                        isVideoFullscreenState = false
+                        return
+                    }
                     val state = viewModel.uiState.value
                     when {
                         state.authSheetOpen -> viewModel.closeAuthSheet()
@@ -123,6 +136,32 @@ class MainActivity : ComponentActivity() {
                 val playerState by viewModel.playerState.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
 
+                LaunchedEffect(uiState.currentScreen) {
+                    if (uiState.currentScreen != AppScreen.WATCH_LIVE && isVideoFullscreenState) {
+                        isVideoFullscreenState = false
+                    }
+                }
+
+                DisposableEffect(isVideoFullscreenState) {
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    if (isVideoFullscreenState) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            val lp = window.attributes
+                            lp.layoutInDisplayCutoutMode =
+                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                            window.attributes = lp
+                        }
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    } else {
+                        controller.show(WindowInsetsCompat.Type.systemBars())
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                    onDispose { }
+                }
+
                 LaunchedEffect(uiState.toastMessage) {
                     val msg = uiState.toastMessage
                     if (!msg.isNullOrBlank()) {
@@ -136,46 +175,54 @@ class MainActivity : ComponentActivity() {
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
-                        DclmHeaderBar(
-                            currentScreen = uiState.currentScreen,
-                            greeting = viewModel.getGreetingText(),
-                            profile = uiState.profile,
-                            liveAudio = uiState.liveAudio,
-                            onBackClick = { viewModel.navigateBackOrHome() },
-                            onAvatarClick = { viewModel.navigateTo(AppScreen.ACCOUNT, checkGuestGate = false) },
-                            onLogoClick = { viewModel.openRadio(autoStart = true) }
-                        )
+                        if (!isVideoFullscreenState) {
+                            DclmHeaderBar(
+                                currentScreen = uiState.currentScreen,
+                                greeting = viewModel.getGreetingText(),
+                                profile = uiState.profile,
+                                liveAudio = uiState.liveAudio,
+                                onBackClick = { viewModel.navigateBackOrHome() },
+                                onAvatarClick = { viewModel.navigateTo(AppScreen.ACCOUNT, checkGuestGate = false) },
+                                onLogoClick = { viewModel.openRadio(autoStart = true) }
+                            )
+                        }
                     },
                     bottomBar = {
-                        Column {
-                            if (playerState.activeSession && uiState.currentScreen != AppScreen.RADIO) {
-                                MiniAudioPlayerBar(
-                                    player = playerState,
-                                    onOpenRadio = {
-                                        if (playerState.mode == PlaybackMode.HYMN) {
-                                            viewModel.navigateTo(AppScreen.HYMNS, checkGuestGate = false)
-                                        } else {
-                                            viewModel.openRadio(autoStart = false)
-                                        }
-                                    },
-                                    onTogglePlayPause = { viewModel.radioController.togglePlayPause() },
-                                    onStop = { viewModel.radioController.stopSession() }
+                        if (!isVideoFullscreenState) {
+                            Column {
+                                if (playerState.activeSession && uiState.currentScreen != AppScreen.RADIO) {
+                                    MiniAudioPlayerBar(
+                                        player = playerState,
+                                        onOpenRadio = {
+                                            if (playerState.mode == PlaybackMode.HYMN) {
+                                                viewModel.navigateTo(AppScreen.HYMNS, checkGuestGate = false)
+                                            } else {
+                                                viewModel.openRadio(autoStart = false)
+                                            }
+                                        },
+                                        onTogglePlayPause = { viewModel.radioController.togglePlayPause() },
+                                        onStop = { viewModel.radioController.stopSession() }
+                                    )
+                                }
+                                DclmBottomNavBar(
+                                    currentScreen = uiState.currentScreen,
+                                    onSelect = { screen ->
+                                        if (screen == AppScreen.RADIO) viewModel.openRadio(autoStart = true)
+                                        else viewModel.navigateTo(screen)
+                                    }
                                 )
                             }
-                            DclmBottomNavBar(
-                                currentScreen = uiState.currentScreen,
-                                onSelect = { screen ->
-                                    if (screen == AppScreen.RADIO) viewModel.openRadio(autoStart = true)
-                                    else viewModel.navigateTo(screen)
-                                }
-                            )
                         }
                     }
                 ) { innerPadding ->
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
+                        modifier = if (isVideoFullscreenState) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                        }
                     ) {
                         val homeUpdate = uiState.availableUpdate
                         if (uiState.currentScreen == AppScreen.HOME && homeUpdate != null && !uiState.updateBannerDismissed) {
@@ -223,6 +270,8 @@ class MainActivity : ComponentActivity() {
                                 chatMessages = uiState.liveChat,
                                 reactions = uiState.liveReactions,
                                 isLoggedIn = uiState.profile.isLoggedIn,
+                                isFullscreen = isVideoFullscreenState,
+                                onFullscreenChanged = { isVideoFullscreenState = it },
                                 onPresenceChanged = { active -> viewModel.setVideoWatchingPresence(active) },
                                 onPauseAudioForVideo = { viewModel.pauseAudioForVideo() },
                                 onSendMessage = { txt -> viewModel.sendLiveChatMessage(txt) },
