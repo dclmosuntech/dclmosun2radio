@@ -39,6 +39,11 @@ data class LiveAudioSettings(
 
 data class LiveVideoSettings(
     val videoUrl: String = "",
+    val wsVideoUrl: String = "",
+    val hlsVideoUrl: String = "",
+    val title: String = "",
+    val mimeType: String = "",
+    val sourceMode: String = "",
     val announcement: String = "DCLM OSUN 2 HQ Feed Offline. Please check back later or enjoy our offline resources."
 )
 

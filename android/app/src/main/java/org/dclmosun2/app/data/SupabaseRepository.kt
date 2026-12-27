@@ -185,18 +185,25 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
         )
     }
 
+    private fun parseLiveVideo(v: JSONObject): LiveVideoSettings = LiveVideoSettings(
+        videoUrl = v.optString("videoUrl").trim(),
+        wsVideoUrl = v.optString("wsVideoUrl").trim(),
+        hlsVideoUrl = v.optString("hlsVideoUrl").trim(),
+        title = v.optString("title").trim(),
+        mimeType = v.optString("mimeType").trim(),
+        sourceMode = v.optString("sourceMode").trim(),
+        announcement = v.optString("announcement").ifBlank {
+            "DCLM OSUN 2 HQ Feed Offline. Please check back later or enjoy our offline resources."
+        }
+    )
+
     suspend fun fetchLiveVideoSettings(): LiveVideoSettings? = withContext(Dispatchers.IO) {
         try {
             val raw = restGet("app_settings?key=eq.live_video&select=value") ?: return@withContext null
             val arr = JSONArray(raw)
             if (arr.length() == 0) return@withContext null
             val v = arr.getJSONObject(0).optJSONObject("value") ?: return@withContext null
-            LiveVideoSettings(
-                videoUrl = v.optString("videoUrl").trim(),
-                announcement = v.optString("announcement").ifBlank {
-                    "DCLM OSUN 2 HQ Feed Offline. Please check back later or enjoy our offline resources."
-                }
-            )
+            parseLiveVideo(v)
         } catch (_: Exception) {
             null
         }
@@ -1024,9 +1031,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                             _events.tryEmit(RealtimeEvent.LiveAudioUpdated(parseLiveAudio(valObj, record.optString("last_updated"))))
                         } else if (key == "live_video" && valObj != null) {
                             _events.tryEmit(
-                                RealtimeEvent.LiveVideoUpdated(
-                                    LiveVideoSettings(valObj.optString("videoUrl").trim(), valObj.optString("announcement"))
-                                )
+                                RealtimeEvent.LiveVideoUpdated(parseLiveVideo(valObj))
                             )
                         }
                     }

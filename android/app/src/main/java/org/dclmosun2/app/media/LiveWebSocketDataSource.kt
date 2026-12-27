@@ -36,11 +36,15 @@ class LiveWebSocketDataSource(
     }
 
     companion object {
-        private const val INITIAL_CONNECT_TIMEOUT_MS = 5000L
-        private const val SILENCE_FAILOVER_MS = 12000L
+        private const val AUDIO_CONNECT_TIMEOUT_MS = 5000L
+        private const val VIDEO_CONNECT_TIMEOUT_MS = 9000L
+        private const val AUDIO_SILENCE_FAILOVER_MS = 12000L
+        private const val VIDEO_SILENCE_FAILOVER_MS = 16000L
         private const val SILENT_CYCLE_MS = 5000L
-        private const val MAX_QUEUE_BYTES = 44000 // ~7.3s @ 48kbps
-        private const val TRIM_TARGET_BYTES = 14000 // ~2.3s @ 48kbps
+        private const val AUDIO_MAX_QUEUE_BYTES = 44000 // ~7.3s @ 48kbps
+        private const val AUDIO_TRIM_TARGET_BYTES = 14000 // ~2.3s @ 48kbps
+        private const val VIDEO_MAX_QUEUE_BYTES = 1_572_864 // ~1.5MB fMP4 cushion
+        private const val VIDEO_TRIM_TARGET_BYTES = 524_288 // ~512KB
     }
 
     private val chunks = LinkedBlockingDeque<ByteArray>()
@@ -53,13 +57,16 @@ class LiveWebSocketDataSource(
     private var currentChunk: ByteArray? = null
     private var currentOffset = 0
     private var transferActive = false
+    private var isVideoStream = false
 
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var hasReceivedAudio = false
+    @Volatile private var hasStartedReading = false
     @Volatile private var remoteEnded = false
     @Volatile private var initialFailureReason: String? = null
     @Volatile private var lastAudioAtMs = 0L
     @Volatile private var reconnectAttempt = 0
+    @Volatile private var videoSessionId: String = ""
 
     private var scheduler: ScheduledExecutorService? = null
 
@@ -69,12 +76,31 @@ class LiveWebSocketDataSource(
         }
     }
 
-    private fun openSocket() {
+    private fun buildConnectUrl(isReconnect: Boolean): String {
+        val base = dataSpecUri?.toString() ?: return ""
+        if (!isReconnect || !isVideoStream || videoSessionId.isBlank()) return base
+        val sep = if (base.contains('?')) '&' else '?'
+        return "${base}${sep}resumeSession=${Uri.encode(videoSessionId)}"
+    }
+
+    private fun openSocket(isReconnect: Boolean = false) {
         if (closed.get()) return
-        val uriStr = dataSpecUri?.toString() ?: return
+        val uriStr = buildConnectUrl(isReconnect)
+        if (uriStr.isBlank()) return
         val req = Request.Builder().url(uriStr).build()
         var thisWs: WebSocket? = null
         thisWs = okHttpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (closed.get() || activeWs !== webSocket) return
+                if (isVideoStream) {
+                    runCatching {
+                        val obj = org.json.JSONObject(text)
+                        val sid = obj.optString("sessionId")
+                        if (sid.isNotBlank()) videoSessionId = sid
+                    }
+                }
+            }
+
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 if (closed.get() || activeWs !== webSocket) return
                 val arr = bytes.toByteArray()
@@ -89,9 +115,11 @@ class LiveWebSocketDataSource(
                 chunks.offerLast(arr)
                 queuedBytes.addAndGet(arr.size)
 
-                // Keep stream near live edge if cellular burst causes excess queue buildup
-                if (queuedBytes.get() > MAX_QUEUE_BYTES && chunks.size > 1) {
-                    while (queuedBytes.get() > TRIM_TARGET_BYTES && chunks.size > 1) {
+                val maxQ = if (isVideoStream) VIDEO_MAX_QUEUE_BYTES else AUDIO_MAX_QUEUE_BYTES
+                val trimTarget = if (isVideoStream) VIDEO_TRIM_TARGET_BYTES else AUDIO_TRIM_TARGET_BYTES
+                // Never evict unconsumed init header on first video chunk before extractor reads it
+                if ((!isVideoStream || hasStartedReading) && queuedBytes.get() > maxQ && chunks.size > 1) {
+                    while (queuedBytes.get() > trimTarget && chunks.size > 1) {
                         val dropped = chunks.pollFirst() ?: break
                         queuedBytes.addAndGet(-dropped.size)
                     }
@@ -149,7 +177,7 @@ class LiveWebSocketDataSource(
             exec.schedule({
                 reconnectPending.set(false)
                 if (!closed.get() && !remoteEnded) {
-                    openSocket()
+                    openSocket(isReconnect = hasStartedReading)
                 }
             }, delayMs, TimeUnit.MILLISECONDS)
         }.onFailure {
@@ -161,19 +189,23 @@ class LiveWebSocketDataSource(
         closed.set(false)
         remoteEnded = false
         hasReceivedAudio = false
+        hasStartedReading = false
+        videoSessionId = ""
         initialFailureReason = null
         currentChunk = null
         currentOffset = 0
         queuedBytes.set(0)
         chunks.clear()
         dataSpecUri = dataSpec.uri
+        isVideoStream = (dataSpecUri?.toString() ?: "").contains("ws-video-live", ignoreCase = true)
         lastAudioAtMs = System.currentTimeMillis()
         scheduler = Executors.newSingleThreadScheduledExecutor()
 
         transferInitializing(dataSpec)
-        openSocket()
+        openSocket(isReconnect = false)
 
-        val deadline = System.currentTimeMillis() + INITIAL_CONNECT_TIMEOUT_MS
+        val connectTimeout = if (isVideoStream) VIDEO_CONNECT_TIMEOUT_MS else AUDIO_CONNECT_TIMEOUT_MS
+        val deadline = System.currentTimeMillis() + connectTimeout
         synchronized(waitLock) {
             while (!closed.get() && !hasReceivedAudio && initialFailureReason == null && !remoteEnded) {
                 val remaining = deadline - System.currentTimeMillis()
@@ -187,7 +219,7 @@ class LiveWebSocketDataSource(
             throw IOException("Live WebSocket open cancelled")
         }
         if (!hasReceivedAudio) {
-            val reason = initialFailureReason ?: "Live WebSocket timed out awaiting initial audio"
+            val reason = initialFailureReason ?: "Live WebSocket timed out awaiting initial data"
             cleanupSocket()
             throw IOException(reason)
         }
@@ -200,10 +232,12 @@ class LiveWebSocketDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (closed.get()) return C.RESULT_END_OF_INPUT
         if (length == 0) return 0
+        val failoverMs = if (isVideoStream) VIDEO_SILENCE_FAILOVER_MS else AUDIO_SILENCE_FAILOVER_MS
 
         while (!closed.get()) {
             val chunk = currentChunk
             if (chunk != null && currentOffset < chunk.size) {
+                hasStartedReading = true
                 val avail = chunk.size - currentOffset
                 val toCopy = avail.coerceAtMost(length)
                 System.arraycopy(chunk, currentOffset, buffer, offset, toCopy)
@@ -229,7 +263,7 @@ class LiveWebSocketDataSource(
             }
 
             val silentMs = System.currentTimeMillis() - lastAudioAtMs
-            if (silentMs > SILENCE_FAILOVER_MS) {
+            if (silentMs > failoverMs) {
                 return C.RESULT_END_OF_INPUT
             }
             if (silentMs > SILENT_CYCLE_MS && !reconnectPending.get()) {

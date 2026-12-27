@@ -749,17 +749,22 @@ function initializeRealtimeSettingsSync() {
 }
 
 function applyVideoSettingsUI(value) {
-    window._liveVideoSettings = value;
-    
+    window._liveVideoSettings = value || {};
+
+    const titleEl = document.getElementById("stream-broadcast-title");
+    if (titleEl) {
+        titleEl.textContent = value?.title || "DCLM Osun State II Live Broadcast";
+    }
+
     // Update live announcement text
     const annBox = document.getElementById("stream-announcement-text");
-    if (annBox && value.announcement) {
-        annBox.textContent = value.announcement;
+    if (annBox && value?.announcement !== undefined) {
+        annBox.textContent = value.announcement || "";
     }
 
     // Refresh live-stream player if on stream page
     if (window.initializeLiveVideoPlayer) {
-        window.initializeLiveVideoPlayer(value.videoUrl);
+        window.initializeLiveVideoPlayer(value?.videoUrl || "", value);
     }
 }
 

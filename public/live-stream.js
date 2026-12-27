@@ -58,10 +58,21 @@ function deactivateLiveViewSystems() {
         clearInterval(liveStreamState.viewerIntervalId);
         liveStreamState.viewerIntervalId = null;
     }
+
+    // Tear down WebSocket + MSE low-latency engine if active
+    stopWsMseVideoLive(document.getElementById("live-video-player"));
+    activeStreamSignature = '';
+    if (hlsInstance) {
+        try { hlsInstance.destroy(); } catch (_) {}
+        hlsInstance = null;
+    }
     
     // Pause native video player
     const player = document.getElementById("live-video-player");
-    if (player) player.pause();
+    if (player) {
+        player.pause();
+        player.playbackRate = 1.0;
+    }
 
     // Mute/pause iframe embed
     const iframeWrapper = document.getElementById("live-iframe-wrapper");
@@ -76,17 +87,58 @@ function deactivateLiveViewSystems() {
 }
 
 // ==========================================================================
-// UNIVERSAL VIDEO STREAM ENGINE CONTROLLER (YouTube, Facebook, HLS, MP4)
+// UNIVERSAL VIDEO STREAM ENGINE CONTROLLER (YouTube, Facebook, Relay WS/MSE, HLS, MP4)
 // ==========================================================================
 let hlsInstance = null;
+let wsVideoController = null;
+let activeStreamSignature = '';
+
+function pauseBackgroundAudioForVideo() {
+    const gp = document.getElementById("global-radio-player");
+    if (gp && !gp.paused) {
+        try { gp.pause(); } catch (_) {}
+    }
+}
+
+function setVideoStatusBadge(text, color = "#38ef7d", bg = "rgba(56, 239, 125, 0.1)") {
+    const statusText = document.getElementById("stream-status-text");
+    if (!statusText) return;
+    statusText.textContent = text;
+    statusText.style.color = color;
+    statusText.style.backgroundColor = bg;
+}
+
+function attemptAutoPlayVideo(videoElement, liveLabel) {
+    if (!videoElement) return;
+    const playPromise = videoElement.play();
+    if (!playPromise || typeof playPromise.then !== 'function') {
+        pauseBackgroundAudioForVideo();
+        return;
+    }
+    playPromise.then(() => {
+        pauseBackgroundAudioForVideo();
+        if (liveLabel) setVideoStatusBadge(liveLabel);
+    }).catch((err) => {
+        if (err && (err.name === 'NotAllowedError' || /user/i.test(err.message || ''))) {
+            videoElement.muted = true;
+            videoElement.play().then(() => {
+                setVideoStatusBadge("Live Video Playing (Tap speaker icon for sound)", "#facc15", "rgba(250, 204, 21, 0.12)");
+            }).catch(() => {
+                setVideoStatusBadge("Tap Play to start Live Video", "#facc15", "rgba(250, 204, 21, 0.12)");
+            });
+        }
+    });
+}
 
 // Universal Video Stream URL Parser
-function parseVideoStreamUrl(rawUrl) {
+function parseVideoStreamUrl(rawUrl, settings) {
     if (!rawUrl || typeof rawUrl !== 'string') {
         return { type: 'empty', url: '' };
     }
     const url = rawUrl.trim();
     if (!url) return { type: 'empty', url: '' };
+
+    const meta = settings || window._liveVideoSettings || {};
 
     // 1. YouTube (watch?v=, youtu.be/, /live/, /embed/, /shorts/)
     const ytMatch = url.match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?|live)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/ ]{11})/i);
@@ -109,7 +161,20 @@ function parseVideoStreamUrl(rawUrl) {
         };
     }
 
-    // 3. HLS (.m3u8)
+    // 3. Direct Browser Studio Cloud Relay (/video-live + /ws-video-live + /video-live.m3u8)
+    if (meta.sourceMode === 'browser-relay' || meta.wsVideoUrl || /\/video-live(?:$|\?)/i.test(url)) {
+        const wsVideoUrl = meta.wsVideoUrl || url.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:').replace(/\/video-live(?:$|\?.*)/i, '/ws-video-live');
+        const hlsVideoUrl = meta.hlsVideoUrl || url.replace(/\/video-live(?:$|\?.*)/i, '/video-live.m3u8');
+        return {
+            type: 'relay-video',
+            url: url,
+            wsUrl: wsVideoUrl,
+            hlsUrl: hlsVideoUrl,
+            mimeType: meta.mimeType || 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'
+        };
+    }
+
+    // 4. HLS (.m3u8)
     if (/\.m3u8(?:$|\?)/i.test(url)) {
         return {
             type: 'hls',
@@ -117,7 +182,7 @@ function parseVideoStreamUrl(rawUrl) {
         };
     }
 
-    // 4. Direct HTML5 Video (mp4, webm, ogg)
+    // 5. Direct HTML5 Video (mp4, webm, ogg)
     if (/\.(mp4|webm|ogg)(?:$|\?)/i.test(url)) {
         return {
             type: 'video',
@@ -125,7 +190,7 @@ function parseVideoStreamUrl(rawUrl) {
         };
     }
 
-    // 5. Generic embed / iframe
+    // 6. Generic embed / iframe
     if (url.includes('/embed') || url.includes('player.')) {
         return {
             type: 'iframe',
@@ -142,76 +207,327 @@ function parseVideoStreamUrl(rawUrl) {
 }
 window.parseVideoStreamUrl = parseVideoStreamUrl;
 
-function syncActiveLivestreamPlayer() {
+function stopWsMseVideoLive(videoElement) {
+    const ctrl = wsVideoController;
+    wsVideoController = null;
+    if (ctrl) {
+        ctrl.active = false;
+        if (ctrl.reconnectTimer) {
+            clearTimeout(ctrl.reconnectTimer);
+            ctrl.reconnectTimer = null;
+        }
+        if (ctrl.ws) {
+            try { ctrl.ws.close(1000, 'viewer-stop'); } catch (_) {}
+            ctrl.ws = null;
+        }
+        if (ctrl.ms && ctrl.ms.readyState === 'open' && ctrl.sb && !ctrl.sb.updating) {
+            try { ctrl.ms.endOfStream(); } catch (_) {}
+        }
+        if (ctrl.objectUrl) {
+            try { URL.revokeObjectURL(ctrl.objectUrl); } catch (_) {}
+        }
+    }
+    if (videoElement) {
+        videoElement.playbackRate = 1.0;
+        if (videoElement.dataset && videoElement.dataset.wsMseActive === '1') {
+            videoElement.removeAttribute('src');
+            try { videoElement.load(); } catch (_) {}
+            delete videoElement.dataset.wsMseActive;
+        }
+    }
+}
+
+function startHlsOrDirectVideo(videoElement, hlsUrl, directUrl) {
+    if (!videoElement) return;
+    const targetHls = hlsUrl || directUrl;
+    if (!targetHls) return;
+
+    if (hlsInstance) {
+        try { hlsInstance.destroy(); } catch (_) {}
+        hlsInstance = null;
+    }
+
+    const canNativeHls = videoElement.canPlayType('application/vnd.apple.mpegurl') || videoElement.canPlayType('application/x-mpegURL');
+    if (typeof Hls !== 'undefined' && Hls.isSupported() && /\.m3u8(?:$|\?)/i.test(targetHls)) {
+        hlsInstance = new Hls({
+            enableWorker: true,
+            lowLatencyMode: true,
+            backBufferLength: 20,
+            maxBufferLength: 10
+        });
+        hlsInstance.loadSource(targetHls);
+        hlsInstance.attachMedia(videoElement);
+        hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+            attemptAutoPlayVideo(videoElement, "Sanctuary HQ Feed Active (HLS)");
+        });
+        hlsInstance.on(Hls.Events.ERROR, (event, data) => {
+            if (!data.fatal) return;
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                hlsInstance?.startLoad();
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                hlsInstance?.recoverMediaError();
+            } else if (directUrl && directUrl !== targetHls) {
+                try { hlsInstance?.destroy(); } catch (_) {}
+                hlsInstance = null;
+                videoElement.src = directUrl;
+                attemptAutoPlayVideo(videoElement, "Sanctuary HQ Feed Active");
+            }
+        });
+    } else if (canNativeHls && /\.m3u8(?:$|\?)/i.test(targetHls)) {
+        videoElement.src = targetHls;
+        videoElement.onloadedmetadata = () => attemptAutoPlayVideo(videoElement, "Sanctuary HQ Feed Active");
+    } else if (directUrl) {
+        videoElement.src = directUrl;
+        attemptAutoPlayVideo(videoElement, "Sanctuary HQ Feed Active");
+    }
+}
+
+function startWsMseVideoLive(videoElement, parsed) {
+    stopWsMseVideoLive(videoElement);
+
+    const hasMse = typeof window.MediaSource !== 'undefined';
+    if (!hasMse || !parsed.wsUrl) {
+        startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
+        return;
+    }
+
+    const ms = new MediaSource();
+    const objectUrl = URL.createObjectURL(ms);
+    const ctrl = {
+        active: true,
+        ms,
+        sb: null,
+        ws: null,
+        objectUrl,
+        sessionId: '',
+        mimeType: parsed.mimeType || 'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        appendQueue: [],
+        firstPlayTried: false,
+        reconnectAttempts: 0,
+        reconnectTimer: null
+    };
+    wsVideoController = ctrl;
+
+    videoElement.dataset.wsMseActive = '1';
+    videoElement.src = objectUrl;
+    setVideoStatusBadge("Connecting to Low-Latency Video Studio...", "#38bdf8", "rgba(56, 189, 248, 0.12)");
+
+    const pruneAndCatchUp = () => {
+        if (!ctrl.active || !ctrl.sb || ctrl.sb.updating || ms.readyState !== 'open') return;
+        try {
+            const buf = ctrl.sb.buffered;
+            if (!buf || buf.length === 0) return;
+            const start = buf.start(0);
+            const end = buf.end(buf.length - 1);
+            const cur = videoElement.currentTime || 0;
+            if (cur - start > 26 && cur - 14 > start) {
+                ctrl.sb.remove(start, cur - 14);
+                return;
+            }
+            const drift = end - cur;
+            if (!videoElement.paused && drift > 12) {
+                videoElement.currentTime = Math.max(0, end - 1.5);
+                videoElement.playbackRate = 1.0;
+            } else if (!videoElement.paused && drift > 5.0) {
+                videoElement.playbackRate = 1.06;
+            } else if (drift <= 2.3 && videoElement.playbackRate !== 1.0) {
+                videoElement.playbackRate = 1.0;
+            }
+        } catch (_) {}
+    };
+
+    const flushAppendQueue = () => {
+        if (!ctrl.active || !ctrl.sb || ctrl.sb.updating || ms.readyState !== 'open') return;
+        if (ctrl.appendQueue.length === 0) {
+            pruneAndCatchUp();
+            return;
+        }
+        const chunk = ctrl.appendQueue.shift();
+        try {
+            ctrl.sb.appendBuffer(chunk);
+        } catch (err) {
+            if (err && err.name === 'QuotaExceededError') {
+                try {
+                    const buf = ctrl.sb.buffered;
+                    if (buf.length > 0 && videoElement.currentTime - buf.start(0) > 4) {
+                        ctrl.appendQueue.unshift(chunk);
+                        ctrl.sb.remove(buf.start(0), videoElement.currentTime - 2);
+                        return;
+                    }
+                } catch (_) {}
+            }
+            console.warn("[Live-Stream] MSE append error, switching to HLS fallback:", err?.message || err);
+            stopWsMseVideoLive(videoElement);
+            startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
+        }
+    };
+
+    const setupSourceBuffer = (mime) => {
+        if (!ctrl.active || ms.readyState !== 'open') return true;
+        if (ctrl.sb) return true;
+        const chosenMime = [
+            mime,
+            parsed.mimeType,
+            'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+            'video/webm;codecs=vp8,opus',
+            'video/webm'
+        ].find((m) => m && MediaSource.isTypeSupported(m));
+
+        if (!chosenMime) {
+            stopWsMseVideoLive(videoElement);
+            startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
+            return false;
+        }
+        ctrl.mimeType = chosenMime;
+        const sb = ms.addSourceBuffer(chosenMime);
+        try { sb.mode = 'sequence'; } catch (_) {}
+        sb.addEventListener('updateend', () => {
+            if (!ctrl.active) return;
+            if (!ctrl.firstPlayTried && ctrl.sb?.buffered?.length > 0) {
+                ctrl.firstPlayTried = true;
+                attemptAutoPlayVideo(videoElement, "Sanctuary Live Video (~1.5s latency)");
+            }
+            flushAppendQueue();
+        });
+        sb.addEventListener('error', () => {
+            if (!ctrl.active) return;
+            stopWsMseVideoLive(videoElement);
+            startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
+        });
+        ctrl.sb = sb;
+        flushAppendQueue();
+        return true;
+    };
+
+    const connectVideoWs = (isReconnect = false) => {
+        if (!ctrl.active) return;
+        const resumeParam = isReconnect && ctrl.sessionId
+            ? `${parsed.wsUrl.includes('?') ? '&' : '?'}resumeSession=${encodeURIComponent(ctrl.sessionId)}`
+            : '';
+        const ws = new WebSocket(`${parsed.wsUrl}${resumeParam}`);
+        ws.binaryType = 'arraybuffer';
+        ctrl.ws = ws;
+
+        ws.onmessage = (ev) => {
+            if (!ctrl.active || ctrl.ws !== ws) return;
+            if (typeof ev.data === 'string') {
+                let meta;
+                try { meta = JSON.parse(ev.data); } catch (_) { return; }
+                if (meta.type === 'video-meta') {
+                    const prevSid = ctrl.sessionId;
+                    const nextSid = meta.sessionId || '';
+                    if (isReconnect && prevSid && nextSid && prevSid !== nextSid) {
+                        // Broadcast session restarted on server — cleanly rebuild MSE to receive new init header
+                        stopWsMseVideoLive(videoElement);
+                        startWsMseVideoLive(videoElement, parsed);
+                        return;
+                    }
+                    ctrl.sessionId = nextSid;
+                    if (meta.mimeType) ctrl.mimeType = meta.mimeType;
+                    ctrl.reconnectAttempts = 0;
+                    if (ms.readyState === 'open' && !ctrl.sb) {
+                        setupSourceBuffer(ctrl.mimeType);
+                    }
+                }
+                return;
+            }
+            if (ev.data instanceof ArrayBuffer) {
+                const bytes = new Uint8Array(ev.data);
+                if (ctrl.appendQueue.length > 48) {
+                    ctrl.appendQueue.splice(0, ctrl.appendQueue.length - 24);
+                }
+                ctrl.appendQueue.push(bytes);
+                if (ms.readyState === 'open' && !ctrl.sb) {
+                    setupSourceBuffer(ctrl.mimeType);
+                } else {
+                    flushAppendQueue();
+                }
+            }
+        };
+
+        ws.onclose = (ev) => {
+            if (!ctrl.active || ctrl.ws !== ws) return;
+            ctrl.ws = null;
+            if (ev.code === 1000) return;
+
+            ctrl.reconnectAttempts += 1;
+            if (ctrl.reconnectAttempts > 4) {
+                setVideoStatusBadge("Switching to Smooth Adaptive HLS...", "#facc15", "rgba(250, 204, 21, 0.12)");
+                stopWsMseVideoLive(videoElement);
+                startHlsOrDirectVideo(videoElement, parsed.hlsUrl, parsed.url);
+                return;
+            }
+            const delayMs = ctrl.reconnectAttempts === 1 ? 350 : (ctrl.reconnectAttempts === 2 ? 900 : 1700);
+            setVideoStatusBadge("Reconnecting video signal...", "#facc15", "rgba(250, 204, 21, 0.12)");
+            ctrl.reconnectTimer = setTimeout(() => {
+                connectVideoWs(true);
+            }, delayMs);
+        };
+
+        ws.onerror = () => {};
+    };
+
+    ms.addEventListener('sourceopen', () => {
+        if (!ctrl.active) return;
+        setupSourceBuffer(ctrl.mimeType);
+    }, { once: true });
+
+    connectVideoWs(false);
+}
+
+function syncActiveLivestreamPlayer(forceReload = false) {
+    const liveView = document.getElementById("live-view");
+    const isLiveViewActive = Boolean(liveView && liveView.classList.contains("active"));
     const videoElement = document.getElementById("live-video-player");
     const iframeWrapper = document.getElementById("live-iframe-wrapper");
     const iframeElement = document.getElementById("live-embed-iframe");
     const offlineCard = document.getElementById("live-stream-offline-card");
     const onlineContent = document.getElementById("live-stream-online-content");
-    const statusText = document.getElementById("stream-status-text");
     const liveBadge = document.getElementById("live-badge-tag");
     const viewerBadge = document.getElementById("viewer-count-tag");
     const wrapper = document.getElementById("video-player-wrapper");
     const streamContainer = document.querySelector(".live-stream-container");
-    
-    // Try to get published live stream URL from the admin input
+    const titleEl = document.getElementById("stream-broadcast-title");
+
+    const settings = window._liveVideoSettings || {};
     const streamUrlInput = document.getElementById("stream-url-input");
     let streamUrl = streamUrlInput ? streamUrlInput.value.trim() : "";
-    
-    // Fallback to global video settings if input is empty
-    if (!streamUrl && window._liveVideoSettings?.videoUrl) {
-        streamUrl = window._liveVideoSettings.videoUrl;
+    if (!streamUrl && settings.videoUrl) {
+        streamUrl = settings.videoUrl;
         if (streamUrlInput) streamUrlInput.value = streamUrl;
     }
-    
-    // Clean up existing HLS instance
-    if (hlsInstance) {
-        hlsInstance.destroy();
-        hlsInstance = null;
+
+    if (titleEl && settings.title) {
+        titleEl.textContent = settings.title;
     }
-    
-    const parsed = parseVideoStreamUrl(streamUrl);
-    
+
+    const parsed = parseVideoStreamUrl(streamUrl, settings);
     if (parsed.type === 'empty') {
-        // Stream offline standby state: hide ALL live broadcast features (video player, toolbar, metadata, actions, chat)
-        console.log("[Live-Stream] Sanctuary stream URL is blank. Hiding video player and displaying offline radio card.");
-        
-        // Hide the entire online live stream interface
-        if (onlineContent) {
-            onlineContent.style.display = "none";
+        activeStreamSignature = '';
+        stopWsMseVideoLive(videoElement);
+        if (hlsInstance) {
+            try { hlsInstance.destroy(); } catch (_) {}
+            hlsInstance = null;
         }
-        
-        // Display dedicated offline standby card
+        if (onlineContent) onlineContent.style.display = "none";
         if (offlineCard) {
             offlineCard.style.display = "flex";
             offlineCard.classList.add("active");
         }
-        
-        // Reset player frame & exit any theater or pip modes
-        if (wrapper) {
-            wrapper.classList.remove("theater-mode", "mini-pip-float");
-        }
-        if (streamContainer) {
-            streamContainer.classList.remove("theater-mode");
-        }
-        
+        if (wrapper) wrapper.classList.remove("theater-mode", "mini-pip-float");
+        if (streamContainer) streamContainer.classList.remove("theater-mode");
         if (videoElement) {
             videoElement.pause();
-            videoElement.src = "";
+            videoElement.removeAttribute("src");
             videoElement.style.display = "none";
         }
         if (iframeWrapper) iframeWrapper.style.display = "none";
         if (iframeElement) iframeElement.src = "";
-        
-        // Depart from live video viewer presence while offline
-        if (window.leaveVideoPresence) {
-            window.leaveVideoPresence();
-        }
-        
+        if (window.leaveVideoPresence) window.leaveVideoPresence();
         return;
     }
-    
-    // Stream active state: hide offline notice and show complete live broadcast interface
+
+    // Stream published: reveal Watch Live container instead of Offline notice
     if (offlineCard) {
         offlineCard.style.display = "none";
         offlineCard.classList.remove("active");
@@ -221,94 +537,61 @@ function syncActiveLivestreamPlayer() {
         onlineContent.style.flexDirection = "column";
         onlineContent.style.gap = "16px";
     }
-    
-    // Join live video viewer presence
+    if (liveBadge) liveBadge.style.display = "flex";
+    if (viewerBadge) viewerBadge.style.display = "flex";
+
+    // Avoid opening background video streams while user is on another tab (Radio/Home/Library)
+    if (!isLiveViewActive) {
+        return;
+    }
+
+    const signature = `${parsed.type}|${parsed.url}|${parsed.wsUrl || ''}|${parsed.hlsUrl || ''}|${parsed.mimeType || ''}`;
+    if (!forceReload && activeStreamSignature === signature) {
+        return;
+    }
+    activeStreamSignature = signature;
+
+    stopWsMseVideoLive(videoElement);
+    if (hlsInstance) {
+        try { hlsInstance.destroy(); } catch (_) {}
+        hlsInstance = null;
+    }
+
     if (window.joinVideoPresence) {
         window.joinVideoPresence();
     }
-    
-    if (liveBadge) liveBadge.style.display = "flex";
-    if (viewerBadge) viewerBadge.style.display = "flex";
-    if (statusText) {
-        const platformLabel = parsed.type === 'youtube' ? 'YouTube Live' : 
-                              parsed.type === 'facebook' ? 'Facebook Live' : 'Sanctuary HQ Feed';
-        statusText.textContent = `${platformLabel} active`;
-        statusText.style.color = "#38ef7d";
-        statusText.style.backgroundColor = "rgba(56, 239, 125, 0.1)";
-    }
-    
-    // Handle player selection based on stream type
+
+    const platformLabel = parsed.type === 'youtube' ? 'YouTube Live Active' :
+                          parsed.type === 'facebook' ? 'Facebook Live Active' :
+                          parsed.type === 'relay-video' ? 'Sanctuary Browser Video Live (~1.5s latency)' : 'Sanctuary HQ Feed Active';
+    setVideoStatusBadge(platformLabel);
+
     if (parsed.type === 'youtube' || parsed.type === 'facebook' || parsed.type === 'iframe') {
-        // Embedded iFrame Player
-        console.log(`[Live-Stream] Loading embedded ${parsed.type} stream:`, parsed.embedUrl);
+        pauseBackgroundAudioForVideo();
         videoElement.pause();
         videoElement.style.display = "none";
-        
         if (iframeWrapper && iframeElement) {
             iframeWrapper.style.display = "block";
             if (iframeElement.src !== parsed.embedUrl) {
                 iframeElement.src = parsed.embedUrl;
             }
         }
-    } else if (parsed.type === 'video') {
-        // Direct MP4 / HTML5 Video
-        console.log("[Live-Stream] Loading direct HTML5 video stream:", parsed.url);
+    } else if (parsed.type === 'relay-video') {
         if (iframeWrapper) iframeWrapper.style.display = "none";
         if (iframeElement) iframeElement.src = "";
-        
+        videoElement.style.display = "block";
+        startWsMseVideoLive(videoElement, parsed);
+    } else if (parsed.type === 'video') {
+        if (iframeWrapper) iframeWrapper.style.display = "none";
+        if (iframeElement) iframeElement.src = "";
         videoElement.style.display = "block";
         videoElement.src = parsed.url;
-        videoElement.play().catch(e => console.log("[Live-Stream] Autoplay blocked, user click required."));
+        attemptAutoPlayVideo(videoElement, platformLabel);
     } else {
-        // HLS Stream (.m3u8)
-        console.log("[Live-Stream] Loading HLS stream:", parsed.url);
         if (iframeWrapper) iframeWrapper.style.display = "none";
         if (iframeElement) iframeElement.src = "";
-        
         videoElement.style.display = "block";
-        
-        if (Hls.isSupported()) {
-            console.log("[Live-Stream] hls.js is supported. Initializing stream engine...");
-            hlsInstance = new Hls({
-                enableWorker: true,
-                lowLatencyMode: true
-            });
-            hlsInstance.loadSource(parsed.url);
-            hlsInstance.attachMedia(videoElement);
-            
-            hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
-                console.log("[Live-Stream] HLS Manifest parsed. Auto-playing stream...");
-                videoElement.play().catch(e => console.log("[Live-Stream] Play blocked. Needs user click."));
-            });
-            
-            hlsInstance.on(Hls.Events.ERROR, function (event, data) {
-                if (data.fatal) {
-                    switch(data.type) {
-                        case Hls.ErrorTypes.NETWORK_ERROR:
-                            console.log("[Live-Stream] Fatal network error. Trying recovery...");
-                            hlsInstance.startLoad();
-                            break;
-                        case Hls.ErrorTypes.MEDIA_ERROR:
-                            console.log("[Live-Stream] Fatal media error. Trying recovery...");
-                            hlsInstance.recoverMediaError();
-                            break;
-                        default:
-                            console.log("[Live-Stream] Unrecoverable error. Destroying HLS player.");
-                            deactivateLiveViewSystems();
-                            break;
-                    }
-                }
-            });
-        } else if (videoElement.canPlayType('application/x-mpegURL')) {
-            // Native fallback (Safari/iOS)
-            console.log("[Live-Stream] hls.js not supported. Falling back to native Safari engine...");
-            videoElement.src = parsed.url;
-            videoElement.addEventListener('loadedmetadata', () => {
-                videoElement.play();
-            });
-        } else {
-            console.warn("[Live-Stream] HLS streaming is not supported on this browser device.");
-        }
+        startHlsOrDirectVideo(videoElement, parsed.url, parsed.url);
     }
 }
 window.syncActiveLivestreamPlayer = syncActiveLivestreamPlayer;
@@ -602,9 +885,12 @@ function updateViewerBadgeDisplay(count) {
     if (label) label.textContent = count;
 }
 
-// Wrapper called by Supabase configuration to refresh live stream video player
-window.initializeLiveVideoPlayer = function(url) {
+// Wrapper called by Supabase configuration or Watch Live grid navigation to refresh player
+window.initializeLiveVideoPlayer = function(url, settings) {
+    if (settings && typeof settings === 'object') {
+        window._liveVideoSettings = settings;
+    }
     const input = document.getElementById("stream-url-input");
     if (input) input.value = url || '';
-    syncActiveLivestreamPlayer();
+    syncActiveLivestreamPlayer(false);
 };

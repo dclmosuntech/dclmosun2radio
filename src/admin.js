@@ -34,6 +34,20 @@ import {
     pollStudioRelayStatus,
     evaluateStreamHealth
 } from './adminAudioStudio.js';
+import {
+    VIDEO_QUALITY_PRESETS,
+    studioVideoState,
+    deriveVideoRelayUrls,
+    getSupportedVideoMimeType,
+    refreshVideoInputDevices,
+    attachPreviewVideoElement,
+    startVideoPreviewTest,
+    startBrowserVideoBroadcast,
+    stopBrowserVideoBroadcast,
+    pollStudioVideoStatus,
+    formatVideoSessionDuration,
+    formatVideoSentSize
+} from './adminVideoStudio.js';
 
 const rawUrl = import.meta.env.VITE_SUPABASE_URL || 'https://tllrbrrvhslwcqioguxy.supabase.co';
 const rawKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbHJicnJ2aHNsd2NxaW9ndXh5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzODY0MzgsImV4cCI6MjA5Njk2MjQzOH0.qSPUCzF-sSEpDQhxrlR6oE0aHk9r9gbKI27B9NsCxCE';
@@ -54,6 +68,8 @@ let searchQuery = '';
 let studioTelemetryPollTimer = null;
 let studioTickTimer = null;
 let studioFftRafId = null;
+let videoTelemetryPollTimer = null;
+let videoTickTimer = null;
 
 const consoleState = {
     liveVideo: null,
@@ -368,6 +384,9 @@ async function refreshConsoleOverviewData() {
         if (!studioAudioState.relayBaseUrl && relayConfigRes.data.value.relayBaseUrl) {
             studioAudioState.relayBaseUrl = relayConfigRes.data.value.relayBaseUrl;
         }
+        if (!studioVideoState.relayBaseUrl && relayConfigRes.data.value.relayBaseUrl) {
+            studioVideoState.relayBaseUrl = relayConfigRes.data.value.relayBaseUrl;
+        }
     }
     consoleState.tracks = tracksRes.data || [];
     consoleState.bannersCount = bannersCountRes.count || 0;
@@ -407,12 +426,15 @@ function initAdminRealtimeSync() {
                 consoleState.cloudRelayConfig = payload.new.value;
                 if (payload.new.value?.relayBaseUrl) {
                     studioAudioState.relayBaseUrl = payload.new.value.relayBaseUrl;
+                    studioVideoState.relayBaseUrl = payload.new.value.relayBaseUrl;
                 }
             }
             updateTopbarStatus();
             if (changedKey === 'studio_telemetry' || changedKey === 'cloud_relay_config') {
                 if (currentTask === 'audio') {
                     updateAudioStudioTelemetryUi();
+                } else if (currentTask === 'video') {
+                    updateVideoStudioTelemetryUi();
                 }
                 return;
             }
@@ -433,6 +455,24 @@ function initAdminRealtimeSync() {
                     renderAudioWorkspace(document.getElementById('admin-workspace-canvas'));
                 } else if (currentTask === 'audio') {
                     updateAudioStudioTelemetryUi();
+                }
+            } else if (currentTask === 'video' && changedKey === 'live_video') {
+                const activeId = document.activeElement?.id || '';
+                const editingVideo = [
+                    'video-relay-url',
+                    'video-studio-title',
+                    'video-studio-announcement',
+                    'video-studio-input-select',
+                    'video-studio-audio-select',
+                    'video-studio-quality',
+                    'canvas-video-url',
+                    'canvas-video-title',
+                    'canvas-video-announcement'
+                ].includes(activeId);
+                if (!editingVideo && !studioVideoState.broadcastActive && !studioVideoState.broadcastConnecting) {
+                    renderVideoWorkspace(document.getElementById('admin-workspace-canvas'));
+                } else {
+                    updateVideoStudioTelemetryUi();
                 }
             }
         })
@@ -555,10 +595,23 @@ function stopAudioStudioUiLoops() {
     }
 }
 
+function stopVideoStudioUiLoops() {
+    if (videoTelemetryPollTimer) {
+        clearInterval(videoTelemetryPollTimer);
+        videoTelemetryPollTimer = null;
+    }
+    if (videoTickTimer) {
+        clearInterval(videoTickTimer);
+        videoTickTimer = null;
+    }
+}
+
 function logoutAdmin() {
     stopPreviewAudio();
     stopAudioStudioUiLoops();
+    stopVideoStudioUiLoops();
     stopBrowserBroadcast();
+    stopBrowserVideoBroadcast();
     stopStudioRecording();
     stopStudioMonitor();
     localStorage.removeItem(ADMIN_SESSION_KEY);
@@ -703,6 +756,9 @@ function switchAdminTask(task, options = {}) {
     stopPreviewAudio();
     if (task !== 'audio') {
         stopAudioStudioUiLoops();
+    }
+    if (task !== 'video') {
+        stopVideoStudioUiLoops();
     }
 
     document.querySelectorAll('.hq-nav-item').forEach((btn) => {
@@ -1067,12 +1123,12 @@ function renderDashboardWorkspace(canvas) {
                         <div class="teal-task-top">
                             <div>
                                 <div class="teal-task-title">Live Video Stream</div>
-                                <div class="teal-task-desc">${videoLive ? 'Streaming configured URL' : 'Offline standby banner active'}</div>
+                                <div class="teal-task-desc">${videoLive ? escapeHtml(consoleState.liveVideo?.title || (consoleState.liveVideo?.sourceMode === 'browser-relay' ? 'Browser Video Studio Live' : 'Streaming configured URL')) : 'Offline standby banner active'}</div>
                             </div>
-                            <span class="teal-task-tag">${videoLive ? 'LIVE' : 'STANDBY'}</span>
+                            <span class="teal-task-tag">${videoLive ? (studioVideoState.broadcastActive ? 'STUDIO LIVE' : 'LIVE') : 'STANDBY'}</span>
                         </div>
                         <div class="teal-task-bottom">
-                            <span class="teal-task-meta"><i class="fa-solid fa-video"></i> Video Desk</span>
+                            <span class="teal-task-meta"><i class="fa-solid fa-video"></i> Dual-Mode Video Studio</span>
                             <div class="teal-square-actions">
                                 ${videoLive ? `<button type="button" id="rail-kill-video-btn" class="teal-sq-btn danger" title="Set Video Offline"><i class="fa-solid fa-xmark"></i></button>` : ''}
                                 <button type="button" data-jump="video" class="teal-sq-btn" title="Configure Video"><i class="fa-solid fa-check"></i></button>
@@ -1169,72 +1225,743 @@ function bindBackToDashButtons(container) {
     });
 }
 
-// ── 1. Video Stream Workspace ──
+// ── 1. Dual-Mode Video Studio Workspace ──
+function getEffectiveVideoRelayBase() {
+    const typedRelay = document.getElementById('video-relay-url')?.value?.trim() || '';
+    return normalizeRelayBaseUrl(
+        typedRelay ||
+        studioVideoState.relayBaseUrl ||
+        studioAudioState.relayBaseUrl ||
+        consoleState.cloudRelayConfig?.relayBaseUrl ||
+        ''
+    );
+}
+
+function evaluateVideoStreamHealth(relayStats, isDbLive, localLive) {
+    const stats = relayStats || studioVideoState.relayStats || null;
+    const upstreamOnline = stats?.status === 'ONLINE';
+    const isLive = Boolean(isDbLive || localLive);
+    const lastFrameAgeMs = typeof stats?.lastFrameAgeMs === 'number' ? stats.lastFrameAgeMs : null;
+    const measuredKbps = Number(stats?.measuredKbps || 0);
+    const bitrateKbps = Number(stats?.bitrateKbps || 0);
+    const listeners = Number(stats?.listeners || 0);
+    const wsListeners = Number(stats?.wsListeners || 0);
+    const httpListeners = Number(stats?.httpListeners || 0);
+    const resolution = stats?.width && stats?.height ? `${stats.width}x${stats.height}` : '--';
+    const codec = stats?.codec || '--';
+    const hlsReady = Boolean(stats?.hlsReady);
+    const recentDrops = Number(stats?.recentDrops || 0);
+    const elapsedSec = Number(stats?.uptimeSec || 0);
+
+    let level = stats?.health || 'offline';
+    if (!isLive && !upstreamOnline) {
+        level = 'offline';
+    } else if (upstreamOnline && !stats?.health) {
+        level = 'good';
+    }
+
+    let strengthPct = 0;
+    if (level === 'excellent') strengthPct = 98;
+    else if (level === 'good') strengthPct = 82;
+    else if (level === 'weak') strengthPct = 50;
+    else if (level === 'critical') strengthPct = 22;
+
+    let alertTitle = 'Video Studio Standby (Offline)';
+    let badgeText = 'STANDBY';
+    let alertMessage = 'Preview your camera/screen or enter a YouTube/Facebook Live link below.';
+
+    if (studioVideoState.relayReachable === false && (studioVideoState.broadcastActive || isDbLive)) {
+        level = 'weak';
+        strengthPct = 38;
+        alertTitle = 'Relay Telemetry Reconnecting';
+        badgeText = studioVideoState.relayError || 'RECONNECTING';
+        alertMessage = 'Checking Cloud Relay video buffer status...';
+    } else if (level === 'excellent') {
+        alertTitle = localLive ? 'LIVE VIDEO BROADCASTING' : 'Cloud Video Relay Online';
+        badgeText = 'EXCELLENT';
+        alertMessage = `Smooth frames to Cloud Relay (${measuredKbps || bitrateKbps} kbps).`;
+    } else if (level === 'good') {
+        alertTitle = localLive ? 'LIVE VIDEO STREAMING' : 'Video Feed Connected';
+        badgeText = 'GOOD';
+        alertMessage = stats?.healthReason || 'Video fragments flowing steadily.';
+    } else if (level === 'weak') {
+        alertTitle = 'Weak Video Upload Network';
+        badgeText = 'WEAK NETWORK';
+        alertMessage = stats?.healthReason || 'Frame gap detected — consider 360p Low-Bandwidth preset.';
+    } else if (level === 'critical') {
+        alertTitle = 'Not Receiving Enough Video Data';
+        badgeText = 'LOW DATA';
+        alertMessage = stats?.healthReason || 'Waiting for video frames from Studio camera/capture.';
+    } else if (isDbLive && consoleState.liveVideo?.sourceMode === 'external') {
+        level = 'excellent';
+        strengthPct = 100;
+        alertTitle = 'EXTERNAL CRUSADE STREAM LIVE';
+        badgeText = 'CDN ACTIVE';
+        alertMessage = 'Public Watch Live page is currently streaming your External / YouTube URL.';
+    }
+
+    return {
+        isLive,
+        upstreamOnline,
+        level,
+        strengthPct,
+        alertTitle,
+        badgeText,
+        alertMessage,
+        measuredKbps,
+        bitrateKbps,
+        listeners,
+        wsListeners,
+        httpListeners,
+        resolution,
+        codec,
+        hlsReady,
+        recentDrops,
+        elapsedSec,
+        lastFrameAgeMs
+    };
+}
+
+function buildVideoHealthBannerHtml(health) {
+    const iconMap = {
+        excellent: 'fa-circle-check',
+        good: 'fa-signal',
+        weak: 'fa-triangle-exclamation',
+        critical: 'fa-circle-exclamation',
+        offline: 'fa-video'
+    };
+    const icon = iconMap[health.level] || 'fa-video';
+    return `
+        <div id="video-health-banner" class="studio-health-banner level-${escapeHtml(health.level)}">
+            <div class="studio-health-main">
+                <div class="studio-health-icon"><i class="fa-solid ${icon}"></i></div>
+                <div>
+                    <div class="studio-health-title-row">
+                        <strong id="video-health-title">${escapeHtml(health.alertTitle)}</strong>
+                        <span id="video-health-badge" class="studio-health-pill">${escapeHtml(health.badgeText)}</span>
+                    </div>
+                    <div id="video-health-msg" class="studio-health-msg">${escapeHtml(health.alertMessage)}</div>
+                </div>
+            </div>
+            <div class="studio-health-right">
+                <div class="studio-health-pill-meta">
+                    <span class="meta-label">Video Upstream</span>
+                    <strong id="video-upstream-state">${health.upstreamOnline ? 'ONLINE' : (consoleState.liveVideo?.sourceMode === 'external' && health.isLive ? 'EXTERNAL CDN' : 'STANDBY')}</strong>
+                </div>
+                <div class="studio-health-pill-meta">
+                    <span class="meta-label">Watchers</span>
+                    <strong id="video-viewer-count">${health.listeners} (${health.wsListeners} WS / ${health.httpListeners} HTTP)</strong>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+function buildVideoTelemetryGridHtml(health) {
+    const activeTime = studioVideoState.broadcastActive
+        ? formatVideoSessionDuration()
+        : formatDurationHms(health.elapsedSec);
+    return `
+        <div class="studio-telemetry-grid">
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-regular fa-clock"></i> Stream Time</span>
+                    <span id="video-metric-time-tag" class="studio-metric-tag">${health.isLive || health.upstreamOnline ? 'LIVE' : 'IDLE'}</span>
+                </div>
+                <div id="video-metric-time" class="studio-metric-val mono">${activeTime}</div>
+                <div id="video-metric-time-sub" class="studio-metric-sub">${studioVideoState.broadcastActive ? `Uploaded: ${formatVideoSentSize()}` : 'Starts when video goes live'}</div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-signal"></i> Stream Signal</span>
+                    <strong id="video-metric-strength-pct" class="studio-metric-pct">${health.strengthPct}%</strong>
+                </div>
+                <div class="studio-strength-bar-track">
+                    <div id="video-metric-strength-bar" class="studio-strength-bar-fill level-${escapeHtml(health.level)}" style="width:${health.strengthPct}%"></div>
+                </div>
+                <div id="video-metric-strength-sub" class="studio-metric-sub">
+                    ${health.lastFrameAgeMs !== null ? `Last fragment: ${health.lastFrameAgeMs} ms ago` : 'Awaiting video fragments'}
+                </div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-gauge-high"></i> Video Upload Speed</span>
+                    <span class="studio-metric-tag">${escapeHtml(health.codec)}</span>
+                </div>
+                <div id="video-metric-speed" class="studio-metric-val mono">${health.measuredKbps > 0 ? `${health.measuredKbps} kbps` : '0 kbps'}</div>
+                <div id="video-metric-speed-sub" class="studio-metric-sub">Target: ${health.bitrateKbps ? `${health.bitrateKbps} kbps` : '400 kbps'} &bull; Drops: ${health.recentDrops}</div>
+            </div>
+
+            <div class="studio-metric-card">
+                <div class="studio-metric-head">
+                    <span><i class="fa-solid fa-display"></i> Quality &amp; Apple HLS</span>
+                    <span id="video-metric-hls-tag" class="studio-metric-tag">${health.hlsReady ? 'HLS READY' : 'LOW-LATENCY WS'}</span>
+                </div>
+                <div id="video-metric-quality" class="studio-metric-val mono">${escapeHtml(health.resolution)}</div>
+                <div id="video-metric-quality-sub" class="studio-metric-sub">${health.hlsReady ? 'iOS/Safari fMP4 HLS + WS active' : 'Zero-transcode Cloud Relay'}</div>
+            </div>
+        </div>
+    `;
+}
+
+function updateVideoStudioTelemetryUi() {
+    if (currentTask !== 'video') return;
+    const isDbLive = Boolean(consoleState.liveVideo?.videoUrl);
+    const health = evaluateVideoStreamHealth(studioVideoState.relayStats, isDbLive, studioVideoState.broadcastActive);
+
+    const banner = document.getElementById('video-health-banner');
+    if (banner) {
+        banner.className = `studio-health-banner level-${health.level}`;
+    }
+    const setTxt = (id, txt) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = txt;
+    };
+    setTxt('video-health-title', health.alertTitle);
+    setTxt('video-health-badge', health.badgeText);
+    setTxt('video-health-msg', health.alertMessage);
+    setTxt('video-upstream-state', health.upstreamOnline ? 'ONLINE' : (consoleState.liveVideo?.sourceMode === 'external' && health.isLive ? 'EXTERNAL CDN' : 'STANDBY'));
+    setTxt('video-viewer-count', `${health.listeners} (${health.wsListeners} WS / ${health.httpListeners} HTTP)`);
+
+    setTxt('video-metric-time', studioVideoState.broadcastActive ? formatVideoSessionDuration() : formatDurationHms(health.elapsedSec));
+    setTxt('video-metric-time-sub', studioVideoState.broadcastActive ? `Uploaded: ${formatVideoSentSize()}` : 'Starts when video goes live');
+    setTxt('video-metric-time-tag', health.isLive || health.upstreamOnline ? 'LIVE' : 'IDLE');
+    setTxt('video-metric-strength-pct', `${health.strengthPct}%`);
+    const bar = document.getElementById('video-metric-strength-bar');
+    if (bar) {
+        bar.style.width = `${health.strengthPct}%`;
+        bar.className = `studio-strength-bar-fill level-${health.level}`;
+    }
+    setTxt('video-metric-strength-sub', health.lastFrameAgeMs !== null ? `Last fragment: ${health.lastFrameAgeMs} ms ago` : 'Awaiting video fragments');
+    setTxt('video-metric-speed', health.measuredKbps > 0 ? `${health.measuredKbps} kbps` : '0 kbps');
+    setTxt('video-metric-speed-sub', `Target: ${health.bitrateKbps ? `${health.bitrateKbps} kbps` : '400 kbps'} \u2022 Drops: ${health.recentDrops}`);
+    setTxt('video-metric-quality', health.resolution);
+    setTxt('video-metric-hls-tag', health.hlsReady ? 'HLS READY' : 'LOW-LATENCY WS');
+    setTxt('video-metric-quality-sub', health.hlsReady ? 'iOS/Safari fMP4 HLS + WS active' : 'Zero-transcode Cloud Relay');
+
+    const badge = document.getElementById('video-preview-badge');
+    if (badge) {
+        badge.className = `video-preview-badge ${studioVideoState.broadcastActive ? 'live' : ''}`;
+        badge.textContent = studioVideoState.broadcastActive
+            ? 'LIVE ON AIR'
+            : (studioVideoState.previewActive ? 'CAMERA PREVIEW' : 'STANDBY');
+    }
+    const emptyEl = document.getElementById('video-preview-empty');
+    if (emptyEl) {
+        emptyEl.style.display = studioVideoState.previewActive && studioVideoState.mediaStream ? 'none' : 'flex';
+    }
+    const errEl = document.getElementById('video-studio-error');
+    if (errEl) {
+        errEl.textContent = studioVideoState.broadcastError || '';
+        errEl.style.display = studioVideoState.broadcastError ? 'block' : 'none';
+    }
+}
+
+function startVideoStudioUiLoops() {
+    stopVideoStudioUiLoops();
+    const runPoll = async () => {
+        if (currentTask !== 'video') return;
+        const relay = getEffectiveVideoRelayBase();
+        await pollStudioVideoStatus(relay);
+        updateVideoStudioTelemetryUi();
+    };
+    runPoll();
+    videoTelemetryPollTimer = setInterval(runPoll, 2500);
+    videoTickTimer = setInterval(updateVideoStudioTelemetryUi, 1000);
+}
+
+async function publishLiveVideoRecord({ videoUrl, wsVideoUrl = '', hlsVideoUrl = '', mimeType = '', title = '', announcement = '', sourceMode = 'external' }) {
+    const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
+    const payload = {
+        videoUrl,
+        wsVideoUrl,
+        hlsVideoUrl,
+        mimeType,
+        title,
+        announcement,
+        sourceMode,
+        lastUpdated: new Date().toISOString(),
+        updatedBy: adminName
+    };
+    const { error } = await supabase.from('app_settings').upsert({
+        key: 'live_video',
+        value: payload,
+        last_updated: new Date().toISOString(),
+        updated_by: adminName
+    });
+    if (error) throw error;
+    consoleState.liveVideo = payload;
+    updateTopbarStatus();
+    return payload;
+}
+
 function renderVideoWorkspace(canvas) {
-    const currentUrl = escapeHtml(consoleState.liveVideo?.videoUrl || '');
+    if (!canvas) return;
+    const isDbLive = Boolean(consoleState.liveVideo?.videoUrl);
+    if (!studioVideoState.broadcastActive && isDbLive && consoleState.liveVideo?.sourceMode === 'external' && studioVideoState.studioMode === 'browser' && !studioVideoState.previewActive) {
+        studioVideoState.studioMode = 'external';
+    }
+    const activeMode = studioVideoState.studioMode || 'browser';
+    const relayBase = normalizeRelayBaseUrl(
+        studioVideoState.relayBaseUrl || studioAudioState.relayBaseUrl || consoleState.cloudRelayConfig?.relayBaseUrl || ''
+    );
+    studioVideoState.relayBaseUrl = relayBase;
+    const health = evaluateVideoStreamHealth(studioVideoState.relayStats, isDbLive, studioVideoState.broadcastActive);
+
+    const isLiveBrowser = studioVideoState.broadcastActive;
+    const isConnecting = studioVideoState.broadcastConnecting;
+    const isPreview = studioVideoState.previewActive;
+    const isDbBrowserLive = isDbLive && consoleState.liveVideo?.sourceMode === 'browser-relay';
+    const supportedMime = getSupportedVideoMimeType();
+
+    const currentTitle = escapeHtml(consoleState.liveVideo?.title || 'Sunday Worship Service');
     const currentAnnounce = escapeHtml(consoleState.liveVideo?.announcement || '');
+    const currentExternalUrl = escapeHtml(consoleState.liveVideo?.sourceMode === 'external' ? (consoleState.liveVideo?.videoUrl || '') : '');
+    const selectedPresetKey = studioVideoState.qualityPreset || 'compact';
+    const activePreset = VIDEO_QUALITY_PRESETS[selectedPresetKey] || VIDEO_QUALITY_PRESETS.compact;
+    const estViewerHours = Math.floor((100 * 1024) / activePreset.estMbPerHrPerViewer);
+
+    const buildDeviceOptions = (items, selectedId, fallbackLabel) => {
+        if (!items || items.length === 0) {
+            return `<option value="default">${fallbackLabel}</option>`;
+        }
+        return items.map((d) => `<option value="${escapeHtml(d.deviceId)}" ${d.deviceId === selectedId ? 'selected' : ''}>${escapeHtml(d.label)}</option>`).join('');
+    };
+
+    const presetTitles = [
+        'Sunday Worship Service',
+        'Monday Bible Study',
+        'Thursday Revival & Evangelism',
+        'Global Crusade with Kumuyi'
+    ];
 
     canvas.innerHTML = `
-        ${renderSubHeader('Live Video Stream', 'Publish YouTube Live, Facebook Live, HLS (.m3u8), or direct MP4 URLs synced across Watch Live.')}
-        <div class="hq-card">
-            <form id="admin-video-stream-form" class="hq-form">
+        ${renderSubHeader('Dual-Mode Video Studio', 'Go live directly from your browser camera/capture card via Cloud Relay, or publish an unlimited YouTube/Crusade feed.')}
+
+        ${buildVideoHealthBannerHtml(health)}
+        ${buildVideoTelemetryGridHtml(health)}
+
+        <div class="video-mode-tabs">
+            <button type="button" id="video-mode-tab-browser" class="video-mode-tab ${activeMode === 'browser' ? 'active' : ''}">
+                <div class="video-mode-tab-icon"><i class="fa-solid fa-video"></i></div>
                 <div>
-                    <label class="hq-label" for="canvas-video-url">Video Stream URL (YouTube, Facebook, HLS .m3u8, MP4)</label>
-                    <input type="text" id="canvas-video-url" class="hq-input" value="${currentUrl}" placeholder="e.g. https://www.youtube.com/watch?v=... or https://domain.com/live.m3u8">
+                    <div class="video-mode-tab-title">Mode A: Direct Browser Video Studio</div>
+                    <div class="video-mode-tab-sub">Camera / Capture Card / vMix &rarr; Render Free Cloud Relay (~1.5s latency)</div>
                 </div>
+            </button>
+            <button type="button" id="video-mode-tab-external" class="video-mode-tab ${activeMode === 'external' ? 'active' : ''}">
+                <div class="video-mode-tab-icon"><i class="fa-solid fa-globe"></i></div>
                 <div>
-                    <label class="hq-label" for="canvas-video-announcement">Video Scroll Announcement</label>
-                    <textarea id="canvas-video-announcement" class="hq-textarea" rows="3" placeholder="Enter scrolling notification text...">${currentAnnounce}</textarea>
+                    <div class="video-mode-tab-title">Mode B: YouTube / Crusade Unlimited Stream</div>
+                    <div class="video-mode-tab-sub">Unlimited Viewers &bull; Adaptive 144p&ndash;1080p CDN (GCK / State Crusades)</div>
                 </div>
-                <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                    <button type="submit" class="btn-pill-teal">
-                        <i class="fa-solid fa-paper-plane"></i> Publish Live Video Feed
-                    </button>
-                    <button type="button" id="video-quick-offline-btn" class="btn-pill-outline">
-                        <i class="fa-solid fa-video-slash"></i> Set Video Offline
-                    </button>
-                </div>
-            </form>
+            </button>
         </div>
+
+        ${activeMode === 'browser' ? `
+            <div class="hq-card studio-browser-card">
+                <div class="studio-browser-head">
+                    <div>
+                        <div class="card-title"><i class="fa-solid fa-clapperboard" style="color:#196961;"></i> Browser Video Broadcast Deck</div>
+                        <div class="card-subtitle">No OBS/RTMP server configuration needed. Select your camera, USB HDMI capture card, or vMix Virtual Cam and click Go Live.</div>
+                    </div>
+                    <span class="studio-codec-badge ${supportedMime ? 'ready' : 'fallback'}">
+                        ${supportedMime ? (supportedMime.includes('mp4') ? 'H.264 fMP4 + HLS Ready' : 'VP8 WebM Active') : 'Browser Capture Unavailable'}
+                    </span>
+                </div>
+
+                <div class="video-studio-layout">
+                    <div style="display:flex;flex-direction:column;gap:12px;">
+                        <div class="video-preview-stage">
+                            <span id="video-preview-badge" class="video-preview-badge ${isLiveBrowser ? 'live' : ''}">
+                                ${isLiveBrowser ? 'LIVE ON AIR' : (isPreview ? 'CAMERA PREVIEW' : 'STANDBY')}
+                            </span>
+                            <video id="video-studio-preview" autoplay muted playsinline></video>
+                            <div id="video-preview-empty" class="video-preview-empty" style="display:${isPreview && studioVideoState.mediaStream ? 'none' : 'flex'};">
+                                <i class="fa-solid fa-video" style="font-size:28px;color:#2ee5c2;"></i>
+                                <strong>Studio Viewfinder Idle</strong>
+                                <span>Click <b>Preview Camera / Screen</b> below to frame your shot before going live.</span>
+                            </div>
+                        </div>
+
+                        <div class="video-source-pills">
+                            <button type="button" id="video-studio-source-camera" class="video-source-pill ${studioVideoState.captureSourceMode === 'camera' ? 'active' : ''}">
+                                <i class="fa-solid fa-camera"></i> Camera / USB Capture / vMix
+                            </button>
+                            <button type="button" id="video-studio-source-screen" class="video-source-pill ${studioVideoState.captureSourceMode === 'screen' ? 'active' : ''}">
+                                <i class="fa-solid fa-desktop"></i> Screen / EasyWorship / Slides
+                            </button>
+                        </div>
+
+                        <div class="video-bandwidth-note">
+                            <i class="fa-solid fa-circle-info" style="margin-top:2px;"></i>
+                            <div>
+                                <strong>Render Free Tier Guide:</strong> Free Cloud Relay includes <b>100 GB/month</b> egress (~<b>${estViewerHours} viewer-hours</b> at ${activePreset.videoBps / 1000} kbps). Perfect for regular sanctuary services; switch to <b>Mode B (YouTube Unlisted)</b> for large State Crusades.
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display:flex;flex-direction:column;gap:12px;">
+                        <div class="studio-relay-row" style="margin-bottom:0;">
+                            <div style="flex:1;min-width:200px;">
+                                <div class="hq-label-row">
+                                    <label class="hq-label" for="video-relay-url">Cloud Relay Server URL (Shared with Audio)</label>
+                                    <span id="video-relay-probe-pill" class="status-chip" style="font-size:10px;padding:2px 8px;display:none;"></span>
+                                </div>
+                                <input type="url" id="video-relay-url" class="hq-input" value="${escapeHtml(relayBase)}" placeholder="e.g. https://dclm-radio-relay.onrender.com">
+                            </div>
+                            <button type="button" id="video-save-relay-btn" class="btn-pill-outline" style="height:40px;align-self:flex-end;">
+                                <i class="fa-solid fa-cloud-arrow-up"></i> Save &amp; Check Relay
+                            </button>
+                        </div>
+
+                        <div>
+                            <div class="hq-label-row">
+                                <label class="hq-label" for="video-studio-input-select">Video Source (Camera / Capture Card)</label>
+                                <button type="button" id="video-detect-inputs-btn" class="hq-inline-edit-btn">
+                                    <i class="fa-solid fa-rotate"></i> Detect Cameras &amp; Mics
+                                </button>
+                            </div>
+                            <select id="video-studio-input-select" class="hq-input">
+                                ${buildDeviceOptions(studioVideoState.videoInputs, studioVideoState.selectedVideoDeviceId, 'Default Camera (Click Detect Cameras & Mics)')}
+                            </select>
+                        </div>
+
+                        <div class="hq-field-grid">
+                            <div>
+                                <label class="hq-label" for="video-studio-audio-select">Audio Input (Mic / Console Line-In)</label>
+                                <select id="video-studio-audio-select" class="hq-input">
+                                    ${buildDeviceOptions(studioVideoState.audioInputs, studioVideoState.selectedAudioDeviceId, 'Default Microphone / Line-In')}
+                                </select>
+                            </div>
+                            <div>
+                                <label class="hq-label" for="video-studio-quality">Video Quality &amp; Data Saver</label>
+                                <select id="video-studio-quality" class="hq-input">
+                                    ${Object.entries(VIDEO_QUALITY_PRESETS).map(([key, cfg]) => `<option value="${key}" ${selectedPresetKey === key ? 'selected' : ''}>${escapeHtml(cfg.label)}</option>`).join('')}
+                                </select>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="hq-label" for="video-studio-title">Program Service Title</label>
+                            <input type="text" id="video-studio-title" class="hq-input" value="${currentTitle}" placeholder="e.g. Sunday Worship Service">
+                            <div class="hq-preset-chips">
+                                ${presetTitles.map((p) => `<button type="button" class="hq-preset-chip video-preset-chip" data-preset-title="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join('')}
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="hq-label" for="video-studio-announcement">Live Scroll / ticker Announcement</label>
+                            <input type="text" id="video-studio-announcement" class="hq-input" value="${currentAnnounce}" placeholder="Optional ticker shown below the video player">
+                        </div>
+
+                        <div id="video-studio-error" class="wave-inline-alert error" style="${studioVideoState.broadcastError ? 'display:block;' : 'display:none;'}">${escapeHtml(studioVideoState.broadcastError || '')}</div>
+
+                        <div class="studio-btn-row" style="align-items:center;">
+                            <button type="button" id="video-studio-preview-btn" class="btn-pill-outline" ${isLiveBrowser ? 'disabled' : ''}>
+                                <i class="fa-solid fa-eye"></i> ${isPreview ? 'Refresh Preview' : 'Preview Camera / Screen'}
+                            </button>
+                            <button type="button" id="video-studio-golive-btn" class="btn-pill-teal" ${isConnecting || isLiveBrowser ? 'disabled' : ''}>
+                                <i class="fa-solid ${isConnecting ? 'fa-spinner fa-spin' : (isLiveBrowser ? 'fa-circle fa-beat-fade' : 'fa-tower-broadcast')}"></i>
+                                ${isConnecting ? 'Connecting Video...' : (isLiveBrowser ? 'LIVE ON AIR' : 'Go Live Video')}
+                            </button>
+                            <button type="button" id="video-studio-update-meta-btn" class="btn-pill-mint" ${(isDbBrowserLive || isLiveBrowser) ? '' : 'disabled'}>
+                                <i class="fa-solid fa-check"></i> Update Title Only
+                            </button>
+                            <button type="button" id="video-studio-stop-btn" class="btn-pill-danger" ${(isLiveBrowser || isPreview || isDbLive) ? '' : 'disabled'}>
+                                <i class="fa-solid fa-stop"></i> ${isLiveBrowser ? 'End Live Video' : (isPreview ? 'Stop Preview' : 'Set Video Offline')}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        ` : `
+            <div class="hq-card">
+                <div class="video-bandwidth-note" style="margin-bottom:14px;">
+                    <i class="fa-solid fa-circle-info" style="margin-top:2px;"></i>
+                    <div>
+                        <strong>Recommended for Crusades &amp; 500+ Viewers:</strong> Set a YouTube Live stream to <b>Unlisted</b> or <b>Public</b> (via OBS, vMix RTMP, or YouTube mobile), paste the link here, and every web/Android viewer gets automatic <b>144p&ndash;1080p adaptive streaming</b> at zero bandwidth cost to DCLM.
+                    </div>
+                </div>
+                <form id="admin-video-stream-form" class="hq-form">
+                    <div class="hq-field-grid">
+                        <div>
+                            <label class="hq-label" for="canvas-video-url">Video Stream URL (YouTube, Facebook, HLS .m3u8, MP4)</label>
+                            <input type="text" id="canvas-video-url" class="hq-input" value="${currentExternalUrl}" placeholder="e.g. https://www.youtube.com/watch?v=... or https://domain.com/live.m3u8">
+                        </div>
+                        <div>
+                            <label class="hq-label" for="canvas-video-title">Program Service Title</label>
+                            <input type="text" id="canvas-video-title" class="hq-input" value="${currentTitle}" placeholder="e.g. State Miracle Crusade">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="hq-label" for="canvas-video-announcement">Video Scroll Announcement</label>
+                        <textarea id="canvas-video-announcement" class="hq-textarea" rows="3" placeholder="Enter scrolling notification text...">${currentAnnounce}</textarea>
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <button type="submit" class="btn-pill-teal">
+                            <i class="fa-solid fa-paper-plane"></i> Publish Unlimited External Stream
+                        </button>
+                        <button type="button" id="video-quick-offline-btn" class="btn-pill-outline">
+                            <i class="fa-solid fa-video-slash"></i> Set Video Offline
+                        </button>
+                    </div>
+                </form>
+            </div>
+        `}
     `;
 
     bindBackToDashButtons(canvas);
-    document.getElementById('video-quick-offline-btn')?.addEventListener('click', setVideoStreamOffline);
 
-    document.getElementById('admin-video-stream-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const url = document.getElementById('canvas-video-url').value.trim();
-        const text = document.getElementById('canvas-video-announcement').value.trim();
-        const btn = e.target.querySelector("button[type='submit']");
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Publishing...';
-
-        try {
-            const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
-            const payload = {
-                videoUrl: url,
-                announcement: text,
-                lastUpdated: new Date().toISOString(),
-                updatedBy: adminName
-            };
-            const { error } = await supabase.from('app_settings').upsert({
-                key: 'live_video',
-                value: payload,
-                last_updated: new Date().toISOString(),
-                updated_by: adminName
-            });
-            if (error) throw error;
-
-            consoleState.liveVideo = payload;
-            updateTopbarStatus();
-            alert('Live Video Feed published!');
-        } catch (err) {
-            alert('Publish failed: ' + err.message);
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Publish Live Video Feed';
-        }
+    document.getElementById('video-mode-tab-browser')?.addEventListener('click', () => {
+        if (studioVideoState.studioMode === 'browser') return;
+        studioVideoState.studioMode = 'browser';
+        renderVideoWorkspace(canvas);
     });
+    document.getElementById('video-mode-tab-external')?.addEventListener('click', () => {
+        if (studioVideoState.studioMode === 'external') return;
+        studioVideoState.studioMode = 'external';
+        renderVideoWorkspace(canvas);
+    });
+
+    if (activeMode === 'browser') {
+        const previewEl = document.getElementById('video-studio-preview');
+        attachPreviewVideoElement(previewEl);
+
+        if (studioVideoState.videoInputs.length === 0) {
+            refreshVideoInputDevices(false).then(({ videoInputs, audioInputs }) => {
+                const vidSel = document.getElementById('video-studio-input-select');
+                const audSel = document.getElementById('video-studio-audio-select');
+                if (vidSel && videoInputs.length > 0) {
+                    vidSel.innerHTML = buildDeviceOptions(videoInputs, studioVideoState.selectedVideoDeviceId, 'Default Camera');
+                }
+                if (audSel && audioInputs.length > 0) {
+                    audSel.innerHTML = buildDeviceOptions(audioInputs, studioVideoState.selectedAudioDeviceId, 'Default Microphone');
+                }
+            }).catch(() => {});
+        }
+
+        const setSourceMode = async (mode) => {
+            studioVideoState.captureSourceMode = mode;
+            document.getElementById('video-studio-source-camera')?.classList.toggle('active', mode === 'camera');
+            document.getElementById('video-studio-source-screen')?.classList.toggle('active', mode === 'screen');
+            if (studioVideoState.previewActive && !studioVideoState.broadcastActive) {
+                await startVideoPreviewTest({
+                    captureSourceMode: mode,
+                    videoDeviceId: document.getElementById('video-studio-input-select')?.value,
+                    audioDeviceId: document.getElementById('video-studio-audio-select')?.value,
+                    qualityPreset: document.getElementById('video-studio-quality')?.value
+                }, document.getElementById('video-studio-preview'), updateVideoStudioTelemetryUi);
+            }
+        };
+
+        document.getElementById('video-studio-source-camera')?.addEventListener('click', () => setSourceMode('camera'));
+        document.getElementById('video-studio-source-screen')?.addEventListener('click', () => setSourceMode('screen'));
+
+        document.getElementById('video-studio-input-select')?.addEventListener('change', (e) => {
+            studioVideoState.selectedVideoDeviceId = e.target.value;
+        });
+        document.getElementById('video-studio-audio-select')?.addEventListener('change', (e) => {
+            studioVideoState.selectedAudioDeviceId = e.target.value;
+        });
+        document.getElementById('video-studio-quality')?.addEventListener('change', (e) => {
+            const key = e.target.value;
+            studioVideoState.qualityPreset = key;
+            const p = VIDEO_QUALITY_PRESETS[key] || VIDEO_QUALITY_PRESETS.compact;
+            const guideEl = canvas.querySelector('.video-bandwidth-note div');
+            if (guideEl) {
+                const hrs = Math.floor((100 * 1024) / p.estMbPerHrPerViewer);
+                guideEl.innerHTML = `<strong>Render Free Tier Guide:</strong> Free Cloud Relay includes <b>100 GB/month</b> egress (~<b>${hrs} viewer-hours</b> at ${p.videoBps / 1000} kbps). Perfect for regular sanctuary services; switch to <b>Mode B (YouTube Unlisted)</b> for large State Crusades.`;
+            }
+        });
+
+        canvas.querySelectorAll('.video-preset-chip').forEach((chip) => {
+            chip.addEventListener('click', () => {
+                const input = document.getElementById('video-studio-title');
+                if (input) input.value = chip.dataset.presetTitle || '';
+            });
+        });
+
+        document.getElementById('video-detect-inputs-btn')?.addEventListener('click', async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            try {
+                const { videoInputs, audioInputs } = await refreshVideoInputDevices(true);
+                const vidSel = document.getElementById('video-studio-input-select');
+                const audSel = document.getElementById('video-studio-audio-select');
+                if (vidSel) vidSel.innerHTML = buildDeviceOptions(videoInputs, studioVideoState.selectedVideoDeviceId, 'No camera found');
+                if (audSel) audSel.innerHTML = buildDeviceOptions(audioInputs, studioVideoState.selectedAudioDeviceId, 'No mic found');
+                studioVideoState.broadcastError = '';
+            } catch (err) {
+                studioVideoState.broadcastError = err?.message || 'Camera/Microphone permission denied.';
+            } finally {
+                btn.disabled = false;
+                updateVideoStudioTelemetryUi();
+            }
+        });
+
+        document.getElementById('video-save-relay-btn')?.addEventListener('click', async (e) => {
+            const raw = document.getElementById('video-relay-url')?.value?.trim() || '';
+            const normalized = normalizeRelayBaseUrl(raw);
+            if (!normalized) {
+                alert('Enter your Cloud Relay URL first (e.g. https://dclm-radio-relay.onrender.com).');
+                return;
+            }
+            const btn = e.currentTarget;
+            const pill = document.getElementById('video-relay-probe-pill');
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Checking Relay...';
+            try {
+                await saveCloudRelayUrlSetting(normalized);
+                const probe = await probeRelayHealth(normalized);
+                const vidStats = await pollStudioVideoStatus(normalized);
+                if (pill) {
+                    const ready = probe.ok && (probe.data?.videoIngestSupported || probe.data?.browserIngestSupported);
+                    pill.textContent = probe.ok
+                        ? (ready ? `Relay Online (${probe.rttMs} ms) \u2022 Video Ready` : `Relay Online (${probe.rttMs} ms)`)
+                        : `Offline: ${probe.error}`;
+                    pill.className = `status-chip ${probe.ok ? 'mint' : 'amber'}`;
+                    pill.style.display = 'inline-flex';
+                }
+                if (vidStats) updateVideoStudioTelemetryUi();
+            } catch (err) {
+                alert('Could not save Relay URL: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> Save &amp; Check Relay';
+            }
+        });
+
+        document.getElementById('video-studio-preview-btn')?.addEventListener('click', async () => {
+            const res = await startVideoPreviewTest({
+                captureSourceMode: studioVideoState.captureSourceMode,
+                videoDeviceId: document.getElementById('video-studio-input-select')?.value,
+                audioDeviceId: document.getElementById('video-studio-audio-select')?.value,
+                qualityPreset: document.getElementById('video-studio-quality')?.value
+            }, document.getElementById('video-studio-preview'), () => {
+                const stopBtn = document.getElementById('video-studio-stop-btn');
+                if (stopBtn) stopBtn.disabled = false;
+                updateVideoStudioTelemetryUi();
+            });
+            if (res) renderVideoWorkspace(canvas);
+        });
+
+        document.getElementById('video-studio-golive-btn')?.addEventListener('click', async () => {
+            const normalizedRelay = getEffectiveVideoRelayBase();
+            if (!normalizedRelay) {
+                studioVideoState.broadcastError = 'Paste your Render Cloud Relay URL above first and click Save & Check Relay.';
+                updateVideoStudioTelemetryUi();
+                return;
+            }
+            await saveCloudRelayUrlSetting(normalizedRelay);
+
+            const urls = await startBrowserVideoBroadcast({
+                relayBaseUrl: normalizedRelay,
+                captureSourceMode: studioVideoState.captureSourceMode,
+                videoDeviceId: document.getElementById('video-studio-input-select')?.value || studioVideoState.selectedVideoDeviceId,
+                audioDeviceId: document.getElementById('video-studio-audio-select')?.value || studioVideoState.selectedAudioDeviceId,
+                qualityPreset: document.getElementById('video-studio-quality')?.value || studioVideoState.qualityPreset,
+                adminAuth: currentAdmin,
+                previewEl: document.getElementById('video-studio-preview'),
+                onTelemetry: () => updateVideoStudioTelemetryUi(),
+                onUiSync: () => updateVideoStudioTelemetryUi()
+            });
+            if (!urls) {
+                renderVideoWorkspace(canvas);
+                return;
+            }
+
+            const title = document.getElementById('video-studio-title')?.value?.trim() || 'Sunday Worship Service';
+            const announcement = document.getElementById('video-studio-announcement')?.value?.trim() || '';
+            try {
+                await publishLiveVideoRecord({
+                    videoUrl: urls.videoUrl,
+                    wsVideoUrl: urls.wsVideoUrl,
+                    hlsVideoUrl: urls.hlsVideoUrl,
+                    mimeType: urls.mimeType,
+                    title,
+                    announcement,
+                    sourceMode: 'browser-relay'
+                });
+                alert(`LIVE VIDEO ON AIR!\n"${title}" is now streaming to the Website and Android App Watch Live pages.`);
+                renderVideoWorkspace(canvas);
+            } catch (pubErr) {
+                alert('Video relay is connected, but saving feed metadata failed: ' + pubErr.message);
+            }
+        });
+
+        document.getElementById('video-studio-update-meta-btn')?.addEventListener('click', async () => {
+            const existing = consoleState.liveVideo;
+            if (!existing?.videoUrl && !studioVideoState.broadcastActive) return;
+            const urls = deriveVideoRelayUrls(getEffectiveVideoRelayBase());
+            const title = document.getElementById('video-studio-title')?.value?.trim() || 'Sunday Worship Service';
+            const announcement = document.getElementById('video-studio-announcement')?.value?.trim() || '';
+            try {
+                await publishLiveVideoRecord({
+                    videoUrl: existing?.videoUrl || urls.videoUrl,
+                    wsVideoUrl: existing?.wsVideoUrl || urls.wsVideoUrl,
+                    hlsVideoUrl: existing?.hlsVideoUrl || urls.hlsVideoUrl,
+                    mimeType: existing?.mimeType || studioVideoState.activeMimeType,
+                    title,
+                    announcement,
+                    sourceMode: 'browser-relay'
+                });
+                alert('Live Video title & ticker updated without interrupting viewers.');
+            } catch (err) {
+                alert('Update failed: ' + err.message);
+            }
+        });
+
+        document.getElementById('video-studio-stop-btn')?.addEventListener('click', async () => {
+            if (studioVideoState.broadcastActive) {
+                if (!confirm('End the live video broadcast for all viewers?')) return;
+                stopBrowserVideoBroadcast(updateVideoStudioTelemetryUi, { keepPreview: false });
+                await setVideoStreamOffline({ skipConfirm: true });
+                return;
+            }
+            if (studioVideoState.previewActive) {
+                stopBrowserVideoBroadcast(updateVideoStudioTelemetryUi, { keepPreview: false });
+                renderVideoWorkspace(canvas);
+                return;
+            }
+            await setVideoStreamOffline();
+        });
+    } else {
+        document.getElementById('video-quick-offline-btn')?.addEventListener('click', () => setVideoStreamOffline());
+
+        document.getElementById('admin-video-stream-form')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const url = document.getElementById('canvas-video-url').value.trim();
+            const title = document.getElementById('canvas-video-title')?.value?.trim() || 'DCLM OSUN II Live Video';
+            const text = document.getElementById('canvas-video-announcement').value.trim();
+            const btn = e.target.querySelector("button[type='submit']");
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Publishing...';
+
+            try {
+                if (studioVideoState.broadcastActive || studioVideoState.previewActive) {
+                    stopBrowserVideoBroadcast(null, { keepPreview: false });
+                }
+                await publishLiveVideoRecord({
+                    videoUrl: url,
+                    title,
+                    announcement: text,
+                    sourceMode: 'external'
+                });
+                alert('Unlimited External Video Stream published across Watch Live!');
+                renderVideoWorkspace(canvas);
+            } catch (err) {
+                alert('Publish failed: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Publish Unlimited External Stream';
+            }
+        });
+    }
+
+    startVideoStudioUiLoops();
 }
 
 // ── 2. Live Audio Broadcast Workspace ──
@@ -2112,6 +2839,7 @@ async function saveCloudRelayUrlSetting(rawRelayUrl) {
     const normalized = normalizeRelayBaseUrl(rawRelayUrl);
     if (!normalized) return '';
     studioAudioState.relayBaseUrl = normalized;
+    studioVideoState.relayBaseUrl = normalized;
     const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
     const payload = {
         relayBaseUrl: normalized,
@@ -2732,12 +3460,21 @@ function renderOfflineWorkspace(canvas) {
     document.getElementById('offline-audio-btn')?.addEventListener('click', setAudioStreamOffline);
 }
 
-async function setVideoStreamOffline() {
-    if (!confirm('Confirm turning the live video feed offline on the main website?')) return;
+async function setVideoStreamOffline(options = {}) {
+    const skipConfirm = Boolean(options && options.skipConfirm === true);
+    if (!skipConfirm && !confirm('Confirm turning the live video feed offline on the main website?')) return;
+    if (studioVideoState.broadcastActive || studioVideoState.previewActive) {
+        stopBrowserVideoBroadcast(null, { keepPreview: false });
+    }
     try {
         const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
         const payload = {
             videoUrl: '',
+            wsVideoUrl: '',
+            hlsVideoUrl: '',
+            mimeType: '',
+            title: '',
+            sourceMode: 'offline',
             announcement: 'DCLM OSUN 2 HQ Video Feed Offline. Enjoy our offline resources.',
             lastUpdated: new Date().toISOString(),
             updatedBy: adminName
@@ -2752,8 +3489,11 @@ async function setVideoStreamOffline() {
 
         consoleState.liveVideo = payload;
         updateTopbarStatus();
-        alert('Video feed set offline.');
+        if (!skipConfirm) {
+            alert('Video feed set offline.');
+        }
         if (currentTask === 'dashboard') renderDashboardWorkspace(document.getElementById('admin-workspace-canvas'));
+        else if (currentTask === 'video') renderVideoWorkspace(document.getElementById('admin-workspace-canvas'));
     } catch (err) {
         alert('Offline toggle failed: ' + err.message);
     }

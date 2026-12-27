@@ -8,6 +8,7 @@ import http from 'http';
 import { WebSocketServer } from 'ws';
 import { Mp3FrameParser, FrameBurstRing, parseMp3FrameHeader } from './mp3_framer.js';
 import { HlsAudioSegmenter } from './hls_muxer.js';
+import { Fmp4VideoFramer, WebmClusterFramer } from './video_framer.js';
 
 const DEFAULT_SUPABASE_URL = 'https://tllrbrrvhslwcqioguxy.supabase.co';
 const DEFAULT_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsbHJicnJ2aHNsd2NxaW9ndXh5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEzODY0MzgsImV4cCI6MjA5Njk2MjQzOH0.qSPUCzF-sSEpDQhxrlR6oE0aHk9r9gbKI27B9NsCxCE';
@@ -16,6 +17,8 @@ const HTTP_BURST_BYTES = 6144;
 const WS_BURST_BYTES = 3584;
 const MAX_HTTP_BACKLOG = 98304;
 const MAX_WS_BACKLOG = 49152;
+const MAX_VIDEO_HTTP_BACKLOG = 1572864; // 1.5 MB per viewer cap
+const MAX_VIDEO_WS_BACKLOG = 786432;    // 768 KB per WS viewer cap
 const INGRESS_WINDOW_MS = 5000;
 const DROP_WINDOW_MS = 60000;
 
@@ -59,6 +62,221 @@ export function createBroadcastRelay({
     const ingressSamples = [];
     const recentDropEvents = [];
     const verifiedAdminCache = new Map();
+
+    // ── Dual-Mode Live Video Relay State (fMP4 / WebM Zero-Transcode Fan-Out) ──
+    const videoHttpListeners = new Set();
+    const videoWsListeners = new Set();
+    const pendingVideoHttpInit = new Set();
+    const pendingVideoWsInit = new Set();
+    let videoFramer = new Fmp4VideoFramer();
+    let videoUpstreamActive = false;
+    let videoHostLabel = '';
+    let videoMimeType = 'video/mp4;codecs=avc1.42E01E,mp4a.40.2';
+    let videoContentType = 'video/mp4';
+    let videoStartedAt = 0;
+    let lastVideoAt = 0;
+    let videoDrops = 0;
+    let videoTotalBytesIn = 0;
+    let videoMeta = { width: 640, height: 360, videoKbps: 400, audioKbps: 48, codec: 'H264+AAC' };
+    let activeVideoIngestWs = null;
+    let videoGraceTimer = null;
+    let videoTelemetryTimer = null;
+    const videoIngressSamples = [];
+    const videoDropEvents = [];
+
+    function recordVideoSample(bytes) {
+        const now = Date.now();
+        videoTotalBytesIn += bytes;
+        videoIngressSamples.push({ ts: now, bytes });
+        const cutoff = now - INGRESS_WINDOW_MS;
+        while (videoIngressSamples.length > 0 && videoIngressSamples[0].ts < cutoff) {
+            videoIngressSamples.shift();
+        }
+    }
+
+    function recordVideoDropEvent() {
+        const now = Date.now();
+        videoDropEvents.push(now);
+        const cutoff = now - DROP_WINDOW_MS;
+        while (videoDropEvents.length > 0 && videoDropEvents[0] < cutoff) {
+            videoDropEvents.shift();
+        }
+    }
+
+    function getVideoTelemetrySnapshot() {
+        const now = Date.now();
+        const cutoff = now - INGRESS_WINDOW_MS;
+        while (videoIngressSamples.length > 0 && videoIngressSamples[0].ts < cutoff) {
+            videoIngressSamples.shift();
+        }
+        const dropCutoff = now - DROP_WINDOW_MS;
+        while (videoDropEvents.length > 0 && videoDropEvents[0] < dropCutoff) {
+            videoDropEvents.shift();
+        }
+
+        const winBytes = videoIngressSamples.reduce((s, x) => s + x.bytes, 0);
+        const oldest = videoIngressSamples.length > 0 ? videoIngressSamples[0].ts : now;
+        const spanSec = Math.max(0.5, (now - oldest) / 1000);
+        const bytesPerSec = videoUpstreamActive && videoIngressSamples.length > 0 ? Math.round(winBytes / spanSec) : 0;
+        const measuredKbps = videoUpstreamActive && videoIngressSamples.length > 0 ? Number(((bytesPerSec * 8) / 1000).toFixed(1)) : 0;
+        const lastFrameAgeMs = lastVideoAt ? Math.max(0, now - lastVideoAt) : null;
+        const uptimeSec = videoUpstreamActive && videoStartedAt ? Math.max(0, Math.floor((now - videoStartedAt) / 1000)) : 0;
+
+        let health = 'offline';
+        let healthReason = 'Standby — ready for Browser Video Studio';
+        if (videoUpstreamActive) {
+            if (lastFrameAgeMs === null || lastFrameAgeMs > 6000) {
+                health = 'critical';
+                healthReason = lastFrameAgeMs === null
+                    ? 'Studio connected — awaiting first video fragment'
+                    : `No video frames for ${(lastFrameAgeMs / 1000).toFixed(1)}s`;
+            } else if (lastFrameAgeMs > 3000) {
+                health = 'weak';
+                healthReason = `Video jitter detected (${lastFrameAgeMs}ms gap)`;
+            } else if (videoDropEvents.length >= 3) {
+                health = 'good';
+                healthReason = `Video healthy (${videoDropEvents.length} slow viewer sockets recycled)`;
+            } else {
+                health = 'excellent';
+                healthReason = 'Video stream steady & healthy';
+            }
+        }
+
+        return {
+            status: videoUpstreamActive ? 'ONLINE' : 'STANDBY',
+            hostName: videoHostLabel || undefined,
+            mimeType: videoMimeType,
+            contentType: videoContentType,
+            codec: videoMeta.codec,
+            width: videoMeta.width,
+            height: videoMeta.height,
+            bitrateKbps: videoMeta.videoKbps,
+            measuredKbps,
+            bytesPerSec,
+            uptimeSec,
+            lastFrameAgeMs,
+            listeners: videoHttpListeners.size + videoWsListeners.size,
+            httpListeners: videoHttpListeners.size,
+            wsListeners: videoWsListeners.size,
+            recentDrops: videoDropEvents.length,
+            upstreamDrops: videoDrops,
+            totalBytesIn: videoTotalBytesIn,
+            hlsReady: videoFramer.isHlsReady(),
+            health,
+            healthReason,
+        };
+    }
+
+    function sendVideoBufferToHttp(res, buf) {
+        if (res.writableEnded || res.destroyed) return false;
+        if (res.socket && res.socket.writableLength > MAX_VIDEO_HTTP_BACKLOG) {
+            recordVideoDropEvent();
+            try { res.destroy(); } catch (_) {}
+            return false;
+        }
+        try {
+            res.write(buf);
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function sendVideoBufferToWs(ws, buf) {
+        if (ws.readyState !== 1) return false;
+        if (ws.bufferedAmount > MAX_VIDEO_WS_BACKLOG) {
+            recordVideoDropEvent();
+            try { ws.close(4008, 'Video backpressure reconnect'); } catch (_) {}
+            return false;
+        }
+        try {
+            ws.send(buf, { binary: true, compress: false });
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function broadcastVideoChunk(rawChunk) {
+        if (!rawChunk || rawChunk.length === 0) return;
+        lastVideoAt = Date.now();
+        recordVideoSample(rawChunk.length);
+
+        const parsed = videoFramer.push(rawChunk);
+        if (!parsed) return;
+
+        if (parsed.newlyReadyInit) {
+            for (const res of pendingVideoHttpInit) {
+                pendingVideoHttpInit.delete(res);
+                if (sendVideoBufferToHttp(res, parsed.newlyReadyInit)) {
+                    videoHttpListeners.add(res);
+                }
+            }
+            for (const ws of pendingVideoWsInit) {
+                pendingVideoWsInit.delete(ws);
+                if (sendVideoBufferToWs(ws, parsed.newlyReadyInit)) {
+                    videoWsListeners.add(ws);
+                }
+            }
+        }
+
+        for (const frag of parsed.fragments) {
+            for (const res of videoHttpListeners) {
+                if (!sendVideoBufferToHttp(res, frag)) {
+                    videoHttpListeners.delete(res);
+                }
+            }
+            for (const ws of videoWsListeners) {
+                if (!sendVideoBufferToWs(ws, frag)) {
+                    videoWsListeners.delete(ws);
+                }
+            }
+        }
+    }
+
+    function teardownVideoListeners(reason) {
+        videoUpstreamActive = false;
+        videoHostLabel = '';
+        videoStartedAt = 0;
+        videoDrops += 1;
+        videoFramer.reset();
+        logStateOnce('video-ended', `[Relay] Video upstream ended (${reason}). Closing video viewer sockets...`);
+
+        for (const res of [...videoHttpListeners, ...pendingVideoHttpInit]) {
+            try { res.end(); } catch (_) {}
+        }
+        videoHttpListeners.clear();
+        pendingVideoHttpInit.clear();
+
+        for (const ws of [...videoWsListeners, ...pendingVideoWsInit]) {
+            try { ws.close(1001, 'Video broadcast offline'); } catch (_) {}
+        }
+        videoWsListeners.clear();
+        pendingVideoWsInit.clear();
+    }
+
+    function beginNewVideoSession(hostLabel, initialMeta = {}) {
+        const mime = String(initialMeta.mimeType || 'video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+        const isWebm = mime.toLowerCase().includes('webm');
+        videoMimeType = mime;
+        videoContentType = isWebm ? 'video/webm' : 'video/mp4';
+        videoFramer = isWebm
+            ? new WebmClusterFramer({ maxRetained: 4 })
+            : new Fmp4VideoFramer({ maxRetained: 6, playlistWindow: 4 });
+        videoUpstreamActive = true;
+        videoHostLabel = hostLabel || 'Browser Video Studio';
+        videoStartedAt = Date.now();
+        lastVideoAt = 0;
+        videoTotalBytesIn = 0;
+        videoIngressSamples.length = 0;
+        videoMeta = {
+            width: Number(initialMeta.width) || 640,
+            height: Number(initialMeta.height) || 360,
+            videoKbps: Number(initialMeta.videoKbps) || 400,
+            audioKbps: Number(initialMeta.audioKbps) || 48,
+            codec: isWebm ? 'VP8+Opus' : 'H264+AAC',
+        };
+    }
 
     function logStateOnce(state, message) {
         if (lastStatusLog !== state) {
@@ -424,6 +642,7 @@ export function createBroadcastRelay({
 
         if (reqPath === '/' || reqPath === '/healthz') {
             const snap = getTelemetrySnapshot();
+            const vidSnap = getVideoTelemetrySnapshot();
             const body = JSON.stringify({
                 ok: true,
                 service: snap.service,
@@ -432,6 +651,13 @@ export function createBroadcastRelay({
                 listeners: snap.listeners,
                 uptimeSec: snap.uptimeSec,
                 browserIngestSupported: enableBrowserIngest,
+                videoIngestSupported: enableBrowserIngest,
+                video: {
+                    status: vidSnap.status,
+                    health: vidSnap.health,
+                    listeners: vidSnap.listeners,
+                    hlsReady: vidSnap.hlsReady,
+                },
             });
             res.writeHead(200, {
                 'Content-Type': 'application/json',
@@ -442,12 +668,120 @@ export function createBroadcastRelay({
         }
 
         if (reqPath === '/status' || reqPath === '/stats' || reqPath === '/status-json.xsl') {
-            const body = JSON.stringify(getTelemetrySnapshot());
+            const snap = getTelemetrySnapshot();
+            snap.video = getVideoTelemetrySnapshot();
+            const body = JSON.stringify(snap);
             res.writeHead(200, {
                 'Content-Type': 'application/json',
                 'Cache-Control': 'no-cache, no-store, max-age=0',
             });
             res.end(req.method === 'HEAD' ? undefined : body);
+            return;
+        }
+
+        if (reqPath === '/video-status') {
+            const body = JSON.stringify(getVideoTelemetrySnapshot());
+            res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-cache, no-store, max-age=0',
+            });
+            res.end(req.method === 'HEAD' ? undefined : body);
+            return;
+        }
+
+        if (reqPath === '/video-live.m3u8') {
+            const playlist = videoUpstreamActive ? videoFramer.getHlsPlaylist() : null;
+            if (!playlist) {
+                res.writeHead(503, {
+                    'Content-Type': 'text/plain',
+                    'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+                    'Retry-After': '1',
+                });
+                res.end(videoUpstreamActive ? 'Preparing HLS fMP4 video segments...' : 'Live video stream offline.');
+                return;
+            }
+            const buf = Buffer.from(playlist, 'utf8');
+            res.writeHead(200, {
+                'Content-Type': 'application/vnd.apple.mpegurl',
+                'Content-Length': String(buf.length),
+                'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+            });
+            res.end(req.method === 'HEAD' ? undefined : buf);
+            return;
+        }
+
+        if (reqPath.startsWith('/video-hls/')) {
+            const name = reqPath.slice('/video-hls/'.length);
+            const initBuf = videoFramer.getHlsInit(name);
+            if (initBuf) {
+                res.writeHead(200, {
+                    'Content-Type': 'video/mp4',
+                    'Content-Length': String(initBuf.length),
+                    'Cache-Control': 'public, max-age=60',
+                });
+                res.end(req.method === 'HEAD' ? undefined : initBuf);
+                return;
+            }
+            const segBuf = videoFramer.getHlsSegment(name);
+            if (!segBuf) {
+                res.writeHead(404, {
+                    'Content-Type': 'text/plain',
+                    'Cache-Control': 'no-cache, no-store, max-age=0',
+                });
+                res.end('Video segment expired or not found.');
+                return;
+            }
+            res.writeHead(200, {
+                'Content-Type': 'video/iso.segment',
+                'Content-Length': String(segBuf.length),
+                'Cache-Control': 'public, max-age=30',
+            });
+            res.end(req.method === 'HEAD' ? undefined : segBuf);
+            return;
+        }
+
+        if (reqPath === '/video-live' || reqPath === '/video-live/' || reqPath === '/video') {
+            if (req.method === 'HEAD') {
+                res.writeHead(videoUpstreamActive ? 200 : 503, {
+                    'Content-Type': videoContentType,
+                    'Accept-Ranges': 'none',
+                    'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
+                });
+                res.end();
+                return;
+            }
+            if (!videoUpstreamActive) {
+                res.writeHead(503, {
+                    'Content-Type': 'text/plain',
+                    'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
+                    'Retry-After': '2',
+                });
+                res.end('Live video stream offline.');
+                return;
+            }
+            res.writeHead(200, {
+                'Content-Type': videoContentType,
+                'Accept-Ranges': 'none',
+                'Connection': 'keep-alive',
+                'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, no-transform',
+                'X-Accel-Buffering': 'no',
+            });
+            const snapshot = videoFramer.getJoinSnapshot();
+            if (snapshot.length > 0) {
+                for (const piece of snapshot) {
+                    try { res.write(piece); } catch (_) {}
+                }
+                videoHttpListeners.add(res);
+            } else {
+                pendingVideoHttpInit.add(res);
+            }
+            const removeVidRes = () => {
+                videoHttpListeners.delete(res);
+                pendingVideoHttpInit.delete(res);
+            };
+            req.on('close', removeVidRes);
+            res.on('close', removeVidRes);
+            res.on('error', removeVidRes);
             return;
         }
 
@@ -544,12 +878,26 @@ export function createBroadcastRelay({
 
     const wssListeners = new WebSocketServer({ noServer: true, perMessageDeflate: false });
     const wssIngest = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+    const wssVideoListeners = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+    const wssVideoIngest = new WebSocketServer({ noServer: true, perMessageDeflate: false });
 
     server.on('upgrade', (request, socket, head) => {
         const reqPath = (request.url || '/').split('?')[0];
         if (reqPath === '/ws-ingest' && enableBrowserIngest) {
             wssIngest.handleUpgrade(request, socket, head, (ws) => {
                 wssIngest.emit('connection', ws, request);
+            });
+            return;
+        }
+        if (reqPath === '/ws-video-ingest' && enableBrowserIngest) {
+            wssVideoIngest.handleUpgrade(request, socket, head, (ws) => {
+                wssVideoIngest.emit('connection', ws, request);
+            });
+            return;
+        }
+        if (reqPath === '/ws-video-live' || reqPath === '/video-live') {
+            wssVideoListeners.handleUpgrade(request, socket, head, (ws) => {
+                wssVideoListeners.emit('connection', ws, request);
             });
             return;
         }
@@ -728,10 +1076,183 @@ export function createBroadcastRelay({
         });
     });
 
+    wssVideoListeners.on('connection', (ws, request) => {
+        if (request.socket) {
+            request.socket.setNoDelay(true);
+            request.socket.setKeepAlive(true, 10000);
+        }
+
+        if (!videoUpstreamActive) {
+            ws.close(1013, 'Video stream offline');
+            return;
+        }
+
+        ws.isAlive = true;
+        ws.on('pong', () => { ws.isAlive = true; });
+
+        const reqUrl = new URL(request.url || '/', 'http://127.0.0.1');
+        const resumeSession = reqUrl.searchParams.get('resumeSession') || '';
+        const currentSessionId = videoFramer?.sessionId || '';
+
+        try {
+            ws.send(JSON.stringify({
+                type: 'video-meta',
+                sessionId: currentSessionId,
+                mimeType: videoMimeType,
+                contentType: videoContentType,
+                width: videoMeta.width,
+                height: videoMeta.height,
+                bitrateKbps: videoMeta.videoKbps,
+            }));
+        } catch (_) {}
+
+        if (resumeSession && currentSessionId && resumeSession === currentSessionId && (videoFramer.initSegment || videoFramer.fragments?.length)) {
+            videoWsListeners.add(ws);
+        } else {
+            const snapshot = videoFramer.getJoinSnapshot();
+            if (snapshot.length > 0) {
+                let ok = true;
+                for (const piece of snapshot) {
+                    if (!sendVideoBufferToWs(ws, piece)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) videoWsListeners.add(ws);
+            } else {
+                pendingVideoWsInit.add(ws);
+            }
+        }
+
+        const removeVidWs = () => {
+            videoWsListeners.delete(ws);
+            pendingVideoWsInit.delete(ws);
+        };
+        ws.on('close', removeVidWs);
+        ws.on('error', removeVidWs);
+    });
+
+    wssVideoIngest.on('connection', (ws, request) => {
+        if (request.socket) {
+            request.socket.setNoDelay(true);
+            request.socket.setKeepAlive(true, 10000);
+        }
+
+        let authenticated = false;
+        let explicitStop = false;
+
+        const authTimeout = setTimeout(() => {
+            if (!authenticated) {
+                try { ws.send(JSON.stringify({ type: 'error', message: 'Authentication timeout' })); } catch (_) {}
+                ws.close(4001, 'Auth timeout');
+            }
+        }, 8000);
+
+        ws.on('message', async (data, isBinary) => {
+            if (!isBinary) {
+                let msg = null;
+                try { msg = JSON.parse(data.toString()); } catch (_) { return; }
+
+                if (msg.type === 'auth') {
+                    clearTimeout(authTimeout);
+                    const verdict = await verifyStudioAdminAuth(msg);
+                    if (!verdict.ok) {
+                        try { ws.send(JSON.stringify({ type: 'error', message: verdict.reason })); } catch (_) {}
+                        ws.close(4003, verdict.reason);
+                        return;
+                    }
+
+                    authenticated = true;
+                    if (activeVideoIngestWs && activeVideoIngestWs !== ws) {
+                        try { activeVideoIngestWs.close(4000, 'Replaced by new video studio session'); } catch (_) {}
+                    }
+                    activeVideoIngestWs = ws;
+
+                    const resumingSameSession = Boolean(videoGraceTimer && videoUpstreamActive && !msg.newSession);
+                    if (videoGraceTimer) {
+                        clearTimeout(videoGraceTimer);
+                        videoGraceTimer = null;
+                    }
+                    if (!resumingSameSession) {
+                        beginNewVideoSession(verdict.label, msg);
+                    }
+
+                    if (videoTelemetryTimer) clearInterval(videoTelemetryTimer);
+                    videoTelemetryTimer = setInterval(() => {
+                        if (activeVideoIngestWs === ws && ws.readyState === 1) {
+                            try {
+                                ws.send(JSON.stringify({ type: 'telemetry', stats: getVideoTelemetrySnapshot() }));
+                            } catch (_) {}
+                        }
+                    }, 2000);
+
+                    logStateOnce('online-video-browser', `[Relay] Browser Video Studio connected (${verdict.label}, ${videoMimeType}).`);
+                    try {
+                        ws.send(JSON.stringify({ type: 'ready', status: 'ONLINE', stats: getVideoTelemetrySnapshot() }));
+                    } catch (_) {}
+                } else if (msg.type === 'stop') {
+                    explicitStop = true;
+                    if (activeVideoIngestWs === ws) {
+                        activeVideoIngestWs = null;
+                        if (videoGraceTimer) {
+                            clearTimeout(videoGraceTimer);
+                            videoGraceTimer = null;
+                        }
+                        if (videoTelemetryTimer) {
+                            clearInterval(videoTelemetryTimer);
+                            videoTelemetryTimer = null;
+                        }
+                        teardownVideoListeners('stopped by Video Studio admin');
+                    }
+                    try { ws.close(1000, 'admin-stop'); } catch (_) {}
+                } else if (msg.type === 'ping') {
+                    try { ws.send(JSON.stringify({ type: 'pong', ts: Date.now() })); } catch (_) {}
+                }
+                return;
+            }
+
+            if (!authenticated || activeVideoIngestWs !== ws) return;
+            const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
+            broadcastVideoChunk(chunk);
+        });
+
+        ws.on('close', () => {
+            clearTimeout(authTimeout);
+            if (activeVideoIngestWs !== ws) return;
+            activeVideoIngestWs = null;
+            if (videoTelemetryTimer) {
+                clearInterval(videoTelemetryTimer);
+                videoTelemetryTimer = null;
+            }
+            if (explicitStop) return;
+
+            videoGraceTimer = setTimeout(() => {
+                videoGraceTimer = null;
+                if (!activeVideoIngestWs && videoUpstreamActive) {
+                    teardownVideoListeners('Video Studio connection lost');
+                }
+            }, 10000);
+        });
+
+        ws.on('error', () => {
+            clearTimeout(authTimeout);
+        });
+    });
+
     const wsHeartbeat = setInterval(() => {
         for (const ws of wsListeners) {
             if (!ws.isAlive) {
                 wsListeners.delete(ws);
+                try { ws.terminate(); } catch (_) {}
+                continue;
+            }
+            ws.isAlive = false;
+            try { ws.ping(); } catch (_) {}
+        }
+        for (const ws of [...videoWsListeners, ...pendingVideoWsInit]) {
+            if (!ws.isAlive) {
+                videoWsListeners.delete(ws);
+                pendingVideoWsInit.delete(ws);
                 try { ws.terminate(); } catch (_) {}
                 continue;
             }
@@ -749,6 +1270,7 @@ export function createBroadcastRelay({
                 console.log(`[${serviceLabel}] WS Listeners   : ws://127.0.0.1:${port}/ws-live`);
                 if (enableBrowserIngest) {
                     console.log(`[${serviceLabel}] WS Studio Input: ws://127.0.0.1:${port}/ws-ingest`);
+                    console.log(`[${serviceLabel}] Video HTTP/WS  : /video-live , /video-live.m3u8 , /ws-video-live`);
                 }
                 if (enableIcecastUpstream) {
                     console.log(`[${serviceLabel}] Icecast Source : http://${icecastHost}:${icecastPort}/live`);
@@ -764,12 +1286,17 @@ export function createBroadcastRelay({
         if (reconnectTimer) clearTimeout(reconnectTimer);
         if (ingestGraceTimer) clearTimeout(ingestGraceTimer);
         if (ingestTelemetryTimer) clearInterval(ingestTelemetryTimer);
+        if (videoGraceTimer) clearTimeout(videoGraceTimer);
+        if (videoTelemetryTimer) clearInterval(videoTelemetryTimer);
         if (upstreamReq) try { upstreamReq.destroy(); } catch (_) {}
         if (activeIngestWs) try { activeIngestWs.close(); } catch (_) {}
+        if (activeVideoIngestWs) try { activeVideoIngestWs.close(); } catch (_) {}
         wssListeners.close();
         wssIngest.close();
+        wssVideoListeners.close();
+        wssVideoIngest.close();
         server.close();
     }
 
-    return { server, start, stop, getTelemetrySnapshot };
+    return { server, start, stop, getTelemetrySnapshot, getVideoTelemetrySnapshot };
 }

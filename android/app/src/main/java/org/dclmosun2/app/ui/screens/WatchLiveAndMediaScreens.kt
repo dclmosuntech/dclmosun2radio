@@ -92,9 +92,23 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
 import org.dclmosun2.app.data.ChatMessage
 import org.dclmosun2.app.data.HymnItem
 import org.dclmosun2.app.data.LiveVideoSettings
@@ -103,8 +117,10 @@ import org.dclmosun2.app.data.PlayerUiState
 import org.dclmosun2.app.data.RadioTrack
 import org.dclmosun2.app.data.RecentlyPlayedItem
 import org.dclmosun2.app.data.VideoTrack
+import org.dclmosun2.app.media.LiveWebSocketDataSource
 import org.dclmosun2.app.ui.FloatingReaction
 import org.dclmosun2.app.ui.theme.DclmColors
+import java.util.concurrent.TimeUnit
 
 @Composable
 fun WatchLiveScreen(
@@ -283,7 +299,13 @@ fun WatchLiveScreen(
                 .aspectRatio(16f / 9f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                EmbeddedOrNativeVideoPlayer(url = liveVideo.videoUrl)
+                EmbeddedOrNativeVideoPlayer(
+                    url = liveVideo.videoUrl,
+                    wsVideoUrl = liveVideo.wsVideoUrl,
+                    hlsVideoUrl = liveVideo.hlsVideoUrl,
+                    mimeType = liveVideo.mimeType,
+                    sourceMode = liveVideo.sourceMode
+                )
 
                 // Red LIVE badge top-left matching .live-badge-tag
                 Surface(
@@ -345,6 +367,18 @@ fun WatchLiveScreen(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+
+        if (liveVideo.title.isNotBlank()) {
+            Text(
+                text = liveVideo.title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+        }
 
         // Reaction emojis row
         Row(
@@ -498,39 +532,160 @@ fun WatchLiveScreen(
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
-fun EmbeddedOrNativeVideoPlayer(url: String) {
+fun EmbeddedOrNativeVideoPlayer(
+    url: String,
+    wsVideoUrl: String = "",
+    hlsVideoUrl: String = "",
+    mimeType: String = "",
+    sourceMode: String = ""
+) {
     val context = LocalContext.current
     val trimmed = url.trim()
     val lower = trimmed.lowercase()
 
-    val isDirectStream = lower.contains(".m3u8") ||
+    val isYouTubeOrFb = lower.contains("youtube") || lower.contains("youtu.be") || lower.contains("facebook")
+    val isRelayVideo = !isYouTubeOrFb && (
+        lower.contains("/video-live") ||
+        sourceMode.equals("browser-relay", ignoreCase = true) ||
+        wsVideoUrl.isNotBlank() ||
+        hlsVideoUrl.isNotBlank()
+    )
+    val isDirectStream = !isYouTubeOrFb && (
+        isRelayVideo ||
+        lower.contains(".m3u8") ||
         lower.contains(".mp4") ||
         lower.contains(".webm") ||
         lower.contains(".mkv") ||
         lower.contains("supabase.co/storage")
+    )
 
-    if (isDirectStream && !lower.contains("youtube") && !lower.contains("youtu.be") && !lower.contains("facebook")) {
-        val exoPlayer = remember(trimmed) {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(trimmed))
-                prepare()
-                playWhenReady = true
+    if (isDirectStream) {
+        val candidates = remember(trimmed, wsVideoUrl, hlsVideoUrl, mimeType, sourceMode) {
+            if (isRelayVideo && trimmed.isNotEmpty()) {
+                val isWebm = mimeType.contains("webm", ignoreCase = true)
+                val resolvedWs = wsVideoUrl.trim().ifBlank {
+                    trimmed
+                        .replace(Regex("^https?:", RegexOption.IGNORE_CASE)) { m ->
+                            if (m.value.lowercase() == "https:") "wss:" else "ws:"
+                        }
+                        .replace(Regex("/video-live(?:$|\\?.*)", RegexOption.IGNORE_CASE), "/ws-video-live")
+                }
+                val resolvedHls = hlsVideoUrl.trim().ifBlank {
+                    trimmed.replace(Regex("/video-live(?:$|\\?.*)", RegexOption.IGNORE_CASE), "/video-live.m3u8")
+                }
+                if (isWebm) {
+                    listOf(resolvedWs to MimeTypes.VIDEO_WEBM, trimmed to MimeTypes.VIDEO_WEBM)
+                } else {
+                    listOf(
+                        resolvedWs to MimeTypes.VIDEO_MP4,
+                        resolvedHls to MimeTypes.APPLICATION_M3U8,
+                        trimmed to MimeTypes.VIDEO_MP4
+                    )
+                }
+            } else {
+                val mimeHint = if (lower.contains(".m3u8")) MimeTypes.APPLICATION_M3U8 else null
+                listOf(trimmed to mimeHint)
             }
         }
-        DisposableEffect(trimmed) {
-            onDispose { exoPlayer.release() }
+
+        val buildMediaItem: (Pair<String, String?>) -> MediaItem = { (uriStr, hintMime) ->
+            MediaItem.Builder().setUri(uriStr).apply {
+                if (hintMime != null) setMimeType(hintMime)
+            }.build()
         }
+
+        val exoPlayer = remember(candidates) {
+            val streamHttpClient = OkHttpClient.Builder()
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .pingInterval(10, TimeUnit.SECONDS)
+                .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
+                .build()
+
+            val okHttpFactory = OkHttpDataSource.Factory(streamHttpClient)
+                .setUserAgent("DCLM-Osun-II-Android/2.3")
+            val httpAndLocalFactory = DefaultDataSource.Factory(context, okHttpFactory)
+            val wsDataSourceFactory = LiveWebSocketDataSource.Factory(streamHttpClient)
+            val routingFactory = DataSource.Factory {
+                val standardDs = httpAndLocalFactory.createDataSource()
+                val wsDs = wsDataSourceFactory.createDataSource()
+                object : DataSource {
+                    private var active: DataSource = standardDs
+                    override fun addTransferListener(transferListener: TransferListener) {
+                        standardDs.addTransferListener(transferListener)
+                        wsDs.addTransferListener(transferListener)
+                    }
+                    override fun open(dataSpec: DataSpec): Long {
+                        val scheme = dataSpec.uri.scheme?.lowercase()
+                        active = if (scheme == "ws" || scheme == "wss") wsDs else standardDs
+                        return active.open(dataSpec)
+                    }
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = active.read(buffer, offset, length)
+                    override fun getUri(): Uri? = active.uri
+                    override fun close() = active.close()
+                }
+            }
+
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 2000,
+                    /* maxBufferMs = */ 12000,
+                    /* bufferForPlaybackMs = */ 800,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1800
+                )
+                .build()
+
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
+                .setLoadControl(loadControl)
+                .build()
+                .apply {
+                    setMediaItem(buildMediaItem(candidates.first()))
+                    prepare()
+                    playWhenReady = true
+                }
+        }
+
+        var tierIndex by remember(candidates) { mutableIntStateOf(0) }
+
+        DisposableEffect(exoPlayer, candidates) {
+            val listener = object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    val nextTier = tierIndex + 1
+                    if (nextTier < candidates.size) {
+                        tierIndex = nextTier
+                        exoPlayer.setMediaItem(buildMediaItem(candidates[nextTier]))
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                }
+            }
+            exoPlayer.addListener(listener)
+            onDispose {
+                exoPlayer.removeListener(listener)
+                exoPlayer.release()
+            }
+        }
+
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = true
+                    keepScreenOn = true
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 }
+            },
+            update = { pv ->
+                if (pv.player !== exoPlayer) pv.player = exoPlayer
             },
             modifier = Modifier.fillMaxSize()
         )
