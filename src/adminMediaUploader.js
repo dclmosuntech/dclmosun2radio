@@ -78,11 +78,11 @@ export function renderStorageStatusBannerHtml(bucketStatus, escapeHtml) {
     return `
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:12px 14px; margin-bottom:14px; border-radius:12px; background:#fffbeb; border:1px solid #fde68a; font-size:12px; color:#92400e;">
             <div style="flex:1; min-width:240px;">
-                <div style="font-weight:700; color:#78350f; margin-bottom:2px;">
+                <div style="font-weight:700; color:#78350f; margin-bottom:3px;">
                     <i class="fa-solid fa-triangle-exclamation" style="color:#d97706;"></i> Optional 1-Time Cloud Bucket Setup (Up to 20 MB Compressed After Optimization)
                 </div>
                 <div>
-                    Every file (Audio, Video, PDF, Banner) is <strong>compressed BEFORE upload</strong> (never raw 50 MB). DB-only mode keeps uploads &le; 2.2 MB; run the 1-time SQL to move compressed sermons &amp; PDFs out of Postgres onto cached Storage (1 GB free, 5 GB/mo egress).
+                    Every file (Audio, Video, PDF, Banner) is <strong>compressed BEFORE upload</strong> (never raw 50 MB). DB-only mode keeps uploads &le; 2.2 MB inside Postgres, which can time out on listeners&rsquo; phones. Run the 1-time SQL (<strong>1. Copy Setup SQL &rarr; 2. Open SQL Editor &rarr; 3. Paste &amp; Run &rarr; 4. Refresh this page</strong>) to unlock fast CDN Storage (1 GB free, 5 GB/mo egress).
                 </div>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -610,4 +610,28 @@ export async function uploadMediaFileToBucketOrFallback(supabase, file, options 
         sizeMB: (blobToUpload.size / (1024 * 1024)).toFixed(2),
         viaStorage: false
     };
+}
+
+export async function migrateInlineAudioToBucket(supabase, dataUrl, fileNameHint = 'track', onStatus = null) {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
+        return null;
+    }
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    const mimeMatch = header.match(/data:([^;]+);/i);
+    const rawMime = (mimeMatch ? mimeMatch[1] : 'audio/mpeg').toLowerCase();
+    const rawExt = rawMime.includes('wav') ? 'wav' : (rawMime.includes('mp4') || rawMime.includes('m4a') ? 'm4a' : (rawMime.includes('ogg') ? 'ogg' : 'mp3'));
+    const b64 = dataUrl.slice(commaIdx + 1).replace(/[\r\n\s]/g, '');
+    const binStr = atob(b64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    const rawBlob = new Blob([bytes], { type: rawMime });
+    const file = new File([rawBlob], `${fileNameHint}.${rawExt}`, { type: rawMime });
+    return await uploadMediaFileToBucketOrFallback(supabase, file, {
+        folder: 'audio',
+        defaultExt: 'mp3',
+        maxInlineBytes: MAX_COMPRESSED_BUCKET_BYTES,
+        onStatus
+    });
 }

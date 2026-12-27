@@ -56,7 +56,8 @@ import {
     probeMediaBucketStatus,
     renderStorageStatusBannerHtml,
     bindStorageSqlCopyButtons,
-    uploadMediaFileToBucketOrFallback
+    uploadMediaFileToBucketOrFallback,
+    migrateInlineAudioToBucket
 } from './adminMediaUploader.js';
 import { renderLibraryWorkspace } from './adminLibraryWorkspace.js';
 
@@ -4213,6 +4214,12 @@ function renderRadioWorkspace(canvas) {
             </form>
 
             <hr class="hq-divider">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <span style="font-size:12px; color:#64748b; font-weight:600;">Uploaded Playlist &amp; 24/7 Catalog</span>
+                <button type="button" id="migrate-radio-storage-btn" class="btn-pill-outline" style="font-size:11.5px; padding:6px 12px; display:none;">
+                    <i class="fa-solid fa-cloud-arrow-up"></i> Optimize &amp; Move DB Audio &rarr; Cloud Bucket
+                </button>
+            </div>
             <div id="admin-tracks-list" class="hq-list">Loading playlist...</div>
         </div>
     `;
@@ -4221,9 +4228,15 @@ function renderRadioWorkspace(canvas) {
     document.getElementById('radio-open-library-btn')?.addEventListener('click', () => switchAdminTask('library'));
     probeMediaBucketStatus(supabase).then((status) => {
         const host = document.getElementById('admin-radio-storage-banner');
-        if (!host) return;
-        host.innerHTML = renderStorageStatusBannerHtml(status, escapeHtml);
-        bindStorageSqlCopyButtons(host);
+        if (host) {
+            host.innerHTML = renderStorageStatusBannerHtml(status, escapeHtml);
+            bindStorageSqlCopyButtons(host);
+        }
+        const migBtn = document.getElementById('migrate-radio-storage-btn');
+        if (migBtn && status.ready) {
+            migBtn.style.display = 'inline-flex';
+            migBtn.addEventListener('click', () => handleMigrateRadioTracksToStorage(migBtn));
+        }
     });
 
     const methodSel = document.getElementById('radio-input-method');
@@ -4403,6 +4416,60 @@ async function handleAddRadioTrack(e) {
     } finally {
         btn.disabled = false;
         btn.innerHTML = '<i class="fa-solid fa-plus"></i> Add Track to Radio Playlist';
+    }
+}
+
+async function handleMigrateRadioTracksToStorage(btn) {
+    if (!btn) return;
+    btn.disabled = true;
+    const prevHtml = btn.innerHTML;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Scanning DB tracks...';
+    try {
+        const { data: rows, error } = await supabase
+            .from('radio_tracks')
+            .select('id, title, duration')
+            .order('created_at', { ascending: false });
+        if (error) throw error;
+
+        let migrated = 0;
+        for (const row of (rows || [])) {
+            btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Checking "${escapeHtml(row.title)}"...`;
+            const { data: detail, error: rowErr } = await supabase
+                .from('radio_tracks')
+                .select('audio_url')
+                .eq('id', row.id)
+                .maybeSingle();
+            if (rowErr || !detail?.audio_url || !detail.audio_url.startsWith('data:')) continue;
+
+            const result = await migrateInlineAudioToBucket(supabase, detail.audio_url, row.title || `track_${row.id}`, (msg) => {
+                btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${escapeHtml(row.title)}: ${escapeHtml(msg)}`;
+            });
+            if (result && result.viaStorage && result.url) {
+                const { error: upErr } = await supabase
+                    .from('radio_tracks')
+                    .update({ audio_url: result.url, duration: result.duration || row.duration || 180 })
+                    .eq('id', row.id);
+                if (upErr) throw upErr;
+                migrated += 1;
+            }
+        }
+
+        if (migrated > 0 && radioBroadcastChannel && isRadioChannelReady) {
+            await radioBroadcastChannel.send({
+                type: 'broadcast',
+                event: 'REFRESH_RADIO_TRACKS',
+                payload: { timestamp: Date.now(), migrated }
+            }).catch(() => {});
+        }
+        renderAdminTracksList();
+        alert(migrated > 0
+            ? `Done! Compressed & moved ${migrated} audio track(s) out of Postgres onto fast Cloud CDN Storage so listeners play immediately.`
+            : 'All playlist tracks are already lightweight URLs or stored externally — nothing heavy left in Postgres!');
+    } catch (err) {
+        alert('Migration error: ' + (err?.message || err));
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = prevHtml;
     }
 }
 

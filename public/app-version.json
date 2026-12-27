@@ -1,8 +1,8 @@
 {
-  "versionCode": 11,
-  "versionName": "2.9",
-  "apkUrl": "https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.9",
-  "releaseNotes": "Instant live video start on minimal network, continuous stream stabilization without breaks, and MP4 init-header auto-repair across Studio reconnects.",
+  "versionCode": 12,
+  "versionName": "2.10",
+  "apkUrl": "https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.10",
+  "releaseNotes": "Reliable uploaded playlist & library track playback on all networks, Cloud Storage migration support, and updated MP3/WAV local caching.",
   "mandatory": false,
-  "publishedAt": "2026-12-27T18:10:00Z"
+  "publishedAt": "2026-12-27T18:45:00Z"
 }

@@ -17,8 +17,8 @@ android {
         applicationId "org.dclmosun2.app"
         minSdk = rootProject.ext.minSdkVersion
         targetSdk = rootProject.ext.targetSdkVersion
-        versionCode 11
-        versionName "2.9"
+        versionCode 12
+        versionName "2.10"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 

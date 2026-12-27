@@ -70,6 +70,12 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
         .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
         .build()
 
+    // Dedicated longer-timeout client for large multi-MB DB-inline fallback audio fetches
+    private val mediaHttpClient: OkHttpClient = httpClient.newBuilder()
+        .readTimeout(45, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
     private val defaultTracks = listOf(
         RadioTrack("2", "THINGS ARE NOT THE SAME ANYMORE", "DLSO CHOIR", 660L, "asset:///audio/radio_track_2.mp3", "2026-06-14T11:51:12.705472+00:00"),
         RadioTrack("3", "THATS ENOUGH", "DLCF CHOIR", 368L, "asset:///audio/radio_track_3.mp3", "2026-08-29T15:19:45.13627+00:00"),
@@ -338,9 +344,20 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             return@withContext normalizeDirectMediaUrl(hintUrl)
         }
 
-        val cached = File(audioCacheDir, "track_$trackId.bin")
-        if (cached.exists() && cached.length() > 1024) {
-            return@withContext Uri.fromFile(cached).toString()
+        val typedExts = listOf("mp3", "wav", "m4a", "ogg", "aac")
+        for (ext in typedExts) {
+            val f = File(audioCacheDir, "track_$trackId.$ext")
+            if (f.exists() && f.length() > 1024) {
+                return@withContext Uri.fromFile(f).toString()
+            }
+        }
+        val legacyBin = File(audioCacheDir, "track_$trackId.bin")
+        if (legacyBin.exists() && legacyBin.length() > 1024) {
+            val mp3Target = File(audioCacheDir, "track_$trackId.mp3")
+            if (legacyBin.renameTo(mp3Target)) {
+                return@withContext Uri.fromFile(mp3Target).toString()
+            }
+            return@withContext Uri.fromFile(legacyBin).toString()
         }
 
         try {
@@ -349,7 +366,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 .header("apikey", SUPABASE_ANON_KEY)
                 .header("Authorization", "Bearer $SUPABASE_ANON_KEY")
                 .build()
-            httpClient.newCall(req).execute().use { res ->
+            mediaHttpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@withContext ""
                 val stream = res.body?.byteStream() ?: return@withContext ""
                 val resolved = parseAndStreamAudioUrlField(stream, trackId)
@@ -397,8 +414,15 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             return normalizeDirectMediaUrl(rest.toString())
         }
 
+        val mimeHint = prefixCheck.toString().lowercase()
+        val ext = when {
+            mimeHint.contains("audio/wav") || mimeHint.contains("audio/x-wav") -> "wav"
+            mimeHint.contains("audio/mp4") || mimeHint.contains("audio/m4a") || mimeHint.contains("aac") -> "m4a"
+            mimeHint.contains("audio/ogg") -> "ogg"
+            else -> "mp3"
+        }
         val tmpFile = File(audioCacheDir, "track_${trackId}.tmp")
-        val finalFile = File(audioCacheDir, "track_${trackId}.bin")
+        val finalFile = File(audioCacheDir, "track_${trackId}.$ext")
         val quoteStoppingStream = object : InputStream() {
             private var done = false
             override fun read(): Int {

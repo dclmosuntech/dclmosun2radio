@@ -398,8 +398,19 @@ class RadioController(
             var uri = repo.resolveTrackAudioUri(track.id, track.audioUrl)
             if (gen != playbackGeneration || userManuallyPaused) return@launch
             if (uri.isBlank()) {
-                val fallback = repo.getDefaultRadioTracks().first()
-                uri = fallback.audioUrl
+                if (mode == PlaybackMode.RADIO) {
+                    val fallback = repo.getDefaultRadioTracks().first()
+                    uri = fallback.audioUrl
+                } else {
+                    _playerState.update {
+                        it.copy(
+                            isPlaying = false,
+                            isBuffering = false,
+                            statusNote = "Unable to load track — check internet & tap again"
+                        )
+                    }
+                    return@launch
+                }
             }
             playUriInternal(
                 uriString = uri,
@@ -470,6 +481,14 @@ class RadioController(
             itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         } else if (isLiveStream || uriString.startsWith("ws://", true) || uriString.startsWith("wss://", true)) {
             itemBuilder.setMimeType(MimeTypes.AUDIO_MPEG)
+        } else if (uriString.endsWith(".mp3", ignoreCase = true)) {
+            itemBuilder.setMimeType(MimeTypes.AUDIO_MPEG)
+        } else if (uriString.endsWith(".wav", ignoreCase = true)) {
+            itemBuilder.setMimeType(MimeTypes.AUDIO_WAV)
+        } else if (uriString.endsWith(".m4a", ignoreCase = true)) {
+            itemBuilder.setMimeType(MimeTypes.AUDIO_MP4)
+        } else if (uriString.endsWith(".ogg", ignoreCase = true)) {
+            itemBuilder.setMimeType(MimeTypes.AUDIO_OGG)
         }
 
         if (isLiveStream) {

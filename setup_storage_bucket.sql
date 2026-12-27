@@ -1,5 +1,5 @@
 -- =========================================================================
--- DCLM OSUN II — Enable 50MB Cloud File Storage Bucket for Library Media
+-- DCLM OSUN II — Enable 20MB Compressed Cloud Storage Bucket for Library & Radio Media
 -- Run this once in your Supabase Dashboard -> SQL Editor -> New Query
 -- =========================================================================
 
@@ -8,12 +8,12 @@ values (
   'dclm-media',
   'dclm-media',
   true,
-  52428800,
+  20971520,
   array['audio/*', 'video/*', 'application/pdf', 'image/*']
 )
 on conflict (id) do update set
   public = true,
-  file_size_limit = 52428800,
+  file_size_limit = 20971520,
   allowed_mime_types = array['audio/*', 'video/*', 'application/pdf', 'image/*'];
 
 drop policy if exists "DCLM Media Public Read" on storage.objects;

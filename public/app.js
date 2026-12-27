@@ -423,7 +423,7 @@ let currentPlayingTrackId = "";
 
 
 const _blobUrlCache = new Map();
-const MAX_MEMORY_BLOB_URLS = 2;
+const MAX_MEMORY_BLOB_URLS = 6;
 
 function setBlobUrlCacheEntry(cacheKey, url) {
     if (!cacheKey || !url) return url;
@@ -524,7 +524,8 @@ async function saveCachedAudioBlob(trackId, blob) {
 async function dataURLtoBlob(dataurl) {
     try {
         if (!dataurl || typeof dataurl !== 'string') return null;
-        if (typeof fetch !== 'undefined') {
+        // Multi-MB data URLs can fail fetch() IPC limits on mobile WebViews; use fast chunked atob directly above 512 KB.
+        if (typeof fetch !== 'undefined' && dataurl.length <= 512 * 1024) {
             try {
                 const res = await fetch(dataurl);
                 return await res.blob();
@@ -537,16 +538,19 @@ async function dataURLtoBlob(dataurl) {
         if (commaIdx === -1) return null;
         
         const header = dataurl.substring(0, commaIdx);
-        let base64Data = dataurl.substring(commaIdx + 1).replace(/[\r\n\s]/g, '');
+        const base64Data = dataurl.substring(commaIdx + 1).replace(/[\r\n\s]/g, '');
         const mimeMatch = header.match(/:(.*?);/);
         const mime = mimeMatch ? mimeMatch[1] : 'audio/mpeg';
         
         const byteCharacters = atob(base64Data);
         const len = byteCharacters.length;
         const u8arr = new Uint8Array(len);
-        
-        for (let i = 0; i < len; i++) {
-            u8arr[i] = byteCharacters.charCodeAt(i);
+        const CHUNK = 65536;
+        for (let offset = 0; offset < len; offset += CHUNK) {
+            const limit = Math.min(len, offset + CHUNK);
+            for (let i = offset; i < limit; i++) {
+                u8arr[i] = byteCharacters.charCodeAt(i);
+            }
         }
         
         return new Blob([u8arr], { type: mime });
@@ -600,7 +604,7 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
         return setBlobUrlCacheEntry(cacheKey, blobUrl);
     }
     
-    // 5. Fetch single track from Supabase (coalesced across concurrent sync/UI callers)
+    // 5. Fetch single track from Supabase (coalesced + 25s safety timeout so slow DB blobs never hang forever)
     if (window.supabaseClientInstance) {
         const keyStr = trackId.toString();
         if (window._pendingResolveMap && window._pendingResolveMap.has(keyStr)) {
@@ -610,11 +614,16 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
         const fetchPromise = (async () => {
             try {
                 console.log(`[Radio] Fetching audio binary for track ${trackId} from Supabase...`);
-                const { data } = await window.supabaseClientInstance
+                const queryPromise = window.supabaseClientInstance
                     .from('radio_tracks')
                     .select('audio_url')
                     .eq('id', trackId)
                     .single();
+                const res = await Promise.race([
+                    queryPromise,
+                    new Promise((resolve) => setTimeout(() => resolve({ data: null, error: new Error('Supabase audio fetch timed out') }), 25000))
+                ]);
+                const data = res?.data;
                 if (data && data.audio_url) {
                     if (data.audio_url.startsWith('data:')) {
                         const blob = await dataURLtoBlob(data.audio_url);
@@ -1567,6 +1576,8 @@ function playAudioStream(url, title, subtext, trackId = "", mode = null) {
         }
     } else {
         // Non-live tracks (24/7 radio, playlist, library)
+        player.loop = false;
+        player._primingSilentWav = false;
         player.playbackRate = 1.0;
         const playUrl = url;
         const isSameSource = window.isSameAudioSource(player.src, playUrl);
@@ -2256,8 +2267,9 @@ function primeRadioAudioGesture(player, expectedTrackId = null) {
             );
             if (!attrSrc || staleTrack) {
                 player._primingSilentWav = true;
+                player.loop = true;
                 if (player._primingTimer) clearTimeout(player._primingTimer);
-                player._primingTimer = setTimeout(() => { player._primingSilentWav = false; }, 900);
+                player._primingTimer = setTimeout(() => { player._primingSilentWav = false; }, 12000);
                 player.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
             }
             const p = player.play();
@@ -2267,6 +2279,7 @@ function primeRadioAudioGesture(player, expectedTrackId = null) {
 }
 
 window.startRadioPlayback = function() {
+    window._audioSelectionToken = (window._audioSelectionToken || 0) + 1;
     window._userPausedRadio = false;
     window._pendingAutoPlayRadio = true;
 
@@ -2425,14 +2438,29 @@ window.preWarmRadioCatalogSequential = function(priorityTrackId = null) {
         try {
             const tracks = [...(window._currentRadioTracks || [])];
             if (!tracks.length) return;
-            if (priorityTrackId) {
-                tracks.sort((a, b) => (a.id?.toString() === priorityTrackId.toString() ? -1 : b.id?.toString() === priorityTrackId.toString() ? 1 : 0));
-            }
+            // Prioritize HTTP/bundled URLs first and newest tracks ahead of heavy legacy DB rows so boot never chokes behind multi-MB WAVs
+            tracks.sort((a, b) => {
+                if (priorityTrackId) {
+                    const aPri = a.id?.toString() === priorityTrackId.toString();
+                    const bPri = b.id?.toString() === priorityTrackId.toString();
+                    if (aPri !== bPri) return aPri ? -1 : 1;
+                }
+                const aHasUrl = Boolean(a.audio_url && !a.audio_url.startsWith('data:'));
+                const bHasUrl = Boolean(b.audio_url && !b.audio_url.startsWith('data:'));
+                if (aHasUrl !== bHasUrl) return aHasUrl ? -1 : 1;
+                return (Number(b.id) || 0) - (Number(a.id) || 0);
+            });
             for (const track of tracks) {
                 const liveView = document.getElementById("live-view");
                 if (liveView && liveView.classList.contains("active")) break;
+                if (window._onDemandPlayInFlight) break;
                 if (!track?.id) continue;
                 if (_blobUrlCache.has(`track_${track.id}`)) continue;
+                const cachedUrl = track.audio_url || track.audioUrl || '';
+                // Only background-fetch uncached DB blobs if the user actually opened Radio or Playlist (never stall initial boot/network)
+                const radioOrPlaylistVisible = document.getElementById("radio-view")?.classList.contains("active") ||
+                    document.getElementById("playlist-view")?.classList.contains("active");
+                if (!cachedUrl && !radioOrPlaylistVisible && !window.isAudioPlaying) continue;
                 if (typeof preWarmTrackAudio === 'function') {
                     await preWarmTrackAudio(track);
                 }
@@ -2456,10 +2484,12 @@ window.preloadRadioAudioInBackground = function() {
     // Never interfere with active playback or on-demand Library / Playlist tracks
     const isOnDemand = window.currentPlaybackMode === 'library' || window.currentPlaybackMode === 'playlist' ||
         player.playbackMode === 'library' || player.playbackMode === 'playlist';
-    if (isOnDemand || window.isAudioPlaying || !player.paused) {
+    if (isOnDemand || window.isAudioPlaying || !player.paused || window._onDemandPlayInFlight) {
         return;
     }
-    setTimeout(() => { window.preWarmRadioCatalogSequential?.(); }, 1500);
+    setTimeout(() => {
+        if (!window._onDemandPlayInFlight) window.preWarmRadioCatalogSequential?.();
+    }, 1800);
     
     // Check if live stream is online
     const liveUrl = (window._liveAudioSettings?.audioUrl || "").trim();
@@ -2546,6 +2576,13 @@ if (document.readyState === "loading") {
 window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
     const player = document.getElementById("global-radio-player");
     if (!player) return;
+
+    // Never allow passive UI/playlist syncs (forcePlay=false) to clobber active or loading Playlist/Library tracks
+    const isOnDemandActive = window.currentPlaybackMode === 'library' || window.currentPlaybackMode === 'playlist' ||
+        player.playbackMode === 'library' || player.playbackMode === 'playlist' || Boolean(window._onDemandPlayInFlight);
+    if (!forcePlay && isOnDemandActive) {
+        return;
+    }
 
     // Strict live lock: whenever Admin has started live broadcast (isLive === true), NEVER switch back to
     // 24/7 scheduled audio until the Admin explicitly ends the stream.
@@ -2652,7 +2689,11 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
             return;
         }
 
+        const syncToken = (window._audioSelectionToken = (window._audioSelectionToken || 0) + 1);
         const startOrResumeRadioSource = (resolvedUrl, origUrl) => {
+            if (syncToken !== window._audioSelectionToken || window.currentPlaybackMode !== 'radio') return;
+            player.loop = false;
+            player._primingSilentWav = false;
             const targetSeek = Math.max(0, elapsedSeconds);
             const hardSync = Boolean(window._forceRadioHardSync);
             delete window._forceRadioHardSync;
@@ -2743,6 +2784,7 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
                 window.resolveTrackAudioUrl(state.trackId, rawUrl),
                 new Promise((resolve) => setTimeout(() => resolve(""), 25000))
             ]).then(resolved => {
+                if (syncToken !== window._audioSelectionToken) return;
                 if (window.currentPlayingTrackId === state.trackId && window.currentPlaybackMode === 'radio') {
                     if (resolved) {
                         const matched = (window._currentRadioTracks || []).find(t => t.id?.toString() === state.trackId);
@@ -3034,6 +3076,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Native play event listener (synchronizes all UI play states)
         globalPlayer.addEventListener("play", () => {
+            if (isSilentPrimerAudio(globalPlayer)) return;
             isAudioPlaying = true;
             window.isAudioPlaying = true;
 
@@ -3076,6 +3119,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Native pause event listener (synchronizes all UI pause states)
         globalPlayer.addEventListener("pause", () => {
+            if (isSilentPrimerAudio(globalPlayer)) return;
             // Only toggle pause state and reset buttons if the pause was manual (track has NOT naturally ended)
             if (!globalPlayer.ended) {
                 isAudioPlaying = false;
@@ -3269,9 +3313,13 @@ window.syncRadioPlayButtonState = function() {
 // Shared on-demand playback helper for both Library and Playlist views
 async function playOnDemandTrack(trackId, title, speaker, mode, urlHint = '') {
     if (!trackId) return;
+    const myToken = (window._audioSelectionToken = (window._audioSelectionToken || 0) + 1);
+    window._onDemandPlayInFlight = true;
     const player = document.getElementById("global-radio-player");
     if (player) player.playbackMode = mode;
     window.currentPlaybackMode = mode;
+    window.currentPlayingTrackId = trackId;
+    currentPlayingTrackId = trackId;
     stopLiveAudioEngine();
     if (window.stopHymnAudio) window.stopHymnAudio();
 
@@ -3305,30 +3353,43 @@ async function playOnDemandTrack(trackId, title, speaker, mode, urlHint = '') {
 
         // Synchronous path preserves mobile autoplay gesture token cleanly
         const fastUrl = cachedUrl || (hintUrl && !hintUrl.startsWith('data:') && !hintUrl.startsWith('blob:') ? hintUrl : '');
-        if (!fastUrl) {
-            const globalPlayer = document.getElementById("global-radio-player");
-            if (globalPlayer) {
-                globalPlayer.playbackMode = mode;
-                window.currentPlaybackMode = mode;
-                if (typeof window.stopHymnAudio === 'function') window.stopHymnAudio();
-                primeRadioAudioGesture(globalPlayer);
-            }
+        if (!fastUrl && player) {
+            player.playbackMode = mode;
+            window.currentPlaybackMode = mode;
+            if (typeof window.stopHymnAudio === 'function') window.stopHymnAudio();
+            primeRadioAudioGesture(player, trackId);
         }
         const playUrl = fastUrl || await window.resolveTrackAudioUrl(trackId, hintUrl);
+        if (myToken !== window._audioSelectionToken) return;
 
         if (playUrl) {
             playAudioStream(playUrl, title, speaker, trackId, mode);
         } else {
             console.error(`[Audio] Could not resolve audio URL for track ${trackId} (${mode})`);
+            if (player) {
+                player.loop = false;
+                player._primingSilentWav = false;
+            }
+            if (currentSpeaker) currentSpeaker.textContent = 'Audio slow/unavailable — tap again to retry';
+            if (playlistSpeaker) playlistSpeaker.textContent = 'Audio slow/unavailable — tap again to retry';
             isAudioPlaying = false;
             window.isAudioPlaying = false;
             if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
         }
     } catch (e) {
+        if (myToken !== window._audioSelectionToken) return;
         console.error(`[Audio] playOnDemandTrack (${mode}) error:`, e);
+        if (player) {
+            player.loop = false;
+            player._primingSilentWav = false;
+        }
         isAudioPlaying = false;
         window.isAudioPlaying = false;
         if (window.syncRadioPlayButtonState) window.syncRadioPlayButtonState();
+    } finally {
+        if (myToken === window._audioSelectionToken) {
+            window._onDemandPlayInFlight = false;
+        }
     }
 }
 
