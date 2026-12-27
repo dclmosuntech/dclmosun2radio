@@ -77,7 +77,7 @@ export function renderLibraryWorkspace({ canvas, supabase, consoleState, renderS
                     </div>
 
                     <div>
-                        <label class="hq-label" for="lib-video-method">Video Source Method</label>
+                        <label class="hq-label" for="lib-video-method">Video Source Method <span style="font-weight:500;color:#0f766e;">(YouTube URL = 0 MB quota; uploads auto-compress)</span></label>
                         <select id="lib-video-method" class="hq-select">
                             <option value="url">Video URL (YouTube / Google Drive / Direct .MP4)</option>
                             <option value="file">Upload Video File from Device (.MP4 / .WEBM / .MOV)</option>
@@ -90,7 +90,7 @@ export function renderLibraryWorkspace({ canvas, supabase, consoleState, renderS
                     </div>
 
                     <div id="lib-video-file-group" style="display:none;">
-                        <label class="hq-label" for="lib-video-file">Select Video File (.MP4 / .WEBM / .MOV)</label>
+                        <label class="hq-label" for="lib-video-file">Select Video File (.MP4 / .WEBM / .MOV &mdash; Auto-compressed before upload)</label>
                         <input type="file" id="lib-video-file" class="hq-input" accept="video/mp4,video/webm,video/quicktime,video/*">
                     </div>
 
@@ -134,7 +134,7 @@ export function renderLibraryWorkspace({ canvas, supabase, consoleState, renderS
                     </div>
 
                     <div id="lib-outline-file-group">
-                        <label class="hq-label" for="lib-outline-file">Select PDF Booklet (.PDF)</label>
+                        <label class="hq-label" for="lib-outline-file">Select PDF Booklet (.PDF &mdash; Auto-compressed before upload)</label>
                         <input type="file" id="lib-outline-file" class="hq-input" accept="application/pdf,.pdf" required>
                     </div>
 

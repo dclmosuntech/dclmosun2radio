@@ -26,6 +26,12 @@ try {
     }
 } catch(e) {}
 
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator && /^https?:$/i.test(window.location?.protocol || '')) {
+    const regSw = () => navigator.serviceWorker.register('/sw.js').catch(() => {});
+    if (document.readyState === 'complete') regSw();
+    else window.addEventListener('load', regSw);
+}
+
 // Global Client-Server Clock Synchronization Engine
 window.clockSkew = 0;
 

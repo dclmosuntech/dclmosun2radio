@@ -1,14 +1,16 @@
 // ============================================================================
-// DCLM OSUN II — Smart Media Compression & Supabase Storage Uploader
-// Prevents Postgres statement timeouts by storing binaries in Supabase Storage
-// ('dclm-media' bucket) and encoding fallback audio to compact mono MP3.
+// DCLM OSUN II — Universal Media Compressor & Quota-Safe Cloud Storage Engine
+// Compresses Audio (MP3), Video (compact MP4/WebM), PDFs (re-compressed images
+// & object streams via pdf-lib), and Banners (WebP/JPEG) BEFORE upload so
+// Supabase (1 GB storage / 5 GB monthly egress) & Vercel (100 GB) stay free.
 // ============================================================================
 
 export const MEDIA_BUCKET_NAME = 'dclm-media';
+export const MAX_COMPRESSED_BUCKET_BYTES = 20 * 1024 * 1024; // 20 MB cap after compression
 
 export const STORAGE_SETUP_SQL = `insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('${MEDIA_BUCKET_NAME}', '${MEDIA_BUCKET_NAME}', true, 52428800, array['audio/*', 'video/*', 'application/pdf', 'image/*'])
-on conflict (id) do update set public = true, file_size_limit = 52428800, allowed_mime_types = array['audio/*', 'video/*', 'application/pdf', 'image/*'];
+values ('${MEDIA_BUCKET_NAME}', '${MEDIA_BUCKET_NAME}', true, ${MAX_COMPRESSED_BUCKET_BYTES}, array['audio/*', 'video/*', 'application/pdf', 'image/*'])
+on conflict (id) do update set public = true, file_size_limit = ${MAX_COMPRESSED_BUCKET_BYTES}, allowed_mime_types = array['audio/*', 'video/*', 'application/pdf', 'image/*'];
 
 drop policy if exists "DCLM Media Public Read" on storage.objects;
 create policy "DCLM Media Public Read" on storage.objects for select using (bucket_id = '${MEDIA_BUCKET_NAME}');
@@ -52,7 +54,7 @@ export async function probeMediaBucketStatus(supabase) {
 
         if (!error) {
             await supabase.storage.from(MEDIA_BUCKET_NAME).remove([probePath]).catch(() => {});
-            return { ready: true, reason: 'Connected (50 MB max per file)' };
+            return { ready: true, reason: 'Connected (Auto-compressed up to 20 MB)' };
         }
         return { ready: false, reason: error.message || 'Storage bucket not initialized' };
     } catch (err) {
@@ -65,10 +67,10 @@ export function renderStorageStatusBannerHtml(bucketStatus, escapeHtml) {
         return `
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:10px 14px; margin-bottom:14px; border-radius:12px; background:#ecfdf5; border:1px solid #a7f3d0; font-size:12px; color:#065f46;">
                 <div style="display:flex; align-items:center; gap:8px;">
-                    <i class="fa-solid fa-cloud-arrow-up" style="color:#059669; font-size:15px;"></i>
-                    <span><strong>Cloud Media Storage Active:</strong> Audio, Video &amp; PDFs upload directly to Supabase Storage (up to 50 MB/file, zero DB timeouts).</span>
+                    <i class="fa-solid fa-compress" style="color:#059669; font-size:15px;"></i>
+                    <span><strong>Auto-Compressed Cloud Storage Active:</strong> All audio, videos, PDFs &amp; images are shrunk client-side BEFORE upload (1-year CDN cache) to protect your Supabase &amp; Vercel free quotas.</span>
                 </div>
-                <span class="status-chip mint">dclm-media READY</span>
+                <span class="status-chip mint">QUOTA SAVER ON</span>
             </div>
         `;
     }
@@ -77,10 +79,10 @@ export function renderStorageStatusBannerHtml(bucketStatus, escapeHtml) {
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:12px 14px; margin-bottom:14px; border-radius:12px; background:#fffbeb; border:1px solid #fde68a; font-size:12px; color:#92400e;">
             <div style="flex:1; min-width:240px;">
                 <div style="font-weight:700; color:#78350f; margin-bottom:2px;">
-                    <i class="fa-solid fa-triangle-exclamation" style="color:#d97706;"></i> Optional 1-Time Cloud Bucket Setup (For 10–50 MB Videos, Long Sermons &amp; Large PDFs)
+                    <i class="fa-solid fa-triangle-exclamation" style="color:#d97706;"></i> Optional 1-Time Cloud Bucket Setup (Up to 20 MB Compressed After Optimization)
                 </div>
                 <div>
-                    Right now uploads compress to compact MP3/data (&le; 2.2 MB). To unlock <strong>50 MB direct uploads</strong>, paste the 1-time SQL into your Supabase SQL Editor.
+                    Every file (Audio, Video, PDF, Banner) is <strong>compressed BEFORE upload</strong> (never raw 50 MB). DB-only mode keeps uploads &le; 2.2 MB; run the 1-time SQL to move compressed sermons &amp; PDFs out of Postgres onto cached Storage (1 GB free, 5 GB/mo egress).
                 </div>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -111,6 +113,53 @@ export function bindStorageSqlCopyButtons(rootEl) {
     });
 }
 
+// ── 1. Image Compressor (WebP preferred, fallback JPEG) ──
+export async function prepareImageBlobForUpload(fileOrBlob, options = {}) {
+    const { maxDim = 1000, quality = 0.72, preferWebp = true } = options;
+    const objUrl = URL.createObjectURL(fileOrBlob);
+    try {
+        const img = await new Promise((resolve, reject) => {
+            const i = new Image();
+            i.onload = () => resolve(i);
+            i.onerror = () => reject(new Error('Could not decode selected image.'));
+            i.src = objUrl;
+        });
+        const scale = Math.min(1, maxDim / (img.naturalWidth || img.width || 1), maxDim / (img.naturalHeight || img.height || 1));
+        const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+        const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+
+        const encodeType = (mime, q) => new Promise((res) => {
+            canvas.toBlob((b) => res(b), mime, q);
+        });
+
+        let outBlob = preferWebp ? await encodeType('image/webp', quality) : null;
+        if (!outBlob || outBlob.type !== 'image/webp') {
+            outBlob = await encodeType('image/jpeg', Math.min(0.75, quality));
+        }
+        if (!outBlob) {
+            throw new Error('Image compression failed.');
+        }
+        if (fileOrBlob instanceof Blob && fileOrBlob.size > 0 && fileOrBlob.size <= outBlob.size && scale === 1) {
+            const rawExt = (fileOrBlob.type || '').includes('webp') ? 'webp' : ((fileOrBlob.type || '').includes('png') ? 'png' : 'jpg');
+            return { blob: fileOrBlob, ext: rawExt, mimeType: fileOrBlob.type || 'image/jpeg', width: w, height: h };
+        }
+        return {
+            blob: outBlob,
+            ext: outBlob.type === 'image/webp' ? 'webp' : 'jpg',
+            mimeType: outBlob.type || 'image/jpeg',
+            width: w,
+            height: h
+        };
+    } finally {
+        try { URL.revokeObjectURL(objUrl); } catch (_) {}
+    }
+}
+
+// ── 2. Audio Compressor (Compact Mono MP3 via @breezystack/lamejs Worker) ──
 async function encodeFloatAudioToMp3Blob(channelData, sampleRate, bitrateKbps, onProgress) {
     return new Promise((resolve, reject) => {
         let worker;
@@ -176,7 +225,6 @@ export async function prepareAudioBlobForUpload(file, options = {}) {
     const isAlreadyCompactStreamable = /\.(mp3|m4a|aac|ogg)$/i.test(file.name) ||
         /audio\/(mpeg|mp3|mp4|aac|ogg)/i.test(file.type || '');
 
-    // Read duration quickly via HTMLAudio metadata before touching WebAudio decode
     try {
         const objUrl = URL.createObjectURL(file);
         duration = await new Promise((resolve) => {
@@ -193,38 +241,24 @@ export async function prepareAudioBlobForUpload(file, options = {}) {
         });
     } catch (_) {}
 
-    // If file is already compact MP3/M4A under 2.2 MB, skip lossy re-encoding cleanly
-    if (isAlreadyCompactStreamable && file.size <= 2.2 * 1024 * 1024) {
+    const bytesPerSec = file.size / Math.max(1, duration);
+    // Skip re-encoding ONLY if file is genuinely tiny (<= 1 MB) OR already <= 36 kbps compact MP3/M4A
+    if (isAlreadyCompactStreamable && (file.size <= 1.0 * 1024 * 1024 || bytesPerSec <= 4600)) {
         const ext = (file.name.split('.').pop() || 'mp3').toLowerCase();
-        return {
-            blob: file,
-            ext,
-            mimeType: file.type || 'audio/mpeg',
-            duration
-        };
+        return { blob: file, ext, mimeType: file.type || 'audio/mpeg', duration };
     }
 
-    // If cloud storage will handle large MP3/M4A directly (<= 48MB), upload original cleanly without re-encoding
-    if (!preferSmallDbFallback && isAlreadyCompactStreamable && file.size <= 48 * 1024 * 1024) {
-        const ext = (file.name.split('.').pop() || 'mp3').toLowerCase();
-        return {
-            blob: file,
-            ext,
-            mimeType: file.type || 'audio/mpeg',
-            duration
-        };
-    }
-
-    // Transcode WAV / oversized audio into compact mono MP3 via lamejs (eliminates 10x WAV bloat!)
-    if (typeof onStatus === 'function') onStatus('Compressing audio to MP3...');
+    if (typeof onStatus === 'function') onStatus('Compressing audio to compact MP3...');
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     try {
         const rawBuf = await file.arrayBuffer();
         const decoded = await audioCtx.decodeAudioData(rawBuf);
         duration = Math.max(1, Math.round(decoded.duration) || duration);
 
-        // Choose bitrate conservatively when falling back to DB row vs full 48kbps when Storage bucket exists
-        const targetBitrate = preferSmallDbFallback ? (duration > 420 ? 24 : 32) : 48;
+        // Aggressive speech/sermon bitrate tiers (16/24/32 kbps) preserve Supabase 5 GB egress (~4-10x smaller than raw MP3!)
+        const targetBitrate = preferSmallDbFallback
+            ? (duration > 420 ? 16 : 24)
+            : (duration > 2400 ? 24 : 32);
         const targetRate = 22050;
         const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * targetRate), targetRate);
         const src = offline.createBufferSource();
@@ -236,11 +270,10 @@ export async function prepareAudioBlobForUpload(file, options = {}) {
 
         const mp3Blob = await encodeFloatAudioToMp3Blob(pcm, targetRate, targetBitrate, (pct) => {
             if (typeof onStatus === 'function') {
-                onStatus(`Encoding MP3 (${Math.round(pct * 100)}%)...`);
+                onStatus(`Compressing MP3 (${Math.round(pct * 100)}%)...`);
             }
         });
 
-        // Keep whichever compressed file is smaller when formats match
         if (isAlreadyCompactStreamable && file.size <= mp3Blob.size) {
             const ext = (file.name.split('.').pop() || 'mp3').toLowerCase();
             return { blob: file, ext, mimeType: file.type || 'audio/mpeg', duration };
@@ -249,6 +282,234 @@ export async function prepareAudioBlobForUpload(file, options = {}) {
     } finally {
         try { await audioCtx.close(); } catch (_) {}
     }
+}
+
+// ── 3. Video Compressor (Downscale <= 640px & ~380 kbps H.264/VP8 in browser) ──
+export async function prepareVideoBlobForUpload(file, options = {}) {
+    const { onStatus = null } = options;
+    if (file.size <= 600 * 1024 || typeof MediaRecorder === 'undefined') {
+        const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
+        return { blob: file, ext, mimeType: file.type || 'video/mp4', duration: 180 };
+    }
+
+    const objUrl = URL.createObjectURL(file);
+    const videoEl = document.createElement('video');
+    videoEl.preload = 'auto';
+    videoEl.playsInline = true;
+    videoEl.muted = false;
+
+    try {
+        videoEl.src = objUrl;
+        await new Promise((resolve, reject) => {
+            videoEl.onloadedmetadata = resolve;
+            videoEl.onerror = () => reject(new Error('Could not read video metadata.'));
+            setTimeout(() => reject(new Error('Timed out loading video for compression.')), 8000);
+        });
+
+        const rawDur = videoEl.duration;
+        const hasFiniteDur = Number.isFinite(rawDur) && rawDur > 0;
+        const duration = hasFiniteDur ? Math.max(1, rawDur) : Math.max(2, Math.round(file.size / 120000));
+        const srcW = videoEl.videoWidth || 640;
+        const srcH = videoEl.videoHeight || 360;
+        const srcBps = hasFiniteDur ? (file.size * 8) / duration : Infinity;
+
+        // Already <= 640px and <= 480 kbps -> skip re-encoding cleanly
+        if (srcW <= 640 && srcBps <= 480000 && file.size <= MAX_COMPRESSED_BUCKET_BYTES) {
+            const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
+            return { blob: file, ext, mimeType: file.type || 'video/mp4', duration: Math.round(duration) };
+        }
+
+        // Guard very long videos (> 15 min) from slow real-time browser transcoding
+        if (hasFiniteDur && duration > 900) {
+            if (file.size <= MAX_COMPRESSED_BUCKET_BYTES) {
+                const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
+                return { blob: file, ext, mimeType: file.type || 'video/mp4', duration: Math.round(duration) };
+            }
+            throw new Error('This video is over 15 minutes and 20 MB. Please upload it as Unlisted on YouTube and paste the YouTube URL (uses 0 MB of Supabase quota!).');
+        }
+
+        const scale = Math.min(1, 640 / Math.max(1, srcW));
+        const outW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
+        const outH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = outW;
+        canvas.height = outH;
+        const ctx2d = canvas.getContext('2d');
+        const canvasStream = canvas.captureStream(20);
+
+        const tracks = [...canvasStream.getVideoTracks()];
+        let audioCtx = null;
+        let keepAliveOsc = null;
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {
+                audioCtx = new AudioCtx();
+                const srcNode = audioCtx.createMediaElementSource(videoEl);
+                const silentDest = audioCtx.createMediaStreamDestination();
+                srcNode.connect(silentDest);
+                // Keep-alive -96 dBFS signal so H.264/AAC or Opus muxer never stalls on silent video frames
+                keepAliveOsc = audioCtx.createOscillator();
+                keepAliveOsc.frequency.value = 30;
+                const keepGain = audioCtx.createGain();
+                keepGain.gain.value = 0.000015;
+                keepAliveOsc.connect(keepGain);
+                keepGain.connect(silentDest);
+                keepAliveOsc.start();
+                const audTracks = silentDest.stream.getAudioTracks();
+                if (audTracks.length > 0) tracks.push(audTracks[0]);
+            }
+        } catch (_) {}
+
+        const combined = new MediaStream(tracks);
+        const mime = [
+            'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+            'video/mp4',
+            'video/webm;codecs=vp8,opus',
+            'video/webm'
+        ].find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+
+        const chunks = [];
+        const recorder = new MediaRecorder(combined, {
+            mimeType: mime,
+            videoBitsPerSecond: 360000,
+            audioBitsPerSecond: 40000
+        });
+        recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+
+        let active = true;
+        const drawTimer = setInterval(() => {
+            if (!active) return;
+            try { ctx2d.drawImage(videoEl, 0, 0, outW, outH); } catch (_) {}
+            if (typeof onStatus === 'function') {
+                const pct = Math.min(98, Math.round(((videoEl.currentTime || 0) / duration) * 100));
+                onStatus(`Compressing Video (${pct}%)...`);
+            }
+            if (videoEl.ended) {
+                active = false;
+            }
+        }, 50);
+
+        const stopped = new Promise((res) => { recorder.onstop = res; });
+        try {
+            recorder.start(500);
+            if (audioCtx && audioCtx.state === 'suspended') {
+                await audioCtx.resume().catch(() => {});
+            }
+            try {
+                await videoEl.play();
+            } catch (_) {
+                videoEl.muted = true;
+                await videoEl.play();
+            }
+
+            const maxWaitMs = Math.min(240000, Math.max(15000, Math.round(duration * 1800)));
+            await new Promise((res) => {
+                const to = setTimeout(res, maxWaitMs);
+                videoEl.onended = () => { clearTimeout(to); res(); };
+                videoEl.onerror = () => { clearTimeout(to); res(); };
+            });
+        } finally {
+            active = false;
+            clearInterval(drawTimer);
+        }
+        try { if (recorder.state !== 'inactive') recorder.stop(); } catch (_) {}
+        await Promise.race([stopped, new Promise((res) => setTimeout(res, 5000))]);
+        try { keepAliveOsc?.stop(); } catch (_) {}
+        tracks.forEach((t) => { try { t.stop(); } catch (_) {} });
+        if (audioCtx) { try { await audioCtx.close(); } catch (_) {} }
+
+        const compressedBlob = new Blob(chunks, { type: mime });
+        if (compressedBlob.size > 0 && compressedBlob.size < file.size) {
+            const outExt = mime.includes('mp4') ? 'mp4' : 'webm';
+            return { blob: compressedBlob, ext: outExt, mimeType: mime, duration: Math.round(duration) };
+        }
+        const rawExt = (file.name.split('.').pop() || 'mp4').toLowerCase();
+        return { blob: file, ext: rawExt, mimeType: file.type || 'video/mp4', duration: Math.round(duration) };
+    } finally {
+        try { videoEl.pause(); videoEl.removeAttribute('src'); } catch (_) {}
+        try { URL.revokeObjectURL(objUrl); } catch (_) {}
+    }
+}
+
+// ── 4. PDF Compressor (Re-compress embedded JPEGs + PDF object streams cleanly) ──
+export async function preparePdfBlobForUpload(file, options = {}) {
+    const { onStatus = null } = options;
+    if (file.size <= 150 * 1024) {
+        return { blob: file, ext: 'pdf', mimeType: 'application/pdf', duration: 1 };
+    }
+    if (typeof onStatus === 'function') onStatus('Compressing PDF document...');
+    try {
+        const { PDFDocument, PDFName, PDFRawStream, PDFArray } = await import('pdf-lib');
+        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        const pdfDoc = await PDFDocument.load(rawBytes, { ignoreEncryption: true, updateMetadata: false });
+        const objects = pdfDoc.context.enumerateIndirectObjects();
+
+        let recompressedCount = 0;
+        for (const [, obj] of objects) {
+            if (!(obj instanceof PDFRawStream)) continue;
+            const subtype = obj.dict.lookup(PDFName.of('Subtype'));
+            const filter = obj.dict.lookup(PDFName.of('Filter'));
+            const isJpeg = filter === PDFName.of('DCTDecode') ||
+                (filter instanceof PDFArray && filter.size() === 1 && filter.get(0) === PDFName.of('DCTDecode'));
+            if (subtype !== PDFName.of('Image') || !isJpeg) continue;
+            if (!obj.contents || obj.contents.length < 18 * 1024) continue;
+
+            try {
+                const jpegUrl = URL.createObjectURL(new Blob([obj.contents], { type: 'image/jpeg' }));
+                const comp = await new Promise((resolve) => {
+                    const img = new Image();
+                    img.onload = async () => {
+                        try {
+                            const MAX_PDF_IMG = 1000;
+                            const scale = Math.min(1, MAX_PDF_IMG / img.width, MAX_PDF_IMG / img.height);
+                            const nw = Math.max(1, Math.round(img.width * scale));
+                            const nh = Math.max(1, Math.round(img.height * scale));
+                            const c = document.createElement('canvas');
+                            c.width = nw;
+                            c.height = nh;
+                            c.getContext('2d').drawImage(img, 0, 0, nw, nh);
+                            c.toBlob(async (b) => {
+                                if (!b) { resolve(null); return; }
+                                const arr = new Uint8Array(await b.arrayBuffer());
+                                resolve({ bytes: arr, w: nw, h: nh });
+                            }, 'image/jpeg', 0.58);
+                        } catch (_) {
+                            resolve(null);
+                        }
+                    };
+                    img.onerror = () => resolve(null);
+                    img.src = jpegUrl;
+                }).finally(() => URL.revokeObjectURL(jpegUrl));
+
+                if (comp && comp.bytes.length > 0 && comp.bytes.length < obj.contents.length * 0.9) {
+                    obj.contents = comp.bytes;
+                    obj.dict.set(PDFName.of('Width'), pdfDoc.context.obj(comp.w));
+                    obj.dict.set(PDFName.of('Height'), pdfDoc.context.obj(comp.h));
+                    obj.dict.set(PDFName.of('Length'), pdfDoc.context.obj(comp.bytes.length));
+                    recompressedCount += 1;
+                }
+            } catch (_) {}
+        }
+
+        if (typeof onStatus === 'function') {
+            onStatus(recompressedCount > 0 ? `Optimizing PDF streams (${recompressedCount} images shrunk)...` : 'Optimizing PDF streams...');
+        }
+        const savedBytes = await pdfDoc.save({ useObjectStreams: true, addDefaultPage: false });
+        if (savedBytes.length > 0 && savedBytes.length < rawBytes.length) {
+            return {
+                blob: new Blob([savedBytes], { type: 'application/pdf' }),
+                ext: 'pdf',
+                mimeType: 'application/pdf',
+                duration: 1
+            };
+        }
+    } catch (err) {
+        console.warn('[PDF Compress] Using original PDF safely:', err?.message || err);
+    }
+    return { blob: file, ext: 'pdf', mimeType: 'application/pdf', duration: 1 };
 }
 
 export async function uploadMediaFileToBucketOrFallback(supabase, file, options = {}) {
@@ -264,9 +525,10 @@ export async function uploadMediaFileToBucketOrFallback(supabase, file, options 
     let contentType = file.type || 'application/octet-stream';
     let duration = 180;
 
-    // 1. Check whether Supabase Storage bucket 'dclm-media' is ready FIRST
+    // 1. Check whether Supabase Storage bucket 'dclm-media' is initialized FIRST
     const bucketProbe = await probeMediaBucketStatus(supabase);
 
+    // 2. Always compress EVERY upload type client-side BEFORE network upload!
     if (folder === 'audio') {
         const prepared = await prepareAudioBlobForUpload(file, {
             preferSmallDbFallback: !bucketProbe.ready,
@@ -276,18 +538,49 @@ export async function uploadMediaFileToBucketOrFallback(supabase, file, options 
         ext = prepared.ext;
         contentType = prepared.mimeType;
         duration = prepared.duration;
+    } else if (folder === 'videos') {
+        const prepared = await prepareVideoBlobForUpload(file, { onStatus });
+        blobToUpload = prepared.blob;
+        ext = prepared.ext;
+        contentType = prepared.mimeType;
+        duration = prepared.duration;
+    } else if (folder === 'outlines' || ext === 'pdf' || /pdf/i.test(contentType)) {
+        const prepared = await preparePdfBlobForUpload(file, { onStatus });
+        blobToUpload = prepared.blob;
+        ext = prepared.ext;
+        contentType = prepared.mimeType;
+        duration = prepared.duration;
+    } else if (folder === 'banners' || folder === 'images' || /^image\//i.test(contentType)) {
+        if (typeof onStatus === 'function') onStatus('Compressing image to WebP...');
+        const prepared = await prepareImageBlobForUpload(file, { maxDim: 1000, quality: 0.72 });
+        blobToUpload = prepared.blob;
+        ext = prepared.ext;
+        contentType = prepared.mimeType;
+        duration = 1;
     }
 
-    // 2. Upload binary directly to Supabase Storage (instant DB insert, zero statement timeout)
+    // 3. Upload compressed binary to Supabase Storage with 1-year CDN Cache-Control
     if (bucketProbe.ready) {
-        if (blobToUpload.size > 50 * 1024 * 1024) {
-            throw new Error(`File is ${(blobToUpload.size / (1024 * 1024)).toFixed(1)} MB, which exceeds Supabase Free Storage's 50 MB per-file limit.`);
+        if (blobToUpload.size > MAX_COMPRESSED_BUCKET_BYTES) {
+            const mb = (blobToUpload.size / (1024 * 1024)).toFixed(1);
+            throw new Error(
+                `After compression, this file is still ${mb} MB (above our 20 MB quota-protection limit to keep Supabase Storage & 5 GB/mo egress free). Use a YouTube/Google Drive URL instead.`
+            );
         }
-        if (typeof onStatus === 'function') onStatus('Uploading to cloud storage...');
+        if (typeof onStatus === 'function') {
+            const kbOrMb = blobToUpload.size > 1024 * 1024
+                ? `${(blobToUpload.size / (1024 * 1024)).toFixed(2)} MB`
+                : `${Math.max(1, Math.round(blobToUpload.size / 1024))} KB`;
+            onStatus(`Uploading compressed ${kbOrMb}...`);
+        }
         const storagePath = `${folder}/${sanitizeStorageFileName(file.name, ext)}`;
         const { error: upErr } = await supabase.storage
             .from(MEDIA_BUCKET_NAME)
-            .upload(storagePath, blobToUpload, { contentType, upsert: false });
+            .upload(storagePath, blobToUpload, {
+                contentType,
+                cacheControl: '31536000',
+                upsert: false
+            });
         if (upErr) throw upErr;
 
         const { data: pubData } = supabase.storage.from(MEDIA_BUCKET_NAME).getPublicUrl(storagePath);
@@ -300,17 +593,16 @@ export async function uploadMediaFileToBucketOrFallback(supabase, file, options 
         };
     }
 
-    // 3. Fallback when Storage bucket is not yet created: only allow compact payloads (< ~2.2 MB)
-    //    so PostgreSQL WAL + Realtime INSERT NEVER hits statement_timeout!
+    // 4. Fallback when Storage bucket is not yet created: only allow tiny payloads (<= 2.2 MB)
     if (blobToUpload.size > maxInlineBytes) {
         const mb = (blobToUpload.size / (1024 * 1024)).toFixed(2);
         const capMb = (maxInlineBytes / (1024 * 1024)).toFixed(1);
         throw new Error(
-            `Compressed file is ${mb} MB (database-only fallback limit is ${capMb} MB to avoid server statement timeouts). Click "Copy Setup SQL" above and run it once in Supabase SQL Editor to enable 50 MB direct cloud uploads, or paste an external URL.`
+            `Compressed file is ${mb} MB (DB-only fallback limit is ${capMb} MB). Run the 1-time SQL once to unlock cached Storage (up to 20 MB compressed), or paste an external URL (YouTube / Google Drive).`
         );
     }
 
-    if (typeof onStatus === 'function') onStatus('Saving compact media...');
+    if (typeof onStatus === 'function') onStatus('Saving compressed media...');
     const dataUrl = await blobToDataUrl(blobToUpload);
     return {
         url: dataUrl,

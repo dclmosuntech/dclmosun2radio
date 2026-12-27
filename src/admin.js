@@ -165,29 +165,40 @@ function showInlineAlert(elId, message, type = 'error') {
     el.style.display = 'block';
 }
 
-// ── Media Compressors ──
-function compressBannerImage(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            const img = new Image();
-            img.onload = () => {
-                const canvas = document.createElement('canvas');
-                const MAX_DIM = 1200;
-                const scale = Math.min(1, MAX_DIM / img.width, MAX_DIM / img.height);
-                const w = Math.max(1, Math.round(img.width * scale));
-                const h = Math.max(1, Math.round(img.height * scale));
-                canvas.width = w;
-                canvas.height = h;
-                canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-                resolve(canvas.toDataURL('image/jpeg', 0.75));
+// ── Media Compressors (WebP/JPEG under ~90 KB) ──
+async function compressBannerImage(file) {
+    try {
+        const prepared = await uploadMediaFileToBucketOrFallback(supabase, file, {
+            folder: 'banners',
+            defaultExt: 'webp',
+            maxInlineBytes: 450 * 1024
+        });
+        return prepared.url;
+    } catch (_) {
+        // Offline / inline-only canvas WebP/JPEG fallback
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    const canvas = document.createElement('canvas');
+                    const MAX_DIM = 1000;
+                    const scale = Math.min(1, MAX_DIM / img.width, MAX_DIM / img.height);
+                    const w = Math.max(1, Math.round(img.width * scale));
+                    const h = Math.max(1, Math.round(img.height * scale));
+                    canvas.width = w;
+                    canvas.height = h;
+                    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                    const webp = canvas.toDataURL('image/webp', 0.72);
+                    resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.70));
+                };
+                img.onerror = reject;
+                img.src = e.target.result;
             };
-            img.onerror = reject;
-            img.src = e.target.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-    });
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+        });
+    }
 }
 
 // ── Strict Admin Verification Against Supabase ──
@@ -4089,7 +4100,7 @@ async function renderAdminBannersList() {
                 <div style="font-size:12.5px;font-weight:700;color:#0f172a;">Slide #${escapeHtml(b.id)}</div>
                 <div style="font-size:11px;color:#64748b;">Added ${new Date(b.created_at).toLocaleDateString()}</div>
             </div>
-            <button type="button" class="hq-icon-btn banner-del-btn" data-id="${escapeHtml(b.id)}" style="background:#fef2f2;color:#dc2626;" title="Delete Slide">
+            <button type="button" class="hq-icon-btn banner-del-btn" data-id="${escapeHtml(b.id)}" data-url="${escapeHtml(b.image_url)}" style="background:#fef2f2;color:#dc2626;" title="Delete Slide">
                 <i class="fa-solid fa-trash-can"></i>
             </button>
         </div>
@@ -4098,7 +4109,13 @@ async function renderAdminBannersList() {
     listEl.querySelectorAll('.banner-del-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
             if (!confirm('Delete this banner slide?')) return;
+            const marker = `/storage/v1/object/public/${MEDIA_BUCKET_NAME}/`;
+            const idx = String(btn.dataset.url || '').indexOf(marker);
             await supabase.from('carousel_banners').delete().eq('id', btn.dataset.id);
+            if (idx !== -1) {
+                const storagePath = decodeURIComponent(String(btn.dataset.url).slice(idx + marker.length).split('?')[0]);
+                await supabase.storage.from(MEDIA_BUCKET_NAME).remove([storagePath]).catch(() => {});
+            }
             if (radioBroadcastChannel && isRadioChannelReady) {
                 await radioBroadcastChannel.send({
                     type: 'broadcast',
@@ -4186,7 +4203,7 @@ function renderRadioWorkspace(canvas) {
                     <input type="url" id="radio-url-input" class="hq-input" placeholder="https://domain.com/audio/track.mp3" required>
                 </div>
                 <div id="radio-file-group" style="display:none;">
-                    <label class="hq-label" for="radio-file-input">Select Audio File (.MP3 / .WAV / .M4A)</label>
+                    <label class="hq-label" for="radio-file-input">Select Audio File (.MP3 / .WAV / .M4A &mdash; Auto-compressed to compact MP3)</label>
                     <input type="file" id="radio-file-input" class="hq-input" accept="audio/mpeg,audio/mp3,audio/*">
                 </div>
                 <button type="submit" class="btn-pill-teal" style="align-self:flex-start;">

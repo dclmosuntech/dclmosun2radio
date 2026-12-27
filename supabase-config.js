@@ -111,7 +111,8 @@ function compressImage(file) {
                         canvas.height = height;
                         const ctx = canvas.getContext("2d");
                         ctx.drawImage(img, 0, 0, width, height);
-                        resolve(canvas.toDataURL("image/jpeg", 0.7));
+                        const webp = canvas.toDataURL("image/webp", 0.68);
+                        resolve(webp.startsWith("data:image/webp") ? webp : canvas.toDataURL("image/jpeg", 0.65));
                     } catch (err) {
                         resolve(defaultAvatar);
                     }
@@ -134,7 +135,7 @@ function compressBannerImage(file) {
             const img = new Image();
             img.onload = function () {
                 const canvas = document.createElement("canvas");
-                const MAX_W = 1000;
+                const MAX_W = 960;
                 let w = img.width;
                 let h = img.height;
                 if (w > MAX_W) { h = Math.round(h * MAX_W / w); w = MAX_W; }
@@ -142,7 +143,8 @@ function compressBannerImage(file) {
                 canvas.height = h;
                 const ctx = canvas.getContext("2d");
                 ctx.drawImage(img, 0, 0, w, h);
-                resolve(canvas.toDataURL("image/jpeg", 0.75));
+                const webp = canvas.toDataURL("image/webp", 0.70);
+                resolve(webp.startsWith("data:image/webp") ? webp : canvas.toDataURL("image/jpeg", 0.68));
             };
             img.onerror = reject;
             img.src = e.target.result;
@@ -745,16 +747,30 @@ function initializeRealtimeSettingsSync() {
             })
             .subscribe();
 
-        // Lightweight safety poll catches missed Realtime pushes on slow/backgrounded mobile connections
+        // Lightweight metadata-first safety poll (45s) saves Supabase DB egress while catching rare missed Realtime events
+        let _liveVideoLastUpdatedSeen = null;
         if (!window._liveAudioSyncInterval) {
-            window._liveAudioSyncInterval = setInterval(() => {
-                if (document.visibilityState !== 'hidden') {
-                    refreshLiveAudioSettingsFromServer(false);
-                    supabase.from('app_settings').select('*').eq('key', 'live_video').maybeSingle().then(({ data }) => {
-                        if (data?.value) applyVideoSettingsUI(data.value);
-                    }).catch(() => {});
-                }
-            }, 12000);
+            window._liveAudioSyncInterval = setInterval(async () => {
+                if (document.visibilityState === 'hidden') return;
+                refreshLiveAudioSettingsFromServer(false);
+                try {
+                    const { data: vMeta } = await supabase
+                        .from('app_settings')
+                        .select('last_updated')
+                        .eq('key', 'live_video')
+                        .maybeSingle();
+                    if (!vMeta || vMeta.last_updated === _liveVideoLastUpdatedSeen) return;
+                    const { data } = await supabase
+                        .from('app_settings')
+                        .select('value, last_updated')
+                        .eq('key', 'live_video')
+                        .maybeSingle();
+                    if (data?.value) {
+                        _liveVideoLastUpdatedSeen = data.last_updated || null;
+                        applyVideoSettingsUI(data.value);
+                    }
+                } catch (_) {}
+            }, 45000);
         }
     
 }
@@ -1826,10 +1842,16 @@ window.updateRadioTrackDuration = async function(trackId, duration) {
 // ── Video tracks sync ──
 window._currentVideoTracks = [];
 let _videoTracksSyncSubscribed = false;
-window.refreshAdminMediaCatalog = async function() {
+let _lastVideoCatalogSyncAt = 0;
+window.refreshAdminMediaCatalog = async function(force = false) {
+    const now = Date.now();
+    if (!force && window._currentVideoTracks.length > 0 && (now - _lastVideoCatalogSyncAt) < 15000) {
+        return;
+    }
     try {
-        const { data } = await supabase.from('video_tracks').select('*').order('created_at', { ascending: false });
+        const { data } = await supabase.from('video_tracks').select('id, title, speaker, video_url, created_at').order('created_at', { ascending: false });
         if (data) {
+            _lastVideoCatalogSyncAt = Date.now();
             window._currentVideoTracks = data;
             if (window.renderLibraryVideos) window.renderLibraryVideos();
             if (window.renderLibraryTab && window._currentLibraryTabMode === 'video') window.renderLibraryTab();
@@ -1838,8 +1860,9 @@ window.refreshAdminMediaCatalog = async function() {
             _videoTracksSyncSubscribed = true;
             getFreshChannel('video_tracks_sync')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'video_tracks' }, async () => {
-                    const { data: updated } = await supabase.from('video_tracks').select('*').order('created_at', { ascending: false });
+                    const { data: updated } = await supabase.from('video_tracks').select('id, title, speaker, video_url, created_at').order('created_at', { ascending: false });
                     if (updated) {
+                        _lastVideoCatalogSyncAt = Date.now();
                         window._currentVideoTracks = updated;
                         if (window.renderLibraryVideos) window.renderLibraryVideos();
                         if (window.renderLibraryTab && window._currentLibraryTabMode === 'video') window.renderLibraryTab();
@@ -2472,7 +2495,7 @@ function initializeBannersSync() {
             window.refreshBanners(true);
         }).subscribe();
 
-    // Lightweight metadata poll (~100 bytes) catches large uploaded TOAST banners on all open devices
+    // Lightweight metadata poll (~100 bytes / 60s) catches missed TOAST banner changes with minimal DB egress
     if (!window._homeBannersPollInterval) {
         window._homeBannersPollInterval = setInterval(async () => {
             if (document.visibilityState === 'hidden') return;
@@ -2487,7 +2510,7 @@ function initializeBannersSync() {
                     window.refreshBanners(true);
                 }
             } catch (_) {}
-        }, 15000);
+        }, 60000);
     }
 }
 

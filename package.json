@@ -27,6 +27,7 @@
     "@breezystack/lamejs": "^1.2.7",
     "@capacitor/core": "^9.2.1",
     "@supabase/supabase-js": "^2.108.1",
+    "pdf-lib": "^1.17.1",
     "ws": "^8.21.0"
   }
 }

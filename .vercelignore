@@ -1,5 +1,8 @@
 node_modules
 dist
+dist-admin
+android
+DCLM-OSUN-II.apk
 tools
 .git
 .netlify
