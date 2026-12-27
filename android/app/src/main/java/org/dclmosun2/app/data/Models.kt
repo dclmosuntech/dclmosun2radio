@@ -47,6 +47,11 @@ data class LiveVideoSettings(
     val announcement: String = "DCLM OSUN 2 HQ Feed Offline. Please check back later or enjoy our offline resources."
 )
 
+data class LiveChatConfig(
+    val locked: Boolean = false,
+    val lockedMessage: String = "Live comments are currently locked by Admin."
+)
+
 data class VideoTrack(
     val id: String,
     val title: String,

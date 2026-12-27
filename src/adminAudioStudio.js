@@ -110,6 +110,9 @@ export const studioAudioState = {
     analyserNode: null,
     localMonitorGainNode: null,
     recordDestNode: null,
+    videoDestNode: null,
+    videoSourceNode: null,
+    videoAudioActive: false,
     pcmCaptureNode: null,
     pcmSilenceGainNode: null,
     workletModuleLoaded: false,
@@ -270,7 +273,7 @@ function ensureSharedDspGraph() {
     panner.pan.value = studioAudioState.pan;
 
     const masterBroadcastGain = ctx.createGain();
-    masterBroadcastGain.gain.value = (studioAudioState.inputPreviewActive || studioAudioState.broadcastActive)
+    masterBroadcastGain.gain.value = (studioAudioState.inputPreviewActive || studioAudioState.broadcastActive || studioAudioState.videoAudioActive)
         ? (studioAudioState.masterMuted ? 0 : studioAudioState.masterVolume)
         : 1.0;
 
@@ -292,8 +295,10 @@ function ensureSharedDspGraph() {
     recordDest.channelCount = 1;
     recordDest.channelCountMode = 'explicit';
 
+    const videoDest = ctx.createMediaStreamDestination();
+
     // Wire Master DSP Chain:
-    // dspInput -> preamp -> lowCut -> eq[0..9] -> compressor -> panner -> masterBroadcastGain -> [analyser, recordMonoMix->recordDest, localMonitor]
+    // dspInput -> preamp -> lowCut -> eq[0..9] -> compressor -> panner -> masterBroadcastGain -> [analyser, recordMonoMix->recordDest, videoDest, localMonitor]
     dspInput.connect(preamp);
     preamp.connect(lowCut);
 
@@ -309,6 +314,7 @@ function ensureSharedDspGraph() {
     masterBroadcastGain.connect(analyser);
     masterBroadcastGain.connect(recordMonoMix);
     recordMonoMix.connect(recordDest);
+    masterBroadcastGain.connect(videoDest);
     analyser.connect(localMonitorGain);
     localMonitorGain.connect(ctx.destination);
 
@@ -323,7 +329,47 @@ function ensureSharedDspGraph() {
     studioAudioState.analyserNode = analyser;
     studioAudioState.localMonitorGainNode = localMonitorGain;
     studioAudioState.recordDestNode = recordDest;
+    studioAudioState.videoDestNode = videoDest;
     return true;
+}
+
+export async function connectExternalAudioStreamToDsp(externalAudioStream) {
+    ensureSharedDspGraph();
+    const ctx = studioAudioState.audioCtx;
+    if (!ctx || !studioAudioState.dspInputNode || !studioAudioState.videoDestNode) {
+        return { processedTracks: externalAudioStream ? externalAudioStream.getAudioTracks() : [] };
+    }
+    if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+    }
+    if (studioAudioState.videoSourceNode) {
+        try { studioAudioState.videoSourceNode.disconnect(); } catch (_) {}
+        studioAudioState.videoSourceNode = null;
+    }
+    const audioTracks = externalAudioStream?.getAudioTracks() || [];
+    if (audioTracks.length === 0) {
+        studioAudioState.videoAudioActive = false;
+        applySoundSettingsToGraph();
+        return { processedTracks: [] };
+    }
+    const sourceStream = new MediaStream([audioTracks[0]]);
+    const srcNode = ctx.createMediaStreamSource(sourceStream);
+    srcNode.connect(studioAudioState.dspInputNode);
+    studioAudioState.videoSourceNode = srcNode;
+    studioAudioState.videoAudioActive = true;
+    applySoundSettingsToGraph();
+    return {
+        processedTracks: studioAudioState.videoDestNode.stream.getAudioTracks()
+    };
+}
+
+export function disconnectVideoAudioFromDsp() {
+    if (studioAudioState.videoSourceNode) {
+        try { studioAudioState.videoSourceNode.disconnect(); } catch (_) {}
+        studioAudioState.videoSourceNode = null;
+    }
+    studioAudioState.videoAudioActive = false;
+    applySoundSettingsToGraph();
 }
 
 export function applySoundSettingsToGraph() {
@@ -350,7 +396,7 @@ export function applySoundSettingsToGraph() {
         smoothParam(studioAudioState.panNode.pan, studioAudioState.pan);
     }
 
-    const inStudioCapture = studioAudioState.inputPreviewActive || studioAudioState.broadcastActive;
+    const inStudioCapture = studioAudioState.inputPreviewActive || studioAudioState.broadcastActive || studioAudioState.videoAudioActive;
     if (studioAudioState.masterBroadcastGainNode) {
         smoothParam(
             studioAudioState.masterBroadcastGainNode.gain,

@@ -1,6 +1,8 @@
 package org.dclmosun2.app.ui.screens
 
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
@@ -44,10 +46,13 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -73,6 +78,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +99,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -111,6 +118,7 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import org.dclmosun2.app.data.ChatMessage
 import org.dclmosun2.app.data.HymnItem
+import org.dclmosun2.app.data.LiveChatConfig
 import org.dclmosun2.app.data.LiveVideoSettings
 import org.dclmosun2.app.data.OutlineItem
 import org.dclmosun2.app.data.PlayerUiState
@@ -125,6 +133,7 @@ import java.util.concurrent.TimeUnit
 @Composable
 fun WatchLiveScreen(
     liveVideo: LiveVideoSettings,
+    liveChatConfig: LiveChatConfig = LiveChatConfig(),
     viewerCount: Int,
     chatMessages: List<ChatMessage>,
     reactions: List<FloatingReaction>,
@@ -279,6 +288,73 @@ fun WatchLiveScreen(
 
     // Online Live Stream State (#live-stream-online-content)
     var chatInput by remember { mutableStateOf("") }
+    var isFullscreen by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+
+    val playerSlot = remember(liveVideo) {
+        movableContentOf {
+            EmbeddedOrNativeVideoPlayer(
+                url = liveVideo.videoUrl,
+                wsVideoUrl = liveVideo.wsVideoUrl,
+                hlsVideoUrl = liveVideo.hlsVideoUrl,
+                mimeType = liveVideo.mimeType,
+                sourceMode = liveVideo.sourceMode,
+                onToggleFullscreen = { isFullscreen = !isFullscreen }
+            )
+        }
+    }
+
+    DisposableEffect(isFullscreen) {
+        val activity = ctx as? Activity
+        if (isFullscreen) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        onDispose {
+            if (isFullscreen) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    if (isFullscreen) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                playerSlot()
+
+                Surface(
+                    color = Color.Black.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { isFullscreen = false }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.FullscreenExit, contentDescription = "Exit Full Screen", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text("Exit Full Screen", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -299,13 +375,9 @@ fun WatchLiveScreen(
                 .aspectRatio(16f / 9f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                EmbeddedOrNativeVideoPlayer(
-                    url = liveVideo.videoUrl,
-                    wsVideoUrl = liveVideo.wsVideoUrl,
-                    hlsVideoUrl = liveVideo.hlsVideoUrl,
-                    mimeType = liveVideo.mimeType,
-                    sourceMode = liveVideo.sourceMode
-                )
+                if (!isFullscreen) {
+                    playerSlot()
+                }
 
                 // Red LIVE badge top-left matching .live-badge-tag
                 Surface(
@@ -345,6 +417,27 @@ fun WatchLiveScreen(
                         Icon(Icons.Rounded.Groups, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(12.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text("$viewerCount watching", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Enlarge / Fullscreen button bottom-left of player frame
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, DclmColors.CyanAccent.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { isFullscreen = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Fullscreen, contentDescription = "Full Screen", tint = DclmColors.CyanAccent, modifier = Modifier.size(15.dp))
+                        Text("Full Screen", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -401,25 +494,49 @@ fun WatchLiveScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Website Quick-Tap Fellowship Badges (#chat-quick-badges)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(
-                listOf("Amen! 🙏", "Hallelujah! 🙌", "Praise the Lord! 🌟", "Thank You Jesus! ✝️", "God bless you! 💖")
-            ) { badge ->
-                Surface(
-                    color = Color.White.copy(alpha = 0.04f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable { onSendMessage(badge) }
+        // Website Quick-Tap Fellowship Badges (#chat-quick-badges) — hidden/locked when comments locked
+        if (!liveChatConfig.locked) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(
+                    listOf("Amen! 🙏", "Hallelujah! 🙌", "Praise the Lord! 🌟", "Thank You Jesus! ✝️", "God bless you! 💖")
+                ) { badge ->
+                    Surface(
+                        color = Color.White.copy(alpha = 0.04f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onSendMessage(badge) }
+                    ) {
+                        Text(
+                            text = badge,
+                            color = DclmColors.TextLight,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            Surface(
+                color = Color(0x26EF4444),
+                border = BorderStroke(1.dp, Color(0x4DEF4444)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = badge,
-                        color = DclmColors.TextLight,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        text = liveChatConfig.lockedMessage,
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -489,10 +606,15 @@ fun WatchLiveScreen(
         ) {
             OutlinedTextField(
                 value = chatInput,
-                onValueChange = { chatInput = it },
+                onValueChange = { if (!liveChatConfig.locked) chatInput = it },
+                enabled = !liveChatConfig.locked,
                 placeholder = {
                     Text(
-                        text = if (isLoggedIn) "Say something edifying..." else "Sign in to join fellowship chat...",
+                        text = when {
+                            liveChatConfig.locked -> "Comments locked by Admin"
+                            isLoggedIn -> "Say something edifying..."
+                            else -> "Sign in to join fellowship chat..."
+                        },
                         color = DclmColors.TextMuted,
                         fontSize = 13.sp
                     )
@@ -501,21 +623,24 @@ fun WatchLiveScreen(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = DclmColors.SurfaceDark,
                     unfocusedContainerColor = DclmColors.SurfaceDark,
+                    disabledContainerColor = DclmColors.SurfaceDark.copy(alpha = 0.55f),
                     focusedBorderColor = DclmColors.CyanAccent,
                     unfocusedBorderColor = Color.White.copy(alpha = 0.06f),
+                    disabledBorderColor = Color(0x33EF4444),
                     focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
+                    unfocusedTextColor = Color.White,
+                    disabledTextColor = DclmColors.TextMuted
                 ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             )
             Surface(
-                color = DclmColors.CyanAccent,
+                color = if (liveChatConfig.locked) Color.White.copy(alpha = 0.14f) else DclmColors.CyanAccent,
                 shape = CircleShape,
                 modifier = Modifier
                     .size(46.dp)
                     .clip(CircleShape)
-                    .clickable {
+                    .clickable(enabled = !liveChatConfig.locked) {
                         if (!isLoggedIn) {
                             onOpenAuth()
                         } else if (chatInput.isNotBlank()) {
@@ -525,7 +650,11 @@ fun WatchLiveScreen(
                     }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = Color(0xFF02101F))
+                    Icon(
+                        imageVector = if (liveChatConfig.locked) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = if (liveChatConfig.locked) "Locked" else "Send",
+                        tint = if (liveChatConfig.locked) DclmColors.TextMuted else Color(0xFF02101F)
+                    )
                 }
             }
         }
@@ -539,7 +668,8 @@ fun EmbeddedOrNativeVideoPlayer(
     wsVideoUrl: String = "",
     hlsVideoUrl: String = "",
     mimeType: String = "",
-    sourceMode: String = ""
+    sourceMode: String = "",
+    onToggleFullscreen: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val trimmed = url.trim()
@@ -633,10 +763,10 @@ fun EmbeddedOrNativeVideoPlayer(
 
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 2000,
-                    /* maxBufferMs = */ 12000,
-                    /* bufferForPlaybackMs = */ 800,
-                    /* bufferForPlaybackAfterRebufferMs = */ 1800
+                    /* minBufferMs = */ 1200,
+                    /* maxBufferMs = */ 5000,
+                    /* bufferForPlaybackMs = */ 350,
+                    /* bufferForPlaybackAfterRebufferMs = */ 900
                 )
                 .build()
 
@@ -655,6 +785,15 @@ fun EmbeddedOrNativeVideoPlayer(
 
         DisposableEffect(exoPlayer, candidates) {
             val listener = object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY && exoPlayer.isCurrentMediaItemDynamic) {
+                        val offset = exoPlayer.currentLiveOffset
+                        if (offset != C.TIME_UNSET && offset > 2200L) {
+                            exoPlayer.seekToDefaultPosition()
+                        }
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     val nextTier = tierIndex + 1
                     if (nextTier < candidates.size) {
@@ -678,6 +817,9 @@ fun EmbeddedOrNativeVideoPlayer(
                     player = exoPlayer
                     useController = true
                     keepScreenOn = true
+                    if (onToggleFullscreen != null) {
+                        setFullscreenButtonClickListener { onToggleFullscreen() }
+                    }
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -686,6 +828,9 @@ fun EmbeddedOrNativeVideoPlayer(
             },
             update = { pv ->
                 if (pv.player !== exoPlayer) pv.player = exoPlayer
+                if (onToggleFullscreen != null) {
+                    pv.setFullscreenButtonClickListener { onToggleFullscreen() }
+                }
             },
             modifier = Modifier.fillMaxSize()
         )

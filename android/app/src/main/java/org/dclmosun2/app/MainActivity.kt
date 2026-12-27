@@ -203,6 +203,7 @@ class MainActivity : ComponentActivity() {
                             )
                             AppScreen.WATCH_LIVE -> WatchLiveScreen(
                                 liveVideo = uiState.liveVideo,
+                                liveChatConfig = uiState.liveChatConfig,
                                 viewerCount = uiState.videoViewerCount,
                                 chatMessages = uiState.liveChat,
                                 reactions = uiState.liveReactions,

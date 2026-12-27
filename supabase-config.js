@@ -721,6 +721,11 @@ function initializeRealtimeSettingsSync() {
                 applyVideoSettingsUI(data.value);
             }
         });
+
+        // Fetch initial live chat lock config
+        supabase.from('app_settings').select('*').eq('key', 'live_chat_config').maybeSingle().then(({ data }) => {
+            applyLiveChatConfigUI(data?.value || { locked: false });
+        });
         
         // Fetch initial audio
         refreshLiveAudioSettingsFromServer(true);
@@ -733,6 +738,9 @@ function initializeRealtimeSettingsSync() {
                 }
                 if (payload.new?.key === 'live_audio' && payload.new?.value) {
                     applyAudioSettingsUI(payload.new.value);
+                }
+                if (payload.new?.key === 'live_chat_config' && payload.new?.value) {
+                    applyLiveChatConfigUI(payload.new.value);
                 }
             })
             .subscribe();
@@ -747,6 +755,43 @@ function initializeRealtimeSettingsSync() {
         }
     
 }
+
+function applyLiveChatConfigUI(cfg) {
+    const config = cfg && typeof cfg === 'object' ? cfg : { locked: false };
+    window._liveChatConfig = config;
+    const locked = Boolean(config.locked);
+
+    const badge = document.getElementById("chat-lock-status-badge");
+    if (badge) badge.style.display = locked ? "inline-flex" : "none";
+
+    const notice = document.getElementById("chat-locked-notice");
+    if (notice) {
+        notice.style.display = locked ? "block" : "none";
+        if (config.lockedMessage) {
+            notice.innerHTML = `<i class="fa-solid fa-lock"></i> ${escapeHtml(config.lockedMessage)}`;
+        }
+    }
+
+    const quickBadges = document.getElementById("chat-quick-badges");
+    if (quickBadges) {
+        quickBadges.querySelectorAll("button").forEach((b) => { b.disabled = locked; });
+        quickBadges.style.opacity = locked ? "0.45" : "1";
+        quickBadges.style.pointerEvents = locked ? "none" : "auto";
+    }
+
+    const input = document.getElementById("chat-input-field");
+    if (input) {
+        input.disabled = locked;
+        input.placeholder = locked ? "Comments locked by Admin" : "Say something edifying...";
+    }
+
+    const form = document.getElementById("live-chat-form");
+    if (form) {
+        const sendBtn = form.querySelector("button[type='submit']");
+        if (sendBtn) sendBtn.disabled = locked;
+    }
+}
+window.applyLiveChatConfigUI = applyLiveChatConfigUI;
 
 function applyVideoSettingsUI(value) {
     window._liveVideoSettings = value || {};
@@ -917,7 +962,7 @@ function initializeLiveChatSyncBridge() {
             }
         });
 
-        // Subscribe
+        // Subscribe to inserts & admin deletions
         chatSubscription = getFreshChannel('public:live_chat_messages')
             .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'live_chat_messages' }, payload => {
                 const row = payload.new;
@@ -930,6 +975,16 @@ function initializeLiveChatSyncBridge() {
                 );
                 chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: "smooth" });
             })
+            .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'live_chat_messages' }, payload => {
+                const delId = payload.old?.id;
+                if (delId !== undefined && delId !== null) {
+                    const el = document.getElementById("chat-msg-" + delId);
+                    if (el) el.remove();
+                } else {
+                    const existing = chatBox.querySelectorAll(".chat-bubble");
+                    existing.forEach((b) => b.remove());
+                }
+            })
             .subscribe();
     
 }
@@ -937,6 +992,7 @@ function initializeLiveChatSyncBridge() {
 function appendChatBubbleUI(senderName, messageText, location = "", isAdmin = false, docId = "") {
     const chatBox = document.getElementById("chat-messages-box");
     if (!chatBox) return;
+    if (docId && document.getElementById("chat-msg-" + docId)) return;
 
     const bubble = document.createElement("div");
     bubble.className = "chat-bubble" + (isAdmin ? " admin-bubble" : "");
@@ -967,6 +1023,10 @@ function appendChatBubbleUI(senderName, messageText, location = "", isAdmin = fa
 
 window.sendLiveChatMessage = async function(text) {
     if (!text.trim()) return;
+    if (window._liveChatConfig?.locked === true) {
+        applyLiveChatConfigUI(window._liveChatConfig);
+        return;
+    }
 
     let senderName = "Guest User";
     let location = "Osun II";

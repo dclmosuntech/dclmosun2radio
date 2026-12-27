@@ -39,11 +39,13 @@ import java.util.concurrent.atomic.AtomicInteger
 sealed class RealtimeEvent {
     data class LiveAudioUpdated(val settings: LiveAudioSettings) : RealtimeEvent()
     data class LiveVideoUpdated(val settings: LiveVideoSettings) : RealtimeEvent()
+    data class LiveChatConfigUpdated(val config: LiveChatConfig) : RealtimeEvent()
     data object ForceEndLiveStream : RealtimeEvent()
     data object RefreshBanners : RealtimeEvent()
     data class RadioListenerCountChanged(val count: Int) : RealtimeEvent()
     data class VideoViewerCountChanged(val count: Int) : RealtimeEvent()
     data class LiveChatInserted(val msg: ChatMessage) : RealtimeEvent()
+    data class LiveChatDeleted(val messageId: String) : RealtimeEvent()
     data class LiveReactionInserted(val emoji: String) : RealtimeEvent()
     data class RadioTracksChanged(val dummy: Long = System.currentTimeMillis()) : RealtimeEvent()
 }
@@ -183,6 +185,25 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             bannerUrl = resolvedBanner,
             lastUpdated = updated.ifBlank { v.optString("lastUpdated") }
         )
+    }
+
+    private fun parseLiveChatConfig(v: JSONObject): LiveChatConfig = LiveChatConfig(
+        locked = v.optBoolean("locked", false),
+        lockedMessage = v.optString("lockedMessage").ifBlank {
+            "Live comments are currently locked by Admin."
+        }
+    )
+
+    suspend fun fetchLiveChatConfig(): LiveChatConfig? = withContext(Dispatchers.IO) {
+        try {
+            val raw = restGet("app_settings?key=eq.live_chat_config&select=value") ?: return@withContext null
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return@withContext null
+            val v = arr.getJSONObject(0).optJSONObject("value") ?: return@withContext null
+            parseLiveChatConfig(v)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun parseLiveVideo(v: JSONObject): LiveVideoSettings = LiveVideoSettings(
@@ -872,7 +893,7 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                 JSONObject().put(
                     "postgres_changes",
                     JSONArray().put(
-                        JSONObject().put("event", "INSERT").put("schema", "public").put("table", "live_chat_messages")
+                        JSONObject().put("event", "*").put("schema", "public").put("table", "live_chat_messages")
                     )
                 )
             )
@@ -1022,7 +1043,9 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
             if (event == "postgres_changes") {
                 val data = payload.optJSONObject("data") ?: return
                 val table = data.optString("table")
+                val changeType = data.optString("type").uppercase()
                 val record = data.optJSONObject("record") ?: JSONObject()
+                val oldRecord = data.optJSONObject("old_record") ?: JSONObject()
                 when {
                     table == "app_settings" -> {
                         val key = record.optString("key")
@@ -1033,22 +1056,29 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                             _events.tryEmit(
                                 RealtimeEvent.LiveVideoUpdated(parseLiveVideo(valObj))
                             )
+                        } else if (key == "live_chat_config" && valObj != null) {
+                            _events.tryEmit(RealtimeEvent.LiveChatConfigUpdated(parseLiveChatConfig(valObj)))
                         }
                     }
                     table == "carousel_banners" -> _events.tryEmit(RealtimeEvent.RefreshBanners)
                     table == "radio_tracks" -> _events.tryEmit(RealtimeEvent.RadioTracksChanged())
                     table == "live_chat_messages" -> {
-                        _events.tryEmit(
-                            RealtimeEvent.LiveChatInserted(
-                                ChatMessage(
-                                    id = record.optString("id"),
-                                    senderName = record.optString("sender_name").ifBlank { record.optString("username", "Guest") },
-                                    text = record.optString("message_text").ifBlank { record.optString("text") },
-                                    location = record.optString("location", "Osun II"),
-                                    isAdmin = record.optBoolean("is_admin", false) || record.optString("role") == "admin"
+                        if (changeType == "DELETE") {
+                            val delId = oldRecord.optString("id").ifBlank { record.optString("id") }
+                            _events.tryEmit(RealtimeEvent.LiveChatDeleted(delId))
+                        } else {
+                            _events.tryEmit(
+                                RealtimeEvent.LiveChatInserted(
+                                    ChatMessage(
+                                        id = record.optString("id"),
+                                        senderName = record.optString("sender_name").ifBlank { record.optString("username", "Guest") },
+                                        text = record.optString("message_text").ifBlank { record.optString("text") },
+                                        location = record.optString("location", "Osun II"),
+                                        isAdmin = record.optBoolean("is_admin", false) || record.optString("role") == "admin"
+                                    )
                                 )
                             )
-                        )
+                        }
                     }
                     table == "live_reactions" -> {
                         val emoji = record.optString("emoji")

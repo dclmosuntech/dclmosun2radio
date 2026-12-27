@@ -6,10 +6,13 @@
 // ============================================================================
 
 import {
+    studioAudioState,
     formatDurationHms,
     formatBytesCompact,
     normalizeRelayBaseUrl,
-    probeRelayHealth
+    probeRelayHealth,
+    connectExternalAudioStreamToDsp,
+    disconnectVideoAudioFromDsp
 } from './adminAudioStudio.js';
 
 export const VIDEO_QUALITY_PRESETS = {
@@ -67,6 +70,8 @@ export const studioVideoState = {
     relayError: '',
 
     mediaStream: null,
+    rawVideoStream: null,
+    rawAudioStream: null,
     mediaRecorder: null,
     ingestWs: null,
     ingestAuthConfig: null,
@@ -105,6 +110,20 @@ export function getSupportedVideoMimeType() {
     return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 }
 
+function releaseActiveCaptureStreams() {
+    disconnectVideoAudioFromDsp();
+    const stopStream = (s) => {
+        if (!s) return;
+        try { s.getTracks().forEach((t) => t.stop()); } catch (_) {}
+    };
+    stopStream(studioVideoState.rawVideoStream);
+    stopStream(studioVideoState.rawAudioStream);
+    stopStream(studioVideoState.mediaStream);
+    studioVideoState.rawVideoStream = null;
+    studioVideoState.rawAudioStream = null;
+    studioVideoState.mediaStream = null;
+}
+
 export async function refreshVideoInputDevices(requestPermission = false) {
     if (!navigator.mediaDevices?.enumerateDevices) {
         studioVideoState.broadcastError = 'Camera & capture selection requires HTTPS in a modern browser (Chrome/Edge).';
@@ -112,19 +131,18 @@ export async function refreshVideoInputDevices(requestPermission = false) {
     }
 
     if (requestPermission && navigator.mediaDevices.getUserMedia) {
-        let tempStream = null;
+        // Request permission on video and audio cleanly, then release immediately so all virtual cameras (vMix/OBS) remain unlocked
+        let tempVid = null;
+        let tempAud = null;
         try {
-            tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        } catch (_) {
-            // Fall back to video-only if mic unavailable
-            try {
-                tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-            } catch (err) {
-                throw err;
-            }
+            tempVid = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }).catch(() => null);
+            tempAud = await navigator.mediaDevices.getUserMedia({ audio: true, video: false }).catch(() => null);
         } finally {
-            tempStream?.getTracks().forEach((t) => t.stop());
+            tempVid?.getTracks().forEach((t) => t.stop());
+            tempAud?.getTracks().forEach((t) => t.stop());
         }
+        // Short breather lets Windows DirectShow/MediaFoundation virtual cameras finish releasing handles
+        await new Promise((r) => setTimeout(r, 120));
     }
 
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -132,7 +150,7 @@ export async function refreshVideoInputDevices(requestPermission = false) {
         .filter((d) => d.kind === 'videoinput')
         .map((d, i) => ({
             deviceId: d.deviceId,
-            label: d.label || `Camera / Capture Card ${i + 1} (Tap Detect)`
+            label: d.label || `Camera / Capture Device ${i + 1} (Click Detect Cameras & Mics)`
         }));
     const audioInputs = devices
         .filter((d) => d.kind === 'audioinput')
@@ -144,6 +162,7 @@ export async function refreshVideoInputDevices(requestPermission = false) {
     studioVideoState.videoInputs = videoInputs;
     studioVideoState.audioInputs = audioInputs;
     if (videoInputs.length > 0 && !videoInputs.some((d) => d.deviceId === studioVideoState.selectedVideoDeviceId)) {
+        // Prefer real camera over empty; preserve exact choice whenever present
         studioVideoState.selectedVideoDeviceId = videoInputs[0].deviceId;
     }
     if (audioInputs.length > 0 && !audioInputs.some((d) => d.deviceId === studioVideoState.selectedAudioDeviceId)) {
@@ -165,24 +184,12 @@ export function attachPreviewVideoElement(videoEl) {
     }
 }
 
-async function openSelectedVideoCapture({ captureSourceMode, videoDeviceId, audioDeviceId, qualityPreset }) {
-    if (!navigator.mediaDevices) {
-        throw new Error('Camera & screen capture requires HTTPS.');
-    }
-
-    if (studioVideoState.mediaStream) {
-        studioVideoState.mediaStream.getTracks().forEach((t) => t.stop());
-        studioVideoState.mediaStream = null;
-    }
-
-    const preset = VIDEO_QUALITY_PRESETS[qualityPreset] || VIDEO_QUALITY_PRESETS.compact;
-    let stream = null;
-
+async function openVideoTrackOnly({ captureSourceMode, videoDeviceId, preset }) {
     if (captureSourceMode === 'screen') {
         if (!navigator.mediaDevices.getDisplayMedia) {
             throw new Error('Screen / window capture is not supported in this browser.');
         }
-        const screenStream = await navigator.mediaDevices.getDisplayMedia({
+        return navigator.mediaDevices.getDisplayMedia({
             video: {
                 width: { ideal: preset.width },
                 height: { ideal: preset.height },
@@ -190,62 +197,144 @@ async function openSelectedVideoCapture({ captureSourceMode, videoDeviceId, audi
             },
             audio: true
         });
+    }
 
-        const tracks = [...screenStream.getVideoTracks()];
-        if (screenStream.getAudioTracks().length > 0) {
-            tracks.push(...screenStream.getAudioTracks());
-        } else if (navigator.mediaDevices.getUserMedia) {
-            // Mix selected mic/mixer audio when screen capture didn't include system audio
-            try {
-                const audioCons = {
-                    echoCancellation: false,
-                    noiseSuppression: false,
-                    autoGainControl: false
-                };
-                if (audioDeviceId && audioDeviceId !== 'default') {
-                    audioCons.deviceId = { exact: audioDeviceId };
-                }
-                const mic = await navigator.mediaDevices.getUserMedia({ audio: audioCons, video: false });
-                tracks.push(...mic.getAudioTracks());
-            } catch (_) {}
-        }
-        stream = new MediaStream(tracks);
-    } else {
-        const vidCons = {
-            width: { ideal: preset.width },
-            height: { ideal: preset.height },
-            frameRate: { ideal: preset.frameRate }
-        };
-        if (videoDeviceId && videoDeviceId !== 'default') {
-            vidCons.deviceId = { exact: videoDeviceId };
-        }
-        const audCons = {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false
-        };
-        if (audioDeviceId && audioDeviceId !== 'default') {
-            audCons.deviceId = { exact: audioDeviceId };
-        }
+    const explicitSelected = Boolean(videoDeviceId && videoDeviceId !== 'default');
+    const selectedLabel = studioVideoState.videoInputs.find((d) => d.deviceId === videoDeviceId)?.label || 'Selected Camera / vMix';
 
+    if (explicitSelected) {
+        // Attempt 1: selected camera with ideal low-latency preset hints
         try {
-            stream = await navigator.mediaDevices.getUserMedia({ video: vidCons, audio: audCons });
-        } catch (_) {
-            // Fallback gracefully without strict deviceId constraints
-            delete vidCons.deviceId;
+            return await navigator.mediaDevices.getUserMedia({
+                video: {
+                    deviceId: { exact: videoDeviceId },
+                    width: { ideal: preset.width },
+                    height: { ideal: preset.height },
+                    frameRate: { ideal: preset.frameRate }
+                },
+                audio: false
+            });
+        } catch (firstErr) {
+            // Attempt 2: Virtual cameras (vMix Video, OBS Virtual Camera, USB HDMI capture) frequently lock native fps/res
+            // Retry SAME exact deviceId WITHOUT width/height/frameRate constraints — NEVER silently swap to laptop webcam!
             try {
-                delete audCons.deviceId;
-                stream = await navigator.mediaDevices.getUserMedia({ video: vidCons, audio: audCons });
-            } catch (_) {
-                stream = await navigator.mediaDevices.getUserMedia({ video: vidCons, audio: false });
+                return await navigator.mediaDevices.getUserMedia({
+                    video: { deviceId: { exact: videoDeviceId } },
+                    audio: false
+                });
+            } catch (secondErr) {
+                throw new Error(`Could not open "${selectedLabel}" (${secondErr?.name || firstErr?.name || 'Error'}). If using vMix, confirm "External" is enabled in vMix and not locked by another app.`);
             }
         }
     }
 
+    try {
+        return await navigator.mediaDevices.getUserMedia({
+            video: {
+                width: { ideal: preset.width },
+                height: { ideal: preset.height },
+                frameRate: { ideal: preset.frameRate }
+            },
+            audio: false
+        });
+    } catch (_) {
+        return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    }
+}
+
+async function openAudioTrackForVideo({ screenStream, audioDeviceId, audioProfile }) {
+    // If Screen Share already includes system audio, process it via Broadcast DSP
+    if (screenStream && screenStream.getAudioTracks().length > 0) {
+        return screenStream;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) return null;
+
+    const isVoice = audioProfile === 'voice';
+    const baseConstraints = {
+        echoCancellation: isVoice,
+        noiseSuppression: isVoice,
+        autoGainControl: false,
+        channelCount: { ideal: 2 },
+        sampleRate: { ideal: 44100 }
+    };
+
+    if (audioDeviceId && audioDeviceId !== 'default') {
+        try {
+            return await navigator.mediaDevices.getUserMedia({
+                audio: { ...baseConstraints, deviceId: { exact: audioDeviceId } },
+                video: false
+            });
+        } catch (_) {
+            try {
+                return await navigator.mediaDevices.getUserMedia({
+                    audio: { deviceId: { exact: audioDeviceId } },
+                    video: false
+                });
+            } catch (_) {
+                // Fall back to default mic only for audio so vMix video is never blocked
+            }
+        }
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: baseConstraints, video: false }).catch(() => null);
+}
+
+let activeCaptureSignature = '';
+let deviceWatcherAttached = false;
+
+export function attachVideoDeviceWatcher(onChanged) {
+    if (deviceWatcherAttached || !navigator.mediaDevices?.addEventListener) return;
+    deviceWatcherAttached = true;
+    navigator.mediaDevices.addEventListener('devicechange', async () => {
+        const res = await refreshVideoInputDevices(false).catch(() => null);
+        if (res && typeof onChanged === 'function') onChanged(res);
+    });
+}
+
+async function openSelectedVideoCapture({ captureSourceMode, videoDeviceId, audioDeviceId, qualityPreset }) {
+    if (!navigator.mediaDevices) {
+        throw new Error('Camera & screen capture requires HTTPS.');
+    }
+
+    const reqSig = `${captureSourceMode || ''}|${videoDeviceId || ''}|${audioDeviceId || ''}|${qualityPreset || ''}`;
+    const existingVid = studioVideoState.mediaStream?.getVideoTracks?.()[0];
+    if (studioVideoState.previewActive && activeCaptureSignature === reqSig && existingVid && existingVid.readyState === 'live') {
+        return studioVideoState.mediaStream;
+    }
+
+    const hadPriorStream = Boolean(studioVideoState.rawVideoStream || studioVideoState.mediaStream);
+    // Release prior camera handles BEFORE opening vMix/USB devices (avoids DirectShow NotReadableError)
+    releaseActiveCaptureStreams();
+    activeCaptureSignature = '';
+    if (hadPriorStream) {
+        await new Promise((r) => setTimeout(r, 120));
+    }
+
+    const preset = VIDEO_QUALITY_PRESETS[qualityPreset] || VIDEO_QUALITY_PRESETS.compact;
+    const rawVideoStream = await openVideoTrackOnly({ captureSourceMode, videoDeviceId, preset });
+    const rawAudioStream = await openAudioTrackForVideo({
+        screenStream: captureSourceMode === 'screen' ? rawVideoStream : null,
+        audioDeviceId,
+        audioProfile: studioAudioState.audioProfile || 'music'
+    });
+
+    let finalAudioTracks = [];
+    if (rawAudioStream && rawAudioStream.getAudioTracks().length > 0) {
+        const dspOut = await connectExternalAudioStreamToDsp(rawAudioStream);
+        finalAudioTracks = dspOut.processedTracks || rawAudioStream.getAudioTracks();
+    }
+
+    const composed = new MediaStream([
+        ...rawVideoStream.getVideoTracks(),
+        ...finalAudioTracks
+    ]);
+
     await refreshVideoInputDevices(false).catch(() => {});
-    studioVideoState.mediaStream = stream;
+    studioVideoState.rawVideoStream = rawVideoStream;
+    studioVideoState.rawAudioStream = rawAudioStream !== rawVideoStream ? rawAudioStream : null;
+    studioVideoState.mediaStream = composed;
     studioVideoState.previewActive = true;
-    return stream;
+    activeCaptureSignature = reqSig;
+    return composed;
 }
 
 export async function startVideoPreviewTest({ captureSourceMode, videoDeviceId, audioDeviceId, qualityPreset }, previewEl, onUiSync) {
@@ -562,10 +651,7 @@ export function stopBrowserVideoBroadcast(onUiSync, { keepPreview = false } = {}
     }
 
     if (!keepPreview) {
-        if (studioVideoState.mediaStream) {
-            studioVideoState.mediaStream.getTracks().forEach((t) => t.stop());
-            studioVideoState.mediaStream = null;
-        }
+        releaseActiveCaptureStreams();
         studioVideoState.previewActive = false;
         studioVideoState.broadcastStatusText = 'Video Studio Idle';
     } else {

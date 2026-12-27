@@ -97,8 +97,8 @@ export class Fmp4VideoFramer {
     getJoinSnapshot() {
         if (!this.initSegment) return [];
         const list = [this.initSegment];
-        // Replay up to last 2 atomic [moof+mdat] fragments (~1.5-2.5s) for rapid keyframe lock
-        const recent = this.fragments.slice(-2);
+        // Replay only the single most recent complete [moof+mdat] fragment for ultra-low ~0.5-1s join latency
+        const recent = this.fragments.slice(-1);
         for (const f of recent) list.push(f.bytes);
         return list;
     }

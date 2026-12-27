@@ -25,6 +25,7 @@ import org.dclmosun2.app.data.DoctrineItem
 import org.dclmosun2.app.data.DoctrineRef
 import org.dclmosun2.app.data.HymnItem
 import org.dclmosun2.app.data.LiveAudioSettings
+import org.dclmosun2.app.data.LiveChatConfig
 import org.dclmosun2.app.data.LiveVideoSettings
 import org.dclmosun2.app.data.LocalPrefsStore
 import org.dclmosun2.app.data.OfflineRepositories
@@ -81,6 +82,7 @@ data class DclmUiState(
     val bibleFontSizeSp: Int = 17,
     val liveAudio: LiveAudioSettings = LiveAudioSettings(),
     val liveVideo: LiveVideoSettings = LiveVideoSettings(),
+    val liveChatConfig: LiveChatConfig = LiveChatConfig(),
     val liveChat: List<ChatMessage> = emptyList(),
     val liveReactions: List<FloatingReaction> = emptyList(),
     val radioListenerCount: Int = 1,
@@ -171,6 +173,7 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
             val banners = supabaseRepo.fetchBanners()
             val liveAudio = supabaseRepo.fetchLiveAudioSettings(forceFull = true)
             val liveVideo = supabaseRepo.fetchLiveVideoSettings()
+            val liveChatConfig = supabaseRepo.fetchLiveChatConfig()
             val tracks = supabaseRepo.fetchRadioTracksMetadata()
             val videos = supabaseRepo.fetchVideoTracks()
             val outlines = supabaseRepo.fetchOutlines()
@@ -192,6 +195,7 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
                     outlines = outlines,
                     liveAudio = liveAudio ?: state.liveAudio,
                     liveVideo = liveVideo ?: state.liveVideo,
+                    liveChatConfig = liveChatConfig ?: state.liveChatConfig,
                     departments = depts,
                     cellLocations = cells,
                     isLoadingHome = false
@@ -240,6 +244,9 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
                     is RealtimeEvent.LiveVideoUpdated -> {
                         _uiState.update { it.copy(liveVideo = ev.settings) }
                     }
+                    is RealtimeEvent.LiveChatConfigUpdated -> {
+                        _uiState.update { it.copy(liveChatConfig = ev.config) }
+                    }
                     is RealtimeEvent.RefreshBanners -> {
                         val banners = supabaseRepo.fetchBanners()
                         _uiState.update { it.copy(banners = banners) }
@@ -261,6 +268,15 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { state ->
                             val exists = state.liveChat.any { it.id == ev.msg.id }
                             if (exists) state else state.copy(liveChat = (state.liveChat + ev.msg).takeLast(120))
+                        }
+                    }
+                    is RealtimeEvent.LiveChatDeleted -> {
+                        if (ev.messageId.isBlank()) {
+                            loadWatchLiveChat()
+                        } else {
+                            _uiState.update { state ->
+                                state.copy(liveChat = state.liveChat.filterNot { it.id == ev.messageId })
+                            }
                         }
                     }
                     is RealtimeEvent.LiveReactionInserted -> {
@@ -415,7 +431,13 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadWatchLiveChat() {
         viewModelScope.launch {
             val msgs = supabaseRepo.fetchLiveChatMessages()
-            _uiState.update { it.copy(liveChat = msgs) }
+            val cfg = supabaseRepo.fetchLiveChatConfig()
+            _uiState.update {
+                it.copy(
+                    liveChat = msgs,
+                    liveChatConfig = cfg ?: it.liveChatConfig
+                )
+            }
         }
     }
 
@@ -424,6 +446,10 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendLiveChatMessage(text: String) {
+        if (_uiState.value.liveChatConfig.locked) {
+            showToast(_uiState.value.liveChatConfig.lockedMessage)
+            return
+        }
         val profile = _uiState.value.profile
         if (!profile.isLoggedIn) {
             openAuthSheet(isSignup = false)

@@ -40,6 +40,7 @@ import {
     deriveVideoRelayUrls,
     getSupportedVideoMimeType,
     refreshVideoInputDevices,
+    attachVideoDeviceWatcher,
     attachPreviewVideoElement,
     startVideoPreviewTest,
     startBrowserVideoBroadcast,
@@ -74,6 +75,7 @@ let videoTickTimer = null;
 const consoleState = {
     liveVideo: null,
     liveAudio: null,
+    liveChatConfig: { locked: false, lockedMessage: 'Live comments are currently locked by Admin.' },
     studioStaging: null,
     studioTelemetry: null,
     cloudRelayConfig: null,
@@ -348,6 +350,7 @@ async function refreshConsoleOverviewData() {
     const [
         videoRes,
         audioRes,
+        chatConfigRes,
         stagingRes,
         telemetryRes,
         relayConfigRes,
@@ -362,6 +365,7 @@ async function refreshConsoleOverviewData() {
     ] = await Promise.all([
         supabase.from('app_settings').select('*').eq('key', 'live_video').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'live_audio').maybeSingle(),
+        supabase.from('app_settings').select('*').eq('key', 'live_chat_config').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'studio_staging').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'studio_telemetry').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'cloud_relay_config').maybeSingle(),
@@ -377,6 +381,12 @@ async function refreshConsoleOverviewData() {
 
     if (videoRes.data?.value) consoleState.liveVideo = videoRes.data.value;
     if (audioRes.data?.value) consoleState.liveAudio = audioRes.data.value;
+    if (chatConfigRes.data?.value) {
+        consoleState.liveChatConfig = {
+            locked: Boolean(chatConfigRes.data.value.locked),
+            lockedMessage: chatConfigRes.data.value.lockedMessage || 'Live comments are currently locked by Admin.'
+        };
+    }
     if (stagingRes.data?.value) consoleState.studioStaging = stagingRes.data.value;
     if (telemetryRes.data?.value) consoleState.studioTelemetry = telemetryRes.data.value;
     if (relayConfigRes.data?.value) {
@@ -418,6 +428,12 @@ function initAdminRealtimeSync() {
                 consoleState.liveVideo = payload.new.value;
             } else if (payload.new?.key === 'live_audio') {
                 consoleState.liveAudio = payload.new.value;
+            } else if (payload.new?.key === 'live_chat_config') {
+                consoleState.liveChatConfig = {
+                    locked: Boolean(payload.new.value?.locked),
+                    lockedMessage: payload.new.value?.lockedMessage || 'Live comments are currently locked by Admin.'
+                };
+                syncLiveChatLockButtonsUi();
             } else if (payload.new?.key === 'studio_staging') {
                 consoleState.studioStaging = payload.new.value;
             } else if (payload.new?.key === 'studio_telemetry') {
@@ -430,6 +446,9 @@ function initAdminRealtimeSync() {
                 }
             }
             updateTopbarStatus();
+            if (changedKey === 'live_chat_config') {
+                return;
+            }
             if (changedKey === 'studio_telemetry' || changedKey === 'cloud_relay_config') {
                 if (currentTask === 'audio') {
                     updateAudioStudioTelemetryUi();
@@ -464,6 +483,7 @@ function initAdminRealtimeSync() {
                     'video-studio-announcement',
                     'video-studio-input-select',
                     'video-studio-audio-select',
+                    'video-studio-audio-profile',
                     'video-studio-quality',
                     'canvas-video-url',
                     'canvas-video-title',
@@ -479,6 +499,14 @@ function initAdminRealtimeSync() {
         .subscribe();
 
     supabase.channel('admin_console_tables_watch')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'live_chat_messages' }, async () => {
+            if (!currentAdmin) return;
+            if (currentTask === 'chat') {
+                loadChatMessagesList('admin-chat-moderation-list');
+            } else if (currentTask === 'video') {
+                loadChatMessagesList('video-inline-chat-list', 20);
+            }
+        })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'workforce_applications' }, async () => {
             if (!currentAdmin) return;
             await refreshConsoleOverviewData();
@@ -603,6 +631,10 @@ function stopVideoStudioUiLoops() {
     if (videoTickTimer) {
         clearInterval(videoTickTimer);
         videoTickTimer = null;
+    }
+    if (studioFftRafId) {
+        cancelAnimationFrame(studioFftRafId);
+        studioFftRafId = null;
     }
 }
 
@@ -1442,11 +1474,15 @@ function updateVideoStudioTelemetryUi() {
     setTxt('video-metric-quality-sub', health.hlsReady ? 'iOS/Safari fMP4 HLS + WS active' : 'Zero-transcode Cloud Relay');
 
     const badge = document.getElementById('video-preview-badge');
+    const activeVidTrack = studioVideoState.mediaStream?.getVideoTracks?.()[0];
+    const vidSettings = activeVidTrack?.getSettings?.() || {};
+    const resTag = vidSettings.width && vidSettings.height ? ` \u2022 ${vidSettings.width}x${vidSettings.height}` : '';
+    const activeSrcLabel = activeVidTrack?.label ? `${activeVidTrack.label}${resTag}` : '';
     if (badge) {
         badge.className = `video-preview-badge ${studioVideoState.broadcastActive ? 'live' : ''}`;
         badge.textContent = studioVideoState.broadcastActive
-            ? 'LIVE ON AIR'
-            : (studioVideoState.previewActive ? 'CAMERA PREVIEW' : 'STANDBY');
+            ? `LIVE ON AIR${resTag}`
+            : (studioVideoState.previewActive ? `PREVIEW: ${activeSrcLabel || 'CAMERA READY'}` : 'STANDBY');
     }
     const emptyEl = document.getElementById('video-preview-empty');
     if (emptyEl) {
@@ -1456,6 +1492,11 @@ function updateVideoStudioTelemetryUi() {
     if (errEl) {
         errEl.textContent = studioVideoState.broadcastError || '';
         errEl.style.display = studioVideoState.broadcastError ? 'block' : 'none';
+    }
+    const dspPill = document.getElementById('studio-monitor-pill');
+    if (dspPill) {
+        dspPill.className = `status-chip ${studioAudioState.videoAudioActive ? 'mint' : ''}`;
+        dspPill.textContent = studioAudioState.videoAudioActive ? studioVideoState.broadcastStatusText : 'Video Audio Standby';
     }
 }
 
@@ -1470,6 +1511,75 @@ function startVideoStudioUiLoops() {
     runPoll();
     videoTelemetryPollTimer = setInterval(runPoll, 2500);
     videoTickTimer = setInterval(updateVideoStudioTelemetryUi, 1000);
+    startSharedSpectrumLoop('video');
+}
+
+function syncLiveChatLockButtonsUi() {
+    const locked = Boolean(consoleState.liveChatConfig?.locked);
+    document.querySelectorAll('.chat-lock-status-pill').forEach((el) => {
+        el.className = `status-chip chat-lock-status-pill ${locked ? 'red' : 'mint'}`;
+        el.textContent = locked ? 'COMMENTS LOCKED' : 'COMMENTS OPEN';
+    });
+    document.querySelectorAll('.chat-lock-toggle-btn').forEach((btn) => {
+        btn.className = `${locked ? 'btn-pill-teal' : 'btn-pill-outline'} chat-lock-toggle-btn`;
+        btn.innerHTML = locked
+            ? '<i class="fa-solid fa-unlock"></i> Unlock Live Comments'
+            : '<i class="fa-solid fa-lock"></i> Lock Live Comments';
+    });
+}
+
+async function toggleLiveChatLock(nextLocked) {
+    const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
+    const payload = {
+        locked: Boolean(nextLocked),
+        lockedMessage: 'Live comments are currently locked by Admin.',
+        updatedBy: adminName,
+        updatedAt: new Date().toISOString()
+    };
+    const { error } = await supabase.from('app_settings').upsert({
+        key: 'live_chat_config',
+        value: payload,
+        last_updated: new Date().toISOString(),
+        updated_by: adminName
+    });
+    if (error) {
+        alert('Could not update comment lock setting: ' + error.message);
+        return;
+    }
+    consoleState.liveChatConfig = payload;
+    syncLiveChatLockButtonsUi();
+}
+
+function buildInlineChatModerationCardHtml() {
+    const locked = Boolean(consoleState.liveChatConfig?.locked);
+    return `
+        <div class="hq-card" style="margin-top:16px;">
+            <div class="card-head" style="margin-bottom:10px; flex-wrap:wrap; gap:10px;">
+                <div>
+                    <div class="card-title"><i class="fa-solid fa-comments" style="color:var(--teal-primary);"></i> Live Fellowship Comments &amp; Lock Controls</div>
+                    <div class="card-subtitle">Delete spam comments live or lock the comment section across Watch Live (Web &amp; Android App).</div>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <span class="status-chip chat-lock-status-pill ${locked ? 'red' : 'mint'}">${locked ? 'COMMENTS LOCKED' : 'COMMENTS OPEN'}</span>
+                    <button type="button" class="${locked ? 'btn-pill-teal' : 'btn-pill-outline'} chat-lock-toggle-btn">
+                        <i class="fa-solid ${locked ? 'fa-unlock' : 'fa-lock'}"></i> ${locked ? 'Unlock Live Comments' : 'Lock Live Comments'}
+                    </button>
+                    <button type="button" id="video-chat-purge-btn" class="btn-pill-danger">
+                        <i class="fa-solid fa-trash-can"></i> Purge All
+                    </button>
+                </div>
+            </div>
+            <div id="video-inline-chat-list" class="hq-list" style="max-height:290px; overflow-y:auto;">Loading live comments...</div>
+        </div>
+    `;
+}
+
+function bindInlineChatModerationCard(container) {
+    container?.querySelectorAll('.chat-lock-toggle-btn').forEach((btn) => {
+        btn.addEventListener('click', () => toggleLiveChatLock(!Boolean(consoleState.liveChatConfig?.locked)));
+    });
+    document.getElementById('video-chat-purge-btn')?.addEventListener('click', clearAllChatMessages);
+    loadChatMessagesList('video-inline-chat-list', 20);
 }
 
 async function publishLiveVideoRecord({ videoUrl, wsVideoUrl = '', hlsVideoUrl = '', mimeType = '', title = '', announcement = '', sourceMode = 'external' }) {
@@ -1637,11 +1747,19 @@ function renderVideoWorkspace(canvas) {
                                 </select>
                             </div>
                             <div>
-                                <label class="hq-label" for="video-studio-quality">Video Quality &amp; Data Saver</label>
-                                <select id="video-studio-quality" class="hq-input">
-                                    ${Object.entries(VIDEO_QUALITY_PRESETS).map(([key, cfg]) => `<option value="${key}" ${selectedPresetKey === key ? 'selected' : ''}>${escapeHtml(cfg.label)}</option>`).join('')}
+                                <label class="hq-label" for="video-studio-audio-profile">Sound Source Profile</label>
+                                <select id="video-studio-audio-profile" class="hq-input">
+                                    <option value="music" ${studioAudioState.audioProfile === 'music' ? 'selected' : ''}>Mixer / Choir / vMix Line-In (Clean Unfiltered)</option>
+                                    <option value="voice" ${studioAudioState.audioProfile === 'voice' ? 'selected' : ''}>Spoken Mic Only (Echo &amp; Noise Filter)</option>
                                 </select>
                             </div>
+                        </div>
+
+                        <div>
+                            <label class="hq-label" for="video-studio-quality">Video Quality &amp; Data Saver</label>
+                            <select id="video-studio-quality" class="hq-input">
+                                ${Object.entries(VIDEO_QUALITY_PRESETS).map(([key, cfg]) => `<option value="${key}" ${selectedPresetKey === key ? 'selected' : ''}>${escapeHtml(cfg.label)}</option>`).join('')}
+                            </select>
                         </div>
 
                         <div>
@@ -1677,6 +1795,8 @@ function renderVideoWorkspace(canvas) {
                     </div>
                 </div>
             </div>
+
+            ${buildAudioStudioMixerHtml({ mode: 'video' })}
         ` : `
             <div class="hq-card">
                 <div class="video-bandwidth-note" style="margin-bottom:14px;">
@@ -1711,6 +1831,8 @@ function renderVideoWorkspace(canvas) {
                 </form>
             </div>
         `}
+
+        ${buildInlineChatModerationCardHtml()}
     `;
 
     bindBackToDashButtons(canvas);
@@ -1729,42 +1851,75 @@ function renderVideoWorkspace(canvas) {
     if (activeMode === 'browser') {
         const previewEl = document.getElementById('video-studio-preview');
         attachPreviewVideoElement(previewEl);
+        bindBroadcastDspControls();
 
-        if (studioVideoState.videoInputs.length === 0) {
-            refreshVideoInputDevices(false).then(({ videoInputs, audioInputs }) => {
-                const vidSel = document.getElementById('video-studio-input-select');
-                const audSel = document.getElementById('video-studio-audio-select');
-                if (vidSel && videoInputs.length > 0) {
-                    vidSel.innerHTML = buildDeviceOptions(videoInputs, studioVideoState.selectedVideoDeviceId, 'Default Camera');
-                }
-                if (audSel && audioInputs.length > 0) {
-                    audSel.innerHTML = buildDeviceOptions(audioInputs, studioVideoState.selectedAudioDeviceId, 'Default Microphone');
-                }
-            }).catch(() => {});
-        }
+        const syncDeviceDropdowns = ({ videoInputs, audioInputs }) => {
+            const vidSel = document.getElementById('video-studio-input-select');
+            const audSel = document.getElementById('video-studio-audio-select');
+            if (vidSel && videoInputs) {
+                vidSel.innerHTML = buildDeviceOptions(videoInputs, studioVideoState.selectedVideoDeviceId, 'No Camera Found (Click Detect)');
+            }
+            if (audSel && audioInputs) {
+                audSel.innerHTML = buildDeviceOptions(audioInputs, studioVideoState.selectedAudioDeviceId, 'Default Microphone / Line-In');
+            }
+        };
+
+        attachVideoDeviceWatcher((res) => {
+            if (currentTask === 'video' && studioVideoState.studioMode === 'browser') {
+                syncDeviceDropdowns(res);
+            }
+        });
+
+        refreshVideoInputDevices(false).then((res) => {
+            if (res.videoInputs.length > 0 || res.audioInputs.length > 0) {
+                syncDeviceDropdowns(res);
+            }
+        }).catch(() => {});
+
+        const runHotPreview = async (forceRefresh = false) => {
+            if (studioVideoState.broadcastActive) return;
+            if (!forceRefresh && !studioVideoState.previewActive) return;
+            const ok = await startVideoPreviewTest({
+                captureSourceMode: studioVideoState.captureSourceMode,
+                videoDeviceId: document.getElementById('video-studio-input-select')?.value,
+                audioDeviceId: document.getElementById('video-studio-audio-select')?.value,
+                qualityPreset: document.getElementById('video-studio-quality')?.value
+            }, document.getElementById('video-studio-preview'), updateVideoStudioTelemetryUi);
+            if (ok) {
+                const stopBtn = document.getElementById('video-studio-stop-btn');
+                if (stopBtn) stopBtn.disabled = false;
+                updateVideoStudioTelemetryUi();
+            }
+        };
 
         const setSourceMode = async (mode) => {
             studioVideoState.captureSourceMode = mode;
             document.getElementById('video-studio-source-camera')?.classList.toggle('active', mode === 'camera');
             document.getElementById('video-studio-source-screen')?.classList.toggle('active', mode === 'screen');
-            if (studioVideoState.previewActive && !studioVideoState.broadcastActive) {
-                await startVideoPreviewTest({
-                    captureSourceMode: mode,
-                    videoDeviceId: document.getElementById('video-studio-input-select')?.value,
-                    audioDeviceId: document.getElementById('video-studio-audio-select')?.value,
-                    qualityPreset: document.getElementById('video-studio-quality')?.value
-                }, document.getElementById('video-studio-preview'), updateVideoStudioTelemetryUi);
-            }
+            await runHotPreview(false);
         };
 
         document.getElementById('video-studio-source-camera')?.addEventListener('click', () => setSourceMode('camera'));
         document.getElementById('video-studio-source-screen')?.addEventListener('click', () => setSourceMode('screen'));
 
-        document.getElementById('video-studio-input-select')?.addEventListener('change', (e) => {
+        document.getElementById('video-studio-input-select')?.addEventListener('change', async (e) => {
             studioVideoState.selectedVideoDeviceId = e.target.value;
+            // Switching camera (e.g. clicking vMix Video) immediately shows it in viewfinder when offline/previewing!
+            if (!studioVideoState.broadcastActive) {
+                await runHotPreview(true);
+            }
         });
-        document.getElementById('video-studio-audio-select')?.addEventListener('change', (e) => {
+        document.getElementById('video-studio-audio-select')?.addEventListener('change', async (e) => {
             studioVideoState.selectedAudioDeviceId = e.target.value;
+            if (studioVideoState.previewActive && !studioVideoState.broadcastActive) {
+                await runHotPreview(true);
+            }
+        });
+        document.getElementById('video-studio-audio-profile')?.addEventListener('change', async (e) => {
+            studioAudioState.audioProfile = e.target.value;
+            if (studioVideoState.previewActive && !studioVideoState.broadcastActive) {
+                await runHotPreview(true);
+            }
         });
         document.getElementById('video-studio-quality')?.addEventListener('change', (e) => {
             const key = e.target.value;
@@ -1788,11 +1943,8 @@ function renderVideoWorkspace(canvas) {
             const btn = e.currentTarget;
             btn.disabled = true;
             try {
-                const { videoInputs, audioInputs } = await refreshVideoInputDevices(true);
-                const vidSel = document.getElementById('video-studio-input-select');
-                const audSel = document.getElementById('video-studio-audio-select');
-                if (vidSel) vidSel.innerHTML = buildDeviceOptions(videoInputs, studioVideoState.selectedVideoDeviceId, 'No camera found');
-                if (audSel) audSel.innerHTML = buildDeviceOptions(audioInputs, studioVideoState.selectedAudioDeviceId, 'No mic found');
+                const res = await refreshVideoInputDevices(true);
+                syncDeviceDropdowns(res);
                 studioVideoState.broadcastError = '';
             } catch (err) {
                 studioVideoState.broadcastError = err?.message || 'Camera/Microphone permission denied.';
@@ -1961,6 +2113,7 @@ function renderVideoWorkspace(canvas) {
         });
     }
 
+    bindInlineChatModerationCard(canvas);
     startVideoStudioUiLoops();
 }
 
@@ -2375,7 +2528,8 @@ function drawProEqCurveCanvas() {
     });
 }
 
-function buildAudioStudioMixerHtml() {
+function buildAudioStudioMixerHtml({ mode = 'audio' } = {}) {
+    const isVideoMode = mode === 'video';
     const recSec = getActiveRecordingElapsedSec();
     const isRec = studioAudioState.recStatus === 'recording';
     const isPaused = studioAudioState.recStatus === 'paused';
@@ -2383,40 +2537,49 @@ function buildAudioStudioMixerHtml() {
     const panText = studioAudioState.pan === 0
         ? 'Center'
         : (studioAudioState.pan < 0 ? `L ${Math.round(Math.abs(studioAudioState.pan) * 100)}%` : `R ${Math.round(studioAudioState.pan * 100)}%`);
-    const inCapture = studioAudioState.broadcastActive || studioAudioState.inputPreviewActive;
+    const inCapture = isVideoMode
+        ? (studioAudioState.videoAudioActive || studioVideoState.previewActive || studioVideoState.broadcastActive)
+        : (studioAudioState.broadcastActive || studioAudioState.inputPreviewActive);
     const eqOn = studioAudioState.eqEnabled !== false;
     const activeRecProfile = RECORDING_PROFILES[studioAudioState.recProfile] || RECORDING_PROFILES.compact;
+    const statusText = isVideoMode
+        ? (studioAudioState.videoAudioActive ? studioVideoState.broadcastStatusText : 'Video Audio Standby')
+        : (inCapture ? studioAudioState.broadcastStatusText : studioAudioState.monitorStatusText);
 
     return `
-        <div class="hq-card studio-console-card">
+        <div class="hq-card studio-console-card" style="${isVideoMode ? 'margin-top:16px;' : ''}">
             <div class="studio-console-head">
                 <div>
-                    <h3 class="card-title"><i class="fa-solid fa-sliders" style="color:var(--teal-primary);"></i> Broadcast Audio Console &amp; Studio Mixer</h3>
+                    <h3 class="card-title"><i class="fa-solid fa-sliders" style="color:var(--teal-primary);"></i> ${isVideoMode ? 'Video Studio Standard Audio Console &amp; Equalizer' : 'Broadcast Audio Console &amp; Studio Mixer'}</h3>
                     <p id="studio-dsp-scope-desc" class="card-subtitle">
-                        ${inCapture
-                            ? 'MASTER MODE: Volume, Mute, 10-Band Pro Equalizer &amp; Sound Settings apply directly to all listeners and recordings.'
-                            : 'MONITOR MODE: Adjust local monitor, 10-Band Pro EQ &amp; compact recorder (or use Browser Studio above so EQ applies to listeners).'}
+                        ${isVideoMode
+                            ? 'MASTER VIDEO AUDIO: Master Volume, Mute, 10-Band ISO Equalizer, Preamp, Peak Limiter &amp; High-Pass Filter apply directly to your live video stream audio.'
+                            : (inCapture
+                                ? 'MASTER MODE: Volume, Mute, 10-Band Pro Equalizer &amp; Sound Settings apply directly to all listeners and recordings.'
+                                : 'MONITOR MODE: Adjust local monitor, 10-Band Pro EQ &amp; compact recorder (or use Browser Studio above so EQ applies to listeners).')}
                     </p>
                 </div>
                 <div class="studio-console-status-pills">
                     <span id="studio-master-scope-pill" class="studio-master-pill ${inCapture ? 'live-dsp' : ''}">
-                        ${inCapture ? 'LIVE ON ALL LISTENERS' : 'LOCAL MONITOR ONLY'}
+                        ${inCapture ? (isVideoMode ? 'LIVE ON VIDEO AUDIO' : 'LIVE ON ALL LISTENERS') : (isVideoMode ? 'READY FOR PREVIEW / LIVE' : 'LOCAL MONITOR ONLY')}
                     </span>
-                    <span id="studio-monitor-pill" class="status-chip ${studioAudioState.monitorActive || inCapture ? 'mint' : ''}">
-                        ${escapeHtml(inCapture ? studioAudioState.broadcastStatusText : studioAudioState.monitorStatusText)}
+                    <span id="studio-monitor-pill" class="status-chip ${(isVideoMode ? studioAudioState.videoAudioActive : (studioAudioState.monitorActive || inCapture)) ? 'mint' : ''}">
+                        ${escapeHtml(statusText)}
                     </span>
-                    <span id="studio-rec-pill" class="studio-rec-badge ${isRec ? 'is-recording' : (isPaused ? 'is-paused' : '')}" style="${isRec || isPaused ? '' : 'display:none;'}">
-                        <i class="fa-solid fa-circle"></i>
-                        <span id="studio-rec-timer">${formatDurationHms(recSec)}</span>
-                        <span id="studio-rec-bytes" style="opacity:0.85;">(${formatBytesCompact(studioAudioState.recBytes)})</span>
-                    </span>
+                    ${!isVideoMode ? `
+                        <span id="studio-rec-pill" class="studio-rec-badge ${isRec ? 'is-recording' : (isPaused ? 'is-paused' : '')}" style="${isRec || isPaused ? '' : 'display:none;'}">
+                            <i class="fa-solid fa-circle"></i>
+                            <span id="studio-rec-timer">${formatDurationHms(recSec)}</span>
+                            <span id="studio-rec-bytes" style="opacity:0.85;">(${formatBytesCompact(studioAudioState.recBytes)})</span>
+                        </span>
+                    ` : ''}
                 </div>
             </div>
 
             <div class="studio-fft-wrap">
                 <canvas id="studio-fft-canvas" height="68"></canvas>
                 <div id="studio-fft-caption" class="studio-fft-caption">
-                    ${inCapture || studioAudioState.monitorActive ? 'Live Master Spectrum (Post-EQ, Limiter & Broadcast Volume)' : 'Select Input above, click "Test Input", or click "Start Monitor" to view live audio spectrum'}
+                    ${inCapture || studioAudioState.monitorActive ? 'Live Master Spectrum (Post-EQ, Limiter & Broadcast Volume)' : (isVideoMode ? 'Click "Preview Camera / Screen" or "Go Live Video" to view live video audio spectrum' : 'Select Input above, click "Test Input", or click "Start Monitor" to view live audio spectrum')}
                 </div>
             </div>
 
@@ -2474,13 +2637,13 @@ function buildAudioStudioMixerHtml() {
                     </div>
                 </div>
 
-                <!-- Rack 2 Left: Master Output + Headphone Monitor + Sub-10MB/hr Compact Recorder -->
+                <!-- Rack 2 Left: Master Output + Headphone Monitor ${!isVideoMode ? '+ Compact Recorder' : ''} -->
                 <div class="studio-panel">
-                    <div class="studio-panel-title"><i class="fa-solid fa-volume-high"></i> Master Output &amp; Compact Recorder</div>
+                    <div class="studio-panel-title"><i class="fa-solid fa-volume-high"></i> Master Output &amp; Monitoring</div>
 
                     <div class="studio-slider-row">
                         <div class="studio-slider-label">
-                            <span>Master Broadcast Volume (All Listeners)</span>
+                            <span>${isVideoMode ? 'Master Broadcast Audio Gain' : 'Master Broadcast Volume (All Listeners)'}</span>
                             <strong id="studio-master-vol-readout">${studioAudioState.masterMuted ? 'MUTED' : `${Math.round(studioAudioState.masterVolume * 100)}%`}</strong>
                         </div>
                         <input type="range" id="studio-master-vol-slider" min="0" max="150" value="${Math.round(studioAudioState.masterVolume * 100)}" class="studio-range">
@@ -2489,14 +2652,14 @@ function buildAudioStudioMixerHtml() {
                     <div class="studio-btn-row">
                         <button type="button" id="studio-master-mute-btn" class="${studioAudioState.masterMuted ? 'btn-pill-danger' : 'btn-pill-outline'}">
                             <i class="fa-solid ${studioAudioState.masterMuted ? 'fa-microphone-slash' : 'fa-microphone'}"></i>
-                            ${studioAudioState.masterMuted ? 'Unmute Listeners' : 'Mute Broadcast'}
+                            ${studioAudioState.masterMuted ? 'Unmute Viewers' : 'Mute Broadcast Audio'}
                         </button>
                     </div>
 
                     <div class="studio-divider"></div>
 
                     <div class="studio-panel-subtitle"><i class="fa-solid fa-headphones"></i> Studio Monitor / EQ Preview</div>
-                    ${inCapture ? `
+                    ${(inCapture || isVideoMode) ? `
                         <label class="studio-toggle-row" style="padding:7px 10px;border-color:#5eead4;background:#f0fdfa;">
                             <div>
                                 <strong>Hear Self &amp; Live EQ (Headphones)</strong>
@@ -2525,34 +2688,36 @@ function buildAudioStudioMixerHtml() {
                         <input type="range" id="studio-vol-slider" min="0" max="100" value="${Math.round(studioAudioState.volume * 100)}" class="studio-range">
                     </div>
 
-                    <div class="studio-divider"></div>
+                    ${!isVideoMode ? `
+                        <div class="studio-divider"></div>
 
-                    <div class="studio-panel-head-row">
-                        <div class="studio-panel-subtitle"><i class="fa-solid fa-record-vinyl" style="color:#dc2626;"></i> Compact Session Recorder</div>
-                        <span id="studio-rec-est-badge" style="font-size:10.5px;font-weight:700;color:#0f766e;">~${activeRecProfile.estMbPerHr.toFixed(1)} MB / 1 hr</span>
-                    </div>
+                        <div class="studio-panel-head-row">
+                            <div class="studio-panel-subtitle"><i class="fa-solid fa-record-vinyl" style="color:#dc2626;"></i> Compact Session Recorder</div>
+                            <span id="studio-rec-est-badge" style="font-size:10.5px;font-weight:700;color:#0f766e;">~${activeRecProfile.estMbPerHr.toFixed(1)} MB / 1 hr</span>
+                        </div>
 
-                    <select id="studio-rec-profile" class="hq-input" style="height:34px;font-size:12px;">
-                        ${Object.entries(RECORDING_PROFILES).map(([key, cfg]) => `
-                            <option value="${key}" ${studioAudioState.recProfile === key ? 'selected' : ''}>${escapeHtml(cfg.label)}</option>
-                        `).join('')}
-                    </select>
+                        <select id="studio-rec-profile" class="hq-input" style="height:34px;font-size:12px;">
+                            ${Object.entries(RECORDING_PROFILES).map(([key, cfg]) => `
+                                <option value="${key}" ${studioAudioState.recProfile === key ? 'selected' : ''}>${escapeHtml(cfg.label)}</option>
+                            `).join('')}
+                        </select>
 
-                    <div class="studio-btn-row">
-                        <button type="button" id="studio-rec-start-btn" class="btn-pill-danger" ${isRec || isPaused ? 'disabled' : ''}>
-                            <i class="fa-solid fa-circle"></i> Record Broadcast
-                        </button>
-                        <button type="button" id="studio-rec-pause-btn" class="btn-pill-outline" ${!(isRec || isPaused) ? 'disabled' : ''}>
-                            <i class="fa-solid ${isPaused ? 'fa-play' : 'fa-pause'}"></i> ${isPaused ? 'Resume' : 'Pause'}
-                        </button>
-                        <button type="button" id="studio-rec-stop-btn" class="btn-pill-mint" ${!(isRec || isPaused) ? 'disabled' : ''}>
-                            <i class="fa-solid fa-square"></i> Stop &amp; Save
-                        </button>
-                    </div>
+                        <div class="studio-btn-row">
+                            <button type="button" id="studio-rec-start-btn" class="btn-pill-danger" ${isRec || isPaused ? 'disabled' : ''}>
+                                <i class="fa-solid fa-circle"></i> Record Broadcast
+                            </button>
+                            <button type="button" id="studio-rec-pause-btn" class="btn-pill-outline" ${!(isRec || isPaused) ? 'disabled' : ''}>
+                                <i class="fa-solid ${isPaused ? 'fa-play' : 'fa-pause'}"></i> ${isPaused ? 'Resume' : 'Pause'}
+                            </button>
+                            <button type="button" id="studio-rec-stop-btn" class="btn-pill-mint" ${!(isRec || isPaused) ? 'disabled' : ''}>
+                                <i class="fa-solid fa-square"></i> Stop &amp; Save
+                            </button>
+                        </div>
 
-                    <div id="studio-recordings-list" class="studio-rec-list">
-                        ${buildRecordingsListHtml()}
-                    </div>
+                        <div id="studio-recordings-list" class="studio-rec-list">
+                            ${buildRecordingsListHtml()}
+                        </div>
+                    ` : ''}
                 </div>
 
                 <!-- Rack 2 Right: Sound Settings & Mastering Processing -->
@@ -2773,21 +2938,13 @@ function syncStudioMonitorAndRecUi() {
     updateAudioStudioTelemetryUi();
 }
 
-function startAudioStudioUiLoops() {
-    stopAudioStudioUiLoops();
-
-    const runPoll = async () => {
-        if (currentTask !== 'audio') return;
-        const { streamUrl } = getCurrentStudioAudioContext();
-        await pollStudioRelayStatus(streamUrl);
-        updateAudioStudioTelemetryUi();
-    };
-    runPoll();
-    studioTelemetryPollTimer = setInterval(runPoll, 2500);
-    studioTickTimer = setInterval(updateAudioStudioTelemetryUi, 1000);
-
+function startSharedSpectrumLoop(expectedTask) {
+    if (studioFftRafId) {
+        cancelAnimationFrame(studioFftRafId);
+        studioFftRafId = null;
+    }
     const drawSpectrum = () => {
-        if (currentTask !== 'audio') {
+        if (currentTask !== expectedTask) {
             studioFftRafId = null;
             return;
         }
@@ -2800,7 +2957,11 @@ function startAudioStudioUiLoops() {
             ctx.clearRect(0, 0, width, h);
 
             const analyser = studioAudioState.analyserNode;
-            const signalLive = studioAudioState.broadcastActive || studioAudioState.inputPreviewActive || studioAudioState.monitorActive;
+            const signalLive =
+                studioAudioState.broadcastActive ||
+                studioAudioState.inputPreviewActive ||
+                studioAudioState.monitorActive ||
+                studioAudioState.videoAudioActive;
             if (signalLive && analyser && !studioAudioState.corsFallbackActive) {
                 const bins = new Uint8Array(analyser.frequencyBinCount);
                 analyser.getByteFrequencyData(bins);
@@ -2820,7 +2981,6 @@ function startAudioStudioUiLoops() {
                     ctx.fill();
                 }
             } else {
-                // Idle baseline bars
                 const barCount = 48;
                 const gap = 4;
                 const barW = Math.max(3, (width - gap * barCount) / barCount);
@@ -2833,6 +2993,21 @@ function startAudioStudioUiLoops() {
         studioFftRafId = requestAnimationFrame(drawSpectrum);
     };
     studioFftRafId = requestAnimationFrame(drawSpectrum);
+}
+
+function startAudioStudioUiLoops() {
+    stopAudioStudioUiLoops();
+
+    const runPoll = async () => {
+        if (currentTask !== 'audio') return;
+        const { streamUrl } = getCurrentStudioAudioContext();
+        await pollStudioRelayStatus(streamUrl);
+        updateAudioStudioTelemetryUi();
+    };
+    runPoll();
+    studioTelemetryPollTimer = setInterval(runPoll, 2500);
+    studioTickTimer = setInterval(updateAudioStudioTelemetryUi, 1000);
+    startSharedSpectrumLoop('audio');
 }
 
 async function saveCloudRelayUrlSetting(rawRelayUrl) {
@@ -2927,8 +3102,7 @@ async function publishLiveAudioRecord({ url, wsUrl, title, speaker, bannerUrl })
     return payload;
 }
 
-function bindAudioStudioConsole(getBannerUrl) {
-    // Master Broadcast Volume & Mute (controls listeners when Browser Studio is active)
+function bindBroadcastDspControls() {
     document.getElementById('studio-master-vol-slider')?.addEventListener('input', (ev) => {
         studioAudioState.masterVolume = Math.max(0, Math.min(1.5, Number(ev.target.value) / 100));
         if (studioAudioState.masterVolume > 0 && studioAudioState.masterMuted) {
@@ -2960,6 +3134,115 @@ function bindAudioStudioConsole(getBannerUrl) {
         studioAudioState.headphoneMonitorEnabled = Boolean(ev.target.checked);
         applySoundSettingsToGraph();
     });
+
+    document.getElementById('studio-vol-slider')?.addEventListener('input', (ev) => {
+        studioAudioState.volume = Math.max(0, Math.min(1, Number(ev.target.value) / 100));
+        if (studioAudioState.volume > 0 && studioAudioState.muted) {
+            studioAudioState.muted = false;
+        }
+        applySoundSettingsToGraph();
+        const el = document.getElementById('studio-vol-readout');
+        if (el) el.textContent = `${Math.round(studioAudioState.volume * 100)}%`;
+        const muteBtn = document.getElementById('studio-mute-monitor-btn');
+        if (muteBtn) {
+            muteBtn.innerHTML = `<i class="fa-solid ${studioAudioState.muted ? 'fa-volume-xmark' : 'fa-volume-high'}"></i> ${studioAudioState.muted ? 'Unmute' : 'Mute'}`;
+        }
+    });
+
+    const syncEqSlidersDom = () => {
+        const eqOn = studioAudioState.eqEnabled !== false;
+        const enableBtn = document.getElementById('studio-eq-enable-btn');
+        if (enableBtn) {
+            enableBtn.className = eqOn ? 'btn-pill-teal' : 'btn-pill-outline';
+            enableBtn.innerHTML = `<i class="fa-solid fa-power-off"></i> ${eqOn ? 'EQ ACTIVE (A/B)' : 'EQ BYPASSED'}`;
+        }
+        EQ_BANDS.forEach((_, idx) => {
+            const slider = document.querySelector(`.studio-eq-slider[data-eq-idx="${idx}"]`);
+            const readout = document.getElementById(`studio-eq-val-${idx}`);
+            const g = studioAudioState.eqGains[idx] || 0;
+            if (slider) slider.value = String(g);
+            if (readout) readout.textContent = `${g > 0 ? '+' : ''}${g.toFixed(1)}`;
+        });
+        document.querySelectorAll('[data-eq-preset]').forEach((chip) => {
+            chip.classList.toggle('active', eqOn && chip.dataset.eqPreset === studioAudioState.activePreset);
+        });
+        drawProEqCurveCanvas();
+    };
+
+    document.getElementById('studio-eq-enable-btn')?.addEventListener('click', () => {
+        setEqEnabled(!(studioAudioState.eqEnabled !== false));
+        syncEqSlidersDom();
+    });
+
+    document.querySelectorAll('.studio-eq-slider').forEach((slider) => {
+        slider.addEventListener('input', (ev) => {
+            const idx = Number(ev.target.dataset.eqIdx);
+            setEqBandGain(idx, Number(ev.target.value));
+            syncEqSlidersDom();
+        });
+        slider.addEventListener('dblclick', (ev) => {
+            const idx = Number(ev.target.dataset.eqIdx);
+            setEqBandGain(idx, 0);
+            syncEqSlidersDom();
+        });
+    });
+
+    document.querySelectorAll('[data-eq-preset]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+            applyEqPreset(chip.dataset.eqPreset);
+            syncEqSlidersDom();
+        });
+    });
+
+    document.getElementById('studio-eq-reset-btn')?.addEventListener('click', () => {
+        applyEqPreset('flat');
+        syncEqSlidersDom();
+    });
+
+    document.getElementById('studio-preamp-slider')?.addEventListener('input', (ev) => {
+        studioAudioState.preampGain = Math.max(0.5, Math.min(2.0, Number(ev.target.value) / 100));
+        applySoundSettingsToGraph();
+        const db = ((studioAudioState.preampGain - 1) * 12).toFixed(1);
+        const out = document.getElementById('studio-preamp-readout');
+        if (out) out.textContent = `${studioAudioState.preampGain.toFixed(2)}x (${Number(db) > 0 ? '+' : ''}${db} dB)`;
+    });
+
+    document.getElementById('studio-pan-slider')?.addEventListener('input', (ev) => {
+        studioAudioState.pan = Math.max(-1, Math.min(1, Number(ev.target.value) / 100));
+        applySoundSettingsToGraph();
+        const out = document.getElementById('studio-pan-readout');
+        if (out) {
+            out.textContent = studioAudioState.pan === 0
+                ? 'Center'
+                : (studioAudioState.pan < 0 ? `L ${Math.round(Math.abs(studioAudioState.pan) * 100)}%` : `R ${Math.round(studioAudioState.pan * 100)}%`);
+        }
+    });
+
+    document.getElementById('studio-comp-toggle')?.addEventListener('change', (ev) => {
+        studioAudioState.compressorEnabled = Boolean(ev.target.checked);
+        applySoundSettingsToGraph();
+    });
+
+    document.getElementById('studio-lowcut-toggle')?.addEventListener('change', (ev) => {
+        studioAudioState.lowCutEnabled = Boolean(ev.target.checked);
+        applySoundSettingsToGraph();
+        drawProEqCurveCanvas();
+    });
+
+    document.getElementById('studio-lowcut-freq')?.addEventListener('change', (ev) => {
+        studioAudioState.lowCutFreq = Number(ev.target.value) || 85;
+        studioAudioState.lowCutEnabled = true;
+        const chk = document.getElementById('studio-lowcut-toggle');
+        if (chk) chk.checked = true;
+        applySoundSettingsToGraph();
+        drawProEqCurveCanvas();
+    });
+
+    syncEqSlidersDom();
+}
+
+function bindAudioStudioConsole(getBannerUrl) {
+    bindBroadcastDspControls();
 
     // Save & Wake Cloud Relay URL
     document.getElementById('studio-save-relay-btn')?.addEventListener('click', async () => {
@@ -3108,20 +3391,6 @@ function bindAudioStudioConsole(getBannerUrl) {
         syncStudioMonitorAndRecUi();
     });
 
-    document.getElementById('studio-vol-slider')?.addEventListener('input', (ev) => {
-        studioAudioState.volume = Math.max(0, Math.min(1, Number(ev.target.value) / 100));
-        if (studioAudioState.volume > 0 && studioAudioState.muted) {
-            studioAudioState.muted = false;
-        }
-        applySoundSettingsToGraph();
-        const el = document.getElementById('studio-vol-readout');
-        if (el) el.textContent = `${Math.round(studioAudioState.volume * 100)}%`;
-        const muteBtn = document.getElementById('studio-mute-monitor-btn');
-        if (muteBtn) {
-            muteBtn.innerHTML = `<i class="fa-solid ${studioAudioState.muted ? 'fa-volume-xmark' : 'fa-volume-high'}"></i> ${studioAudioState.muted ? 'Unmute' : 'Mute'}`;
-        }
-    });
-
     document.getElementById('studio-rec-profile')?.addEventListener('change', (ev) => {
         const key = ev.target.value;
         if (key in RECORDING_PROFILES) {
@@ -3149,96 +3418,6 @@ function bindAudioStudioConsole(getBannerUrl) {
         btn.addEventListener('click', () => deleteStudioRecording(btn.dataset.delRec, syncStudioMonitorAndRecUi));
     });
 
-    const syncEqSlidersDom = () => {
-        const eqOn = studioAudioState.eqEnabled !== false;
-        const enableBtn = document.getElementById('studio-eq-enable-btn');
-        if (enableBtn) {
-            enableBtn.className = eqOn ? 'btn-pill-teal' : 'btn-pill-outline';
-            enableBtn.innerHTML = `<i class="fa-solid fa-power-off"></i> ${eqOn ? 'EQ ACTIVE (A/B)' : 'EQ BYPASSED'}`;
-        }
-        EQ_BANDS.forEach((_, idx) => {
-            const slider = document.querySelector(`.studio-eq-slider[data-eq-idx="${idx}"]`);
-            const readout = document.getElementById(`studio-eq-val-${idx}`);
-            const g = studioAudioState.eqGains[idx] || 0;
-            if (slider) slider.value = String(g);
-            if (readout) readout.textContent = `${g > 0 ? '+' : ''}${g.toFixed(1)}`;
-        });
-        document.querySelectorAll('[data-eq-preset]').forEach((chip) => {
-            chip.classList.toggle('active', eqOn && chip.dataset.eqPreset === studioAudioState.activePreset);
-        });
-        drawProEqCurveCanvas();
-    };
-
-    document.getElementById('studio-eq-enable-btn')?.addEventListener('click', () => {
-        setEqEnabled(!(studioAudioState.eqEnabled !== false));
-        syncEqSlidersDom();
-    });
-
-    document.querySelectorAll('.studio-eq-slider').forEach((slider) => {
-        slider.addEventListener('input', (ev) => {
-            const idx = Number(ev.target.dataset.eqIdx);
-            setEqBandGain(idx, Number(ev.target.value));
-            syncEqSlidersDom();
-        });
-        slider.addEventListener('dblclick', (ev) => {
-            const idx = Number(ev.target.dataset.eqIdx);
-            setEqBandGain(idx, 0);
-            syncEqSlidersDom();
-        });
-    });
-
-    document.querySelectorAll('[data-eq-preset]').forEach((chip) => {
-        chip.addEventListener('click', () => {
-            applyEqPreset(chip.dataset.eqPreset);
-            syncEqSlidersDom();
-        });
-    });
-
-    document.getElementById('studio-eq-reset-btn')?.addEventListener('click', () => {
-        applyEqPreset('flat');
-        syncEqSlidersDom();
-    });
-
-    document.getElementById('studio-preamp-slider')?.addEventListener('input', (ev) => {
-        studioAudioState.preampGain = Math.max(0.5, Math.min(2.0, Number(ev.target.value) / 100));
-        applySoundSettingsToGraph();
-        const db = ((studioAudioState.preampGain - 1) * 12).toFixed(1);
-        const out = document.getElementById('studio-preamp-readout');
-        if (out) out.textContent = `${studioAudioState.preampGain.toFixed(2)}x (${Number(db) > 0 ? '+' : ''}${db} dB)`;
-    });
-
-    document.getElementById('studio-pan-slider')?.addEventListener('input', (ev) => {
-        studioAudioState.pan = Math.max(-1, Math.min(1, Number(ev.target.value) / 100));
-        applySoundSettingsToGraph();
-        const out = document.getElementById('studio-pan-readout');
-        if (out) {
-            out.textContent = studioAudioState.pan === 0
-                ? 'Center'
-                : (studioAudioState.pan < 0 ? `L ${Math.round(Math.abs(studioAudioState.pan) * 100)}%` : `R ${Math.round(studioAudioState.pan * 100)}%`);
-        }
-    });
-
-    document.getElementById('studio-comp-toggle')?.addEventListener('change', (ev) => {
-        studioAudioState.compressorEnabled = Boolean(ev.target.checked);
-        applySoundSettingsToGraph();
-    });
-
-    document.getElementById('studio-lowcut-toggle')?.addEventListener('change', (ev) => {
-        studioAudioState.lowCutEnabled = Boolean(ev.target.checked);
-        applySoundSettingsToGraph();
-        drawProEqCurveCanvas();
-    });
-
-    document.getElementById('studio-lowcut-freq')?.addEventListener('change', (ev) => {
-        studioAudioState.lowCutFreq = Number(ev.target.value) || 85;
-        studioAudioState.lowCutEnabled = true;
-        const chk = document.getElementById('studio-lowcut-toggle');
-        if (chk) chk.checked = true;
-        applySoundSettingsToGraph();
-        drawProEqCurveCanvas();
-    });
-
-    syncEqSlidersDom();
     refreshAudioInputDevices(false).then((inputs) => populateInputsSelect(inputs)).catch(() => {});
 }
 
@@ -3558,11 +3737,18 @@ async function setAudioStreamOffline(options = {}) {
 
 // ── 4. Chat Moderation Workspace ──
 async function renderChatWorkspace(canvas) {
+    const locked = Boolean(consoleState.liveChatConfig?.locked);
     canvas.innerHTML = `
         ${renderSubHeader(
             'Moderate Live Chat',
-            'Delete individual messages or purge the entire live fellowship chat stream.',
-            `<button type="button" id="purge-all-chat-btn" class="btn-pill-danger"><i class="fa-solid fa-trash-can"></i> Purge All Messages</button>`
+            'Delete individual comments, lock/unlock the live comment section, or purge the entire fellowship chat.',
+            `<div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <span class="status-chip chat-lock-status-pill ${locked ? 'red' : 'mint'}">${locked ? 'COMMENTS LOCKED' : 'COMMENTS OPEN'}</span>
+                <button type="button" class="${locked ? 'btn-pill-teal' : 'btn-pill-outline'} chat-lock-toggle-btn">
+                    <i class="fa-solid ${locked ? 'fa-unlock' : 'fa-lock'}"></i> ${locked ? 'Unlock Live Comments' : 'Lock Live Comments'}
+                </button>
+                <button type="button" id="purge-all-chat-btn" class="btn-pill-danger"><i class="fa-solid fa-trash-can"></i> Purge All Messages</button>
+            </div>`
         )}
         <div class="hq-card">
             <div id="admin-chat-moderation-list" class="hq-list">Loading chat history...</div>
@@ -3570,50 +3756,59 @@ async function renderChatWorkspace(canvas) {
     `;
 
     bindBackToDashButtons(canvas);
+    canvas.querySelectorAll('.chat-lock-toggle-btn').forEach((btn) => {
+        btn.addEventListener('click', () => toggleLiveChatLock(!Boolean(consoleState.liveChatConfig?.locked)));
+    });
     document.getElementById('purge-all-chat-btn')?.addEventListener('click', clearAllChatMessages);
-    await loadChatMessagesList();
+    await loadChatMessagesList('admin-chat-moderation-list', 80);
 }
 
-async function loadChatMessagesList() {
-    const listEl = document.getElementById('admin-chat-moderation-list');
+async function loadChatMessagesList(targetElId = 'admin-chat-moderation-list', limitRows = 80) {
+    const listEl = document.getElementById(targetElId);
     if (!listEl) return;
 
     const { data, error } = await supabase
         .from('live_chat_messages')
         .select('*')
         .order('created_at', { ascending: false })
-        .limit(80);
+        .limit(limitRows);
 
     if (error) {
         listEl.innerHTML = `<span style="color:#dc2626;font-size:12px;">${escapeHtml(error.message)}</span>`;
         return;
     }
 
-    consoleState.chatCount = data?.length || 0;
+    if (targetElId === 'admin-chat-moderation-list') {
+        consoleState.chatCount = data?.length || 0;
+    }
     if (!data || data.length === 0) {
         listEl.innerHTML = '<span style="color:#94a3b8;font-size:12px;padding:14px 0;text-align:center;">Live chat database is empty.</span>';
         return;
     }
 
-    listEl.innerHTML = data.map((m) => `
-        <div class="hq-list-item">
-            <div style="flex:1; min-width:0;">
-                <div style="font-size:12.5px; font-weight:700; color:#0f172a;">
-                    ${escapeHtml(m.sender_name || 'Member')}
-                    <span style="font-size:10.5px; font-weight:500; color:#64748b; margin-left:6px;">${escapeHtml(m.location || '')}</span>
+    listEl.innerHTML = data.map((m) => {
+        const msgBody = m.message_text || m.text || m.message || '';
+        return `
+            <div class="hq-list-item">
+                <div style="flex:1; min-width:0;">
+                    <div style="font-size:12.5px; font-weight:700; color:#0f172a;">
+                        ${escapeHtml(m.sender_name || m.username || 'Member')}
+                        <span style="font-size:10.5px; font-weight:500; color:#64748b; margin-left:6px;">${escapeHtml(m.location || '')}</span>
+                    </div>
+                    <div style="font-size:12px; color:#475569; margin-top:3px; word-break:break-word;">${escapeHtml(msgBody)}</div>
                 </div>
-                <div style="font-size:12px; color:#475569; margin-top:3px; word-break:break-word;">${escapeHtml(m.message)}</div>
+                <button type="button" class="hq-icon-btn chat-del-btn" data-id="${escapeHtml(m.id)}" style="background:#fef2f2; color:#dc2626;" title="Delete message">
+                    <i class="fa-solid fa-trash-can"></i>
+                </button>
             </div>
-            <button type="button" class="hq-icon-btn chat-del-btn" data-id="${escapeHtml(m.id)}" style="background:#fef2f2; color:#dc2626;" title="Delete message">
-                <i class="fa-solid fa-trash-can"></i>
-            </button>
-        </div>
-    `).join('');
+        `;
+    }).join('');
 
     listEl.querySelectorAll('.chat-del-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
+            btn.disabled = true;
             await supabase.from('live_chat_messages').delete().eq('id', btn.dataset.id);
-            loadChatMessagesList();
+            await loadChatMessagesList(targetElId, limitRows);
         });
     });
 }
@@ -3621,10 +3816,11 @@ async function loadChatMessagesList() {
 async function clearAllChatMessages() {
     if (!confirm('Are you sure you want to permanently clear all live chat messages?')) return;
     try {
-        const { error } = await supabase.from('live_chat_messages').delete().neq('id', 0);
+        const { error } = await supabase.from('live_chat_messages').delete().not('id', 'is', null);
         if (error) throw error;
         alert('All live chat messages purged!');
-        loadChatMessagesList();
+        if (document.getElementById('admin-chat-moderation-list')) await loadChatMessagesList('admin-chat-moderation-list', 80);
+        if (document.getElementById('video-inline-chat-list')) await loadChatMessagesList('video-inline-chat-list', 20);
     } catch (err) {
         alert('Failed to clear chat: ' + err.message);
     }

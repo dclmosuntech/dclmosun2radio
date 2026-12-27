@@ -66,6 +66,13 @@ function deactivateLiveViewSystems() {
         try { hlsInstance.destroy(); } catch (_) {}
         hlsInstance = null;
     }
+
+    const wrapper = document.getElementById("video-player-wrapper");
+    if (wrapper?.classList.contains("css-fullscreen")) {
+        wrapper.classList.remove("css-fullscreen");
+        document.body.style.overflow = "";
+        updateFullscreenButtonsUi(false);
+    }
     
     // Pause native video player
     const player = document.getElementById("live-video-player");
@@ -216,6 +223,10 @@ function stopWsMseVideoLive(videoElement) {
             clearTimeout(ctrl.reconnectTimer);
             ctrl.reconnectTimer = null;
         }
+        if (ctrl.latencySyncTimer) {
+            clearInterval(ctrl.latencySyncTimer);
+            ctrl.latencySyncTimer = null;
+        }
         if (ctrl.ws) {
             try { ctrl.ws.close(1000, 'viewer-stop'); } catch (_) {}
             ctrl.ws = null;
@@ -252,8 +263,11 @@ function startHlsOrDirectVideo(videoElement, hlsUrl, directUrl) {
         hlsInstance = new Hls({
             enableWorker: true,
             lowLatencyMode: true,
-            backBufferLength: 20,
-            maxBufferLength: 10
+            liveSyncDurationCount: 1,
+            liveMaxLatencyDurationCount: 2,
+            backBufferLength: 10,
+            maxBufferLength: 3,
+            maxMaxBufferLength: 6
         });
         hlsInstance.loadSource(targetHls);
         hlsInstance.attachMedia(videoElement);
@@ -304,7 +318,8 @@ function startWsMseVideoLive(videoElement, parsed) {
         appendQueue: [],
         firstPlayTried: false,
         reconnectAttempts: 0,
-        reconnectTimer: null
+        reconnectTimer: null,
+        latencySyncTimer: null
     };
     wsVideoController = ctrl;
 
@@ -320,21 +335,23 @@ function startWsMseVideoLive(videoElement, parsed) {
             const start = buf.start(0);
             const end = buf.end(buf.length - 1);
             const cur = videoElement.currentTime || 0;
-            if (cur - start > 26 && cur - 14 > start) {
-                ctrl.sb.remove(start, cur - 14);
+            if (cur - start > 14 && cur - 8 > start) {
+                ctrl.sb.remove(start, cur - 8);
                 return;
             }
             const drift = end - cur;
-            if (!videoElement.paused && drift > 12) {
-                videoElement.currentTime = Math.max(0, end - 1.5);
+            if (!videoElement.paused && drift > 2.4) {
+                videoElement.currentTime = Math.max(start, end - 0.4);
                 videoElement.playbackRate = 1.0;
-            } else if (!videoElement.paused && drift > 5.0) {
-                videoElement.playbackRate = 1.06;
-            } else if (drift <= 2.3 && videoElement.playbackRate !== 1.0) {
+            } else if (!videoElement.paused && drift > 1.05) {
+                videoElement.playbackRate = 1.08;
+            } else if (drift <= 0.65 && videoElement.playbackRate !== 1.0) {
                 videoElement.playbackRate = 1.0;
             }
         } catch (_) {}
     };
+
+    ctrl.latencySyncTimer = setInterval(pruneAndCatchUp, 650);
 
     const flushAppendQueue = () => {
         if (!ctrl.active || !ctrl.sb || ctrl.sb.updating || ms.readyState !== 'open') return;
@@ -385,7 +402,13 @@ function startWsMseVideoLive(videoElement, parsed) {
             if (!ctrl.active) return;
             if (!ctrl.firstPlayTried && ctrl.sb?.buffered?.length > 0) {
                 ctrl.firstPlayTried = true;
-                attemptAutoPlayVideo(videoElement, "Sanctuary Live Video (~1.5s latency)");
+                try {
+                    const bEnd = ctrl.sb.buffered.end(ctrl.sb.buffered.length - 1);
+                    if (bEnd > 0.5) {
+                        videoElement.currentTime = Math.max(ctrl.sb.buffered.start(0), bEnd - 0.35);
+                    }
+                } catch (_) {}
+                attemptAutoPlayVideo(videoElement, "Sanctuary Live Video (<1s ultra-low latency)");
             }
             flushAppendQueue();
         });
@@ -649,35 +672,100 @@ window.toggleVideoPiP = async function() {
     }
 };
 
+function updateFullscreenButtonsUi(active) {
+    const btn = document.getElementById("btn-fullscreen-mode");
+    const overlayBtn = document.getElementById("video-overlay-fs-btn");
+    if (btn) {
+        btn.classList.toggle("active", active);
+        btn.innerHTML = active
+            ? '<i class="fa-solid fa-compress"></i> <span>Exit Full Screen</span>'
+            : '<i class="fa-solid fa-maximize"></i> <span>Full Screen</span>';
+    }
+    if (overlayBtn) {
+        overlayBtn.innerHTML = active
+            ? '<i class="fa-solid fa-compress"></i> <span>Exit Full Screen</span>'
+            : '<i class="fa-solid fa-expand"></i> <span>Full Screen</span>';
+    }
+}
+
 window.toggleVideoFullscreen = function() {
     const wrapper = document.getElementById("video-player-wrapper");
-    const btn = document.getElementById("btn-fullscreen-mode");
+    const videoEl = document.getElementById("live-video-player");
+    const iframeWrapper = document.getElementById("live-iframe-wrapper");
     if (!wrapper) return;
 
-    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
-        if (wrapper.requestFullscreen) {
-            wrapper.requestFullscreen();
-        } else if (wrapper.webkitRequestFullscreen) {
-            wrapper.webkitRequestFullscreen();
-        } else if (wrapper.msRequestFullscreen) {
-            wrapper.msRequestFullscreen();
-        }
-        if (btn) btn.classList.add("active");
-    } else {
-        if (document.exitFullscreen) {
-            document.exitFullscreen();
-        } else if (document.webkitExitFullscreen) {
-            document.webkitExitFullscreen();
-        }
-        if (btn) btn.classList.remove("active");
+    const nativeFsEl = document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement;
+    const isCssFs = wrapper.classList.contains("css-fullscreen");
+
+    if (nativeFsEl) {
+        const exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+        if (exitFn) exitFn.call(document);
+        wrapper.classList.remove("css-fullscreen");
+        updateFullscreenButtonsUi(false);
+        return;
     }
+
+    if (isCssFs) {
+        wrapper.classList.remove("css-fullscreen");
+        document.body.style.overflow = "";
+        updateFullscreenButtonsUi(false);
+        return;
+    }
+
+    // Native fullscreen on wrapper (works across YouTube iframe + native video), fallback seamlessly to CSS viewport fullscreen on Android WebView/iOS
+    const reqFn = wrapper.requestFullscreen || wrapper.webkitRequestFullscreen || wrapper.msRequestFullscreen;
+    if (reqFn) {
+        try {
+            const p = reqFn.call(wrapper);
+            if (p && typeof p.then === 'function') {
+                p.then(() => updateFullscreenButtonsUi(true)).catch(() => {
+                    const isIframe = iframeWrapper && iframeWrapper.style.display !== 'none';
+                    if (!isIframe && videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
+                        try { videoEl.webkitEnterFullscreen(); return; } catch (_) {}
+                    }
+                    wrapper.classList.add("css-fullscreen");
+                    document.body.style.overflow = "hidden";
+                    updateFullscreenButtonsUi(true);
+                });
+                return;
+            }
+            updateFullscreenButtonsUi(true);
+            return;
+        } catch (_) {}
+    }
+
+    const isIframe = iframeWrapper && iframeWrapper.style.display !== 'none';
+    if (!isIframe && videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
+        try {
+            videoEl.webkitEnterFullscreen();
+            return;
+        } catch (_) {}
+    }
+
+    wrapper.classList.add("css-fullscreen");
+    document.body.style.overflow = "hidden";
+    updateFullscreenButtonsUi(true);
 };
 
-// Listen to fullscreen changes to update button active state
+// Listen to native fullscreen changes and Escape key for CSS fullscreen fallback
 document.addEventListener("fullscreenchange", () => {
-    const btn = document.getElementById("btn-fullscreen-mode");
-    if (btn) {
-        btn.classList.toggle("active", Boolean(document.fullscreenElement));
+    const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    const wrapper = document.getElementById("video-player-wrapper");
+    if (!active && wrapper) {
+        wrapper.classList.remove("css-fullscreen");
+        document.body.style.overflow = "";
+    }
+    updateFullscreenButtonsUi(active);
+});
+
+document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+        const wrapper = document.getElementById("video-player-wrapper");
+        if (wrapper?.classList.contains("css-fullscreen")) {
+            wrapper.classList.remove("css-fullscreen");
+            document.body.style.overflow = "";
+            updateFullscreenButtonsUi(false);
+        }
     }
 });
 
