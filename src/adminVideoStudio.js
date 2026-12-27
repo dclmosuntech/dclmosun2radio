@@ -94,8 +94,49 @@ export const studioVideoState = {
     ingestReconnectAttempts: 0,
     outageQueue: [],
     outageQueueBytes: 0,
-    flushQueueFn: null
+    cachedInitSegment: null,
+    flushQueueFn: null,
+    recreateRecorderFn: null
 };
+
+function captureContainerInitHeader(u8, mimeType) {
+    if (!u8 || u8.byteLength < 12) return null;
+    if (String(mimeType || '').toLowerCase().includes('webm')) {
+        const ebmlOk = u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3;
+        if (!ebmlOk) return null;
+        for (let i = 4; i + 3 < u8.length; i++) {
+            if (u8[i] === 0x1f && u8[i + 1] === 0x43 && u8[i + 2] === 0xb6 && u8[i + 3] === 0x75) {
+                return u8.slice(0, i);
+            }
+        }
+        return null;
+    }
+    const parts = [];
+    let pos = 0;
+    let sawMoov = false;
+    while (pos + 8 <= u8.length) {
+        const size = ((u8[pos] << 24) | (u8[pos + 1] << 16) | (u8[pos + 2] << 8) | u8[pos + 3]) >>> 0;
+        const type = String.fromCharCode(u8[pos + 4], u8[pos + 5], u8[pos + 6], u8[pos + 7]);
+        if (size < 8 || pos + size > u8.length) break;
+        if (type === 'moof' || type === 'mdat') break;
+        parts.push(u8.subarray(pos, pos + size));
+        if (type === 'moov') {
+            sawMoov = true;
+            pos += size;
+            break;
+        }
+        pos += size;
+    }
+    if (!sawMoov || parts.length === 0) return null;
+    const total = parts.reduce((s, p) => s + p.byteLength, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) {
+        out.set(p, off);
+        off += p.byteLength;
+    }
+    return out;
+}
 
 export function deriveVideoRelayUrls(relayBaseUrl) {
     const base = normalizeRelayBaseUrl(relayBaseUrl);
@@ -555,7 +596,20 @@ function openVideoIngestWebSocket({ ingestWsUrl, adminAuth, mimeType, preset, ne
                     studioVideoState.relayStats = msg.stats;
                     studioVideoState.relayReachable = true;
                 }
+                if (msg.hasInit === false) {
+                    if (studioVideoState.cachedInitSegment && ws.readyState === 1) {
+                        try { ws.send(studioVideoState.cachedInitSegment); } catch (_) {}
+                    } else if (typeof studioVideoState.recreateRecorderFn === 'function') {
+                        studioVideoState.recreateRecorderFn();
+                    }
+                }
                 resolve(ws);
+            } else if (msg.type === 'need-init') {
+                if (studioVideoState.cachedInitSegment && ws.readyState === 1) {
+                    try { ws.send(studioVideoState.cachedInitSegment); } catch (_) {}
+                } else if (typeof studioVideoState.recreateRecorderFn === 'function') {
+                    studioVideoState.recreateRecorderFn();
+                }
             } else if (msg.type === 'telemetry' && msg.stats) {
                 studioVideoState.relayStats = msg.stats;
                 studioVideoState.relayReachable = true;
@@ -702,12 +756,15 @@ export async function startBrowserVideoBroadcast({
         studioVideoState.ingestReconnectAttempts = 0;
         studioVideoState.outageQueue = [];
         studioVideoState.outageQueueBytes = 0;
+        studioVideoState.cachedInitSegment = null;
         studioVideoState.broadcastStatusText = 'LIVE VIDEO FROM BROWSER';
 
-        const MAX_VIDEO_OUTAGE_BYTES = 2097152; // ~40s cushion at 380 kbps during cellular blips
+        const MAX_VIDEO_OUTAGE_BYTES = 2097152; // ~40s cushion during cellular blips
         const MAX_VIDEO_SEND_BACKLOG = 2097152;
         const SEVERE_VIDEO_CONGESTION = 4194304;
         let congestionHighSince = 0;
+        let initAcc = new Uint8Array(0);
+        let needInitSentOnConnect = false;
 
         const pushOutage = (buf) => {
             studioVideoState.outageQueue.push(buf);
@@ -730,57 +787,85 @@ export async function startBrowserVideoBroadcast({
         };
         studioVideoState.flushQueueFn = drainQueue;
 
-        let recorder;
-        try {
-            recorder = new MediaRecorder(stream, {
-                mimeType,
-                videoBitsPerSecond: preset.videoBps,
-                audioBitsPerSecond: preset.audioBps,
-                videoKeyFrameIntervalDuration: 1500
-            });
-        } catch (_) {
+        const createAndStartRecorder = () => {
+            if (studioVideoState.mediaRecorder) {
+                try {
+                    studioVideoState.mediaRecorder.ondataavailable = null;
+                    if (studioVideoState.mediaRecorder.state !== 'inactive') {
+                        studioVideoState.mediaRecorder.stop();
+                    }
+                } catch (_) {}
+            }
+            initAcc = new Uint8Array(0);
+            needInitSentOnConnect = false;
+
+            let recorder;
             try {
                 recorder = new MediaRecorder(stream, {
                     mimeType,
                     videoBitsPerSecond: preset.videoBps,
-                    audioBitsPerSecond: preset.audioBps
+                    audioBitsPerSecond: preset.audioBps,
+                    videoKeyFrameIntervalDuration: 1500
                 });
             } catch (_) {
-                recorder = new MediaRecorder(stream, { mimeType });
-            }
-        }
-        studioVideoState.mediaRecorder = recorder;
-
-        recorder.ondataavailable = async (ev) => {
-            if (!studioVideoState.broadcastActive || !ev.data || ev.data.size === 0) return;
-            const buf = await ev.data.arrayBuffer();
-            const u8 = new Uint8Array(buf);
-            const sock = studioVideoState.ingestWs;
-            if (sock && sock.readyState === 1) {
-                if (sock.bufferedAmount > SEVERE_VIDEO_CONGESTION) {
-                    if (!congestionHighSince) congestionHighSince = Date.now();
-                    if (Date.now() - congestionHighSince > 4000) {
-                        congestionHighSince = 0;
-                        pushOutage(u8);
-                        try { sock.close(4009, 'Reset congested video uplink'); } catch (_) {}
-                        return;
-                    }
-                } else {
-                    congestionHighSince = 0;
+                try {
+                    recorder = new MediaRecorder(stream, {
+                        mimeType,
+                        videoBitsPerSecond: preset.videoBps,
+                        audioBitsPerSecond: preset.audioBps
+                    });
+                } catch (_) {
+                    recorder = new MediaRecorder(stream, { mimeType });
                 }
-                drainQueue();
-                if (sock.bufferedAmount < MAX_VIDEO_SEND_BACKLOG && studioVideoState.outageQueue.length === 0) {
-                    sock.send(u8);
-                    studioVideoState.broadcastBytesSent += u8.byteLength;
+            }
+            studioVideoState.mediaRecorder = recorder;
+
+            recorder.ondataavailable = async (ev) => {
+                if (!studioVideoState.broadcastActive || !ev.data || ev.data.size === 0) return;
+                const buf = await ev.data.arrayBuffer();
+                const u8 = new Uint8Array(buf);
+
+                if (!studioVideoState.cachedInitSegment && initAcc.byteLength < 262144) {
+                    const combined = new Uint8Array(initAcc.byteLength + u8.byteLength);
+                    combined.set(initAcc, 0);
+                    combined.set(u8, initAcc.byteLength);
+                    initAcc = combined;
+                    const extracted = captureContainerInitHeader(initAcc, mimeType);
+                    if (extracted) {
+                        studioVideoState.cachedInitSegment = extracted;
+                        initAcc = new Uint8Array(0);
+                    }
+                }
+
+                const sock = studioVideoState.ingestWs;
+                if (sock && sock.readyState === 1) {
+                    if (sock.bufferedAmount > SEVERE_VIDEO_CONGESTION) {
+                        if (!congestionHighSince) congestionHighSince = Date.now();
+                        if (Date.now() - congestionHighSince > 4000) {
+                            congestionHighSince = 0;
+                            pushOutage(u8);
+                            try { sock.close(4009, 'Reset congested video uplink'); } catch (_) {}
+                            return;
+                        }
+                    } else {
+                        congestionHighSince = 0;
+                    }
+                    drainQueue();
+                    if (sock.bufferedAmount < MAX_VIDEO_SEND_BACKLOG && studioVideoState.outageQueue.length === 0) {
+                        sock.send(u8);
+                        studioVideoState.broadcastBytesSent += u8.byteLength;
+                    } else {
+                        pushOutage(u8);
+                    }
                 } else {
                     pushOutage(u8);
                 }
-            } else {
-                pushOutage(u8);
-            }
-        };
+            };
 
-        recorder.start(400);
+            recorder.start(400);
+        };
+        studioVideoState.recreateRecorderFn = createAndStartRecorder;
+        createAndStartRecorder();
         if (onUiSync) onUiSync();
         return { ...urls, mimeType };
     } catch (err) {

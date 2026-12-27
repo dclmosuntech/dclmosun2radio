@@ -812,9 +812,9 @@ fun EmbeddedOrNativeVideoPlayer(
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 1500,
-                    /* maxBufferMs = */ 8000,
-                    /* bufferForPlaybackMs = */ 450,
-                    /* bufferForPlaybackAfterRebufferMs = */ 1100
+                    /* maxBufferMs = */ 12000,
+                    /* bufferForPlaybackMs = */ 250,
+                    /* bufferForPlaybackAfterRebufferMs = */ 650
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(/* backBufferDurationMs = */ 180_000, /* retainBackBufferFromKeyframe = */ true)
@@ -892,7 +892,7 @@ fun EmbeddedOrNativeVideoPlayer(
                         errorRetryCount = 0
                         if (exoPlayer.isCurrentMediaItemDynamic) {
                             val offset = exoPlayer.currentLiveOffset
-                            if (offset != C.TIME_UNSET && offset > 2800L) {
+                            if (offset != C.TIME_UNSET && offset > 6500L) {
                                 exoPlayer.seekToDefaultPosition()
                             }
                         }

@@ -1168,15 +1168,17 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
 
             const drift = end - cur;
             if (liveDvrState.followLive) {
-                // Cellular-friendly drift smoothing: catch up gradually so weak networks avoid micro-stutters
-                if (drift > 6.5 && videoElement.readyState >= 3) {
-                    videoElement.currentTime = Math.max(start, end - 1.0);
+                // Smooth bandwidth-adaptive pacing: ease speed gently if buffer dips low so playback continues uninterrupted
+                if (drift > 7.5 && videoElement.readyState >= 3) {
+                    videoElement.currentTime = Math.max(start, end - 1.4);
                     videoElement.playbackRate = 1.0;
-                } else if (drift > 2.8) {
+                } else if (drift > 3.6) {
                     videoElement.playbackRate = 1.12;
-                } else if (drift > 1.7) {
+                } else if (drift > 2.4) {
                     videoElement.playbackRate = 1.06;
-                } else if (drift <= 1.1 && videoElement.playbackRate !== 1.0) {
+                } else if (drift < 0.45 && (end - start) > 0.6) {
+                    videoElement.playbackRate = 0.96;
+                } else if (drift >= 0.55 && drift <= 2.2 && videoElement.playbackRate !== 1.0) {
                     videoElement.playbackRate = 1.0;
                 }
             } else if ((liveDvrState.userSpeed || 1) > 1.0 && drift <= 0.9) {
@@ -1235,7 +1237,10 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
         const chosenMime = [
             mime,
             parsed.mimeType,
+            'video/mp4;codecs=avc1.64001F,mp4a.40.2',
+            'video/mp4;codecs=avc1.4D401F,mp4a.40.2',
             'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+            'video/webm;codecs=vp9,opus',
             'video/webm;codecs=vp8,opus',
             'video/webm'
         ].find((m) => m && MediaSource.isTypeSupported(m));
@@ -1269,14 +1274,15 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
                     }
                 } else if (!ctrl.firstPlayTried && ctrl.backfillSeekDone) {
                     const bufferedSpan = bEnd - bStart;
-                    if (bufferedSpan >= 0.45) {
+                    if (bufferedSpan >= 0.20) {
                         ctrl.firstPlayTried = true;
                         try {
                             videoElement.playsInline = true;
                             videoElement.setAttribute('playsinline', '');
-                            videoElement.currentTime = Math.max(bStart, bEnd - Math.min(0.85, bufferedSpan * 0.5));
+                            // Preserve the snapshot buffer cushion (~1.4s) so playback starts immediately and rides out jitter smoothly
+                            videoElement.currentTime = Math.max(bStart, bEnd - Math.min(1.6, Math.max(0.22, bufferedSpan * 0.78)));
                         } catch (_) {}
-                        attemptAutoPlayVideo(videoElement, "Sanctuary Live (<1s real-time sync)");
+                        attemptAutoPlayVideo(videoElement, "Sanctuary Live Active");
                     }
                 }
             }

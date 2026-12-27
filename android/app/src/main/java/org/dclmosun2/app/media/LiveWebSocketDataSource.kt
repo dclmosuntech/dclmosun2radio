@@ -36,10 +36,10 @@ class LiveWebSocketDataSource(
     }
 
     companion object {
-        private const val AUDIO_CONNECT_TIMEOUT_MS = 7000L
-        private const val VIDEO_CONNECT_TIMEOUT_MS = 12000L
-        private const val AUDIO_SILENCE_FAILOVER_MS = 22000L
-        private const val VIDEO_SILENCE_FAILOVER_MS = 26000L
+        private const val AUDIO_CONNECT_TIMEOUT_MS = 8000L
+        private const val VIDEO_CONNECT_TIMEOUT_MS = 14000L
+        private const val AUDIO_SILENCE_FAILOVER_MS = 24000L
+        private const val VIDEO_SILENCE_FAILOVER_MS = 30000L
         private const val SILENT_CYCLE_MS = 6500L
         private const val AUDIO_MAX_QUEUE_BYTES = 64000 // ~21s @ 24kbps
         private const val AUDIO_TRIM_TARGET_BYTES = 20000 // ~6.6s @ 24kbps

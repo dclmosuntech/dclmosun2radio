@@ -122,6 +122,7 @@ export class Fmp4VideoFramer {
         this.sessionId = Math.random().toString(36).slice(2, 8);
         this.pending = Buffer.alloc(0);
         this.initParts = [];
+        this.reinitParts = [];
         this.initSegment = null;
         this.pendingMoof = null;
         this.fragments = []; // [{ seq, durationSec, bytes }]
@@ -157,17 +158,36 @@ export class Fmp4VideoFramer {
                 : Buffer.alloc(0);
 
             if (!this.initSegment) {
-                if (boxType === 'moof') {
-                    if (this.initParts.length > 0) {
-                        this.initSegment = Buffer.concat(this.initParts);
-                        this.initParts = [];
-                        newlyReadyInit = this.initSegment;
-                    }
-                    this.pendingMoof = box;
-                } else {
+                // Strictly require valid ftyp/moov init boxes; NEVER pollute initSegment with orphaned moof/mdat after reconnect!
+                if (boxType === 'ftyp') {
+                    this.initParts = [box];
+                } else if (boxType === 'free' || boxType === 'skip' || boxType === 'wide') {
+                    if (this.initParts.length > 0) this.initParts.push(box);
+                } else if (boxType === 'moov') {
                     this.initParts.push(box);
+                    this.initSegment = Buffer.concat(this.initParts);
+                    this.initParts = [];
+                    this.pendingMoof = null;
+                    newlyReadyInit = this.initSegment;
                 }
                 continue;
+            }
+
+            if (boxType === 'ftyp') {
+                this.reinitParts = [box];
+                continue;
+            } else if ((boxType === 'free' || boxType === 'skip' || boxType === 'wide') && this.reinitParts.length > 0) {
+                this.reinitParts.push(box);
+                continue;
+            } else if (boxType === 'moov') {
+                if (this.reinitParts.length > 0) {
+                    this.initSegment = Buffer.concat([...this.reinitParts, box]);
+                    this.reinitParts = [];
+                }
+                this.pendingMoof = null;
+                continue;
+            } else {
+                this.reinitParts = [];
             }
 
             if (boxType === 'moof') {
@@ -225,13 +245,19 @@ export class Fmp4VideoFramer {
             for (const b of picked) list.push(b);
             return list;
         }
-        // Always start from the most recent IDR keyframe fragment (keeping at least 2 fragments) so MSE decodes Frame 1 cleanly
+        // Always start from a recent IDR keyframe that leaves at least 2 fragments (~1.5-2.2s buffer) for instant jitter-free start
         let startIdx = Math.max(0, this.fragments.length - 3);
-        for (let i = this.fragments.length - 1; i >= Math.max(0, this.fragments.length - 10); i--) {
+        const searchStart = this.fragments.length >= 2 ? this.fragments.length - 2 : this.fragments.length - 1;
+        let foundKeyframe = false;
+        for (let i = searchStart; i >= Math.max(0, this.fragments.length - 12); i--) {
             if (this.fragments[i]?.isKeyframe) {
                 startIdx = i;
+                foundKeyframe = true;
                 break;
             }
+        }
+        if (!foundKeyframe && this.fragments[this.fragments.length - 1]?.isKeyframe) {
+            startIdx = this.fragments.length - 1;
         }
         const recent = this.fragments.slice(startIdx);
         for (const f of recent) list.push(f.bytes);
@@ -310,7 +336,13 @@ export class WebmClusterFramer {
             }
 
             if (!this.initSegment) {
-                this.initSegment = Buffer.from(this.pending.subarray(0, firstIdx));
+                // Validate EBML header [1A 45 DF A3] so orphaned mid-cluster bytes never become an invalid init segment
+                const ebmlMagicIdx = this.pending.indexOf(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+                if (ebmlMagicIdx === -1 || ebmlMagicIdx >= firstIdx) {
+                    this.pending = Buffer.from(this.pending.subarray(firstIdx + 4));
+                    continue;
+                }
+                this.initSegment = Buffer.from(this.pending.subarray(ebmlMagicIdx, firstIdx));
                 this.pending = Buffer.from(this.pending.subarray(firstIdx));
                 newlyReadyInit = this.initSegment;
                 continue;
@@ -371,11 +403,17 @@ export class WebmClusterFramer {
             return list;
         }
         let startIdx = Math.max(0, this.recentClusters.length - 3);
-        for (let i = this.recentClusters.length - 1; i >= Math.max(0, this.recentClusters.length - 10); i--) {
+        const searchStart = this.recentClusters.length >= 2 ? this.recentClusters.length - 2 : this.recentClusters.length - 1;
+        let foundKey = false;
+        for (let i = searchStart; i >= Math.max(0, this.recentClusters.length - 12); i--) {
             if (this.recentClusters[i]?.isKeyframe) {
                 startIdx = i;
+                foundKey = true;
                 break;
             }
+        }
+        if (!foundKey && this.recentClusters[this.recentClusters.length - 1]?.isKeyframe) {
+            startIdx = this.recentClusters.length - 1;
         }
         const recent = this.recentClusters.slice(startIdx);
         for (const c of recent) list.push(c.bytes);

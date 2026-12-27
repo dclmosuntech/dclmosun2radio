@@ -949,6 +949,7 @@ export function createBroadcastRelay({
 
         let authenticated = false;
         let explicitStop = false;
+        let lastNeedInitAt = 0;
         let rawBytesWithoutSync = 0;
 
         const authTimeout = setTimeout(() => {
@@ -1160,6 +1161,7 @@ export function createBroadcastRelay({
 
         let authenticated = false;
         let explicitStop = false;
+        let lastNeedInitAt = 0;
 
         const authTimeout = setTimeout(() => {
             if (!authenticated) {
@@ -1208,7 +1210,12 @@ export function createBroadcastRelay({
 
                     logStateOnce('online-video-browser', `[Relay] Browser Video Studio connected (${verdict.label}, ${videoMimeType}).`);
                     try {
-                        ws.send(JSON.stringify({ type: 'ready', status: 'ONLINE', stats: getVideoTelemetrySnapshot() }));
+                        ws.send(JSON.stringify({
+                            type: 'ready',
+                            status: 'ONLINE',
+                            hasInit: Boolean(videoFramer?.initSegment),
+                            stats: getVideoTelemetrySnapshot()
+                        }));
                     } catch (_) {}
                 } else if (msg.type === 'stop') {
                     explicitStop = true;
@@ -1234,6 +1241,10 @@ export function createBroadcastRelay({
             if (!authenticated || activeVideoIngestWs !== ws) return;
             const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
             broadcastVideoChunk(chunk);
+            if (!videoFramer?.initSegment && (Date.now() - lastNeedInitAt) > 1800) {
+                lastNeedInitAt = Date.now();
+                try { ws.send(JSON.stringify({ type: 'need-init' })); } catch (_) {}
+            }
         });
 
         ws.on('close', () => {
@@ -1251,7 +1262,7 @@ export function createBroadcastRelay({
                 if (!activeVideoIngestWs && videoUpstreamActive) {
                     teardownVideoListeners('Video Studio connection lost');
                 }
-            }, 25000);
+            }, 60000);
         });
 
         ws.on('error', () => {
