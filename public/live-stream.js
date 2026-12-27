@@ -202,15 +202,22 @@ function triggerSeekToast(side, text) {
 function updateYtPlayerUi() {
     const videoEl = document.getElementById("live-video-player");
     const overlay = document.getElementById("yt-player-overlay");
-    const fsOverlayBtn = document.getElementById("video-overlay-fs-btn");
+    const liveBadge = document.getElementById("live-badge-tag");
     const iframeWrap = document.getElementById("live-iframe-wrapper");
     const isIframe = iframeWrap && iframeWrap.style.display !== 'none';
+    const isNativePlayer = Boolean(!isIframe && videoEl && videoEl.style.display !== 'none');
 
     if (overlay) {
-        overlay.style.display = (!isIframe && videoEl && videoEl.style.display !== 'none') ? "flex" : "none";
+        overlay.style.display = isNativePlayer ? "flex" : "none";
     }
-    if (fsOverlayBtn) {
-        fsOverlayBtn.style.display = isIframe ? "inline-flex" : "none";
+    if (liveBadge) {
+        // Keep YouTube-style single LIVE indicator inside the player bar when native player is active
+        liveBadge.style.display = isIframe ? "flex" : "none";
+    }
+    const toolbarLeftGroup = document.querySelector("#player-quick-toolbar .toolbar-left-group");
+    if (toolbarLeftGroup) {
+        // Theater & PiP buttons already live inside the YouTube bottom control bar on native playback
+        toolbarLeftGroup.style.display = isNativePlayer ? "none" : "flex";
     }
     if (isIframe) {
         const toolbarLiveBtn = document.getElementById("btn-sync-live-toolbar");
@@ -220,7 +227,7 @@ function updateYtPlayerUi() {
             if (spanEl) spanEl.textContent = "Sync to Live";
         }
     }
-    if (!videoEl || isIframe || videoEl.style.display === 'none') return;
+    if (!isNativePlayer) return;
 
     const range = getLiveTimelineRange(videoEl);
     const span = Math.max(4, range.end - range.start);
@@ -1222,6 +1229,7 @@ window.toggleTheaterMode = function() {
     const container = document.querySelector(".live-stream-container");
     const wrapper = document.getElementById("video-player-wrapper");
     const btn = document.getElementById("btn-theater-mode");
+    const ytTheaterBtn = document.getElementById("yt-theater-btn");
     if (!wrapper) return;
 
     const isTheater = wrapper.classList.toggle("theater-mode");
@@ -1230,6 +1238,10 @@ window.toggleTheaterMode = function() {
         btn.classList.toggle("active", isTheater);
         btn.innerHTML = isTheater ? '<i class="fa-solid fa-compress"></i> <span id="theater-btn-label">Exit Theater</span>' :
                                     '<i class="fa-solid fa-expand"></i> <span id="theater-btn-label">Theater Mode</span>';
+    }
+    if (ytTheaterBtn) {
+        ytTheaterBtn.classList.toggle("active", isTheater);
+        ytTheaterBtn.title = isTheater ? 'Exit Theater Mode (T)' : 'Theater Mode (T)';
     }
 
     if (isTheater) {
@@ -1242,6 +1254,7 @@ window.toggleVideoPiP = async function() {
     const iframeWrapper = document.getElementById("live-iframe-wrapper");
     const wrapper = document.getElementById("video-player-wrapper");
     const btn = document.getElementById("btn-pip-mode");
+    const ytPipBtn = document.getElementById("yt-pip-btn");
 
     const isIframeActive = iframeWrapper && iframeWrapper.style.display !== 'none';
 
@@ -1251,9 +1264,11 @@ window.toggleVideoPiP = async function() {
             if (document.pictureInPictureElement) {
                 await document.exitPictureInPicture();
                 if (btn) btn.classList.remove("active");
+                if (ytPipBtn) ytPipBtn.classList.remove("active");
             } else {
                 await videoElement.requestPictureInPicture();
                 if (btn) btn.classList.add("active");
+                if (ytPipBtn) ytPipBtn.classList.add("active");
             }
             return;
         } catch (err) {
@@ -1265,26 +1280,15 @@ window.toggleVideoPiP = async function() {
     if (wrapper) {
         const isFloating = wrapper.classList.toggle("mini-pip-float");
         if (btn) btn.classList.toggle("active", isFloating);
+        if (ytPipBtn) ytPipBtn.classList.toggle("active", isFloating);
     }
 };
 
 function updateFullscreenButtonsUi(active) {
-    const btn = document.getElementById("btn-fullscreen-mode");
-    const overlayBtn = document.getElementById("video-overlay-fs-btn");
     const ytFsBtn = document.getElementById("yt-fs-btn");
-    if (btn) {
-        btn.classList.toggle("active", active);
-        btn.innerHTML = active
-            ? '<i class="fa-solid fa-compress"></i> <span>Exit Full Screen</span>'
-            : '<i class="fa-solid fa-maximize"></i> <span>Full Screen</span>';
-    }
-    if (overlayBtn) {
-        overlayBtn.innerHTML = active
-            ? '<i class="fa-solid fa-compress"></i> <span>Exit Full Screen</span>'
-            : '<i class="fa-solid fa-expand"></i> <span>Full Screen</span>';
-    }
     if (ytFsBtn) {
         ytFsBtn.innerHTML = active ? '<i class="fa-solid fa-compress"></i>' : '<i class="fa-solid fa-expand"></i>';
+        ytFsBtn.title = active ? 'Exit Full Screen (F)' : 'Full Screen (F)';
     }
 }
 

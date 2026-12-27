@@ -104,7 +104,9 @@ fun AccountScreen(
     onToggleKeepAlive: (Boolean) -> Unit,
     onToggleLockscreenDock: (Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
-    onRequestBatteryOptimizationExemption: () -> Unit
+    onRequestBatteryOptimizationExemption: () -> Unit,
+    availableUpdateVersion: String? = null,
+    onCheckForUpdates: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -331,25 +333,46 @@ fun AccountScreen(
             }
         }
 
-        // Website .app-version-container
-        Box(
+        // Website .app-version-container + Check Updates
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp, bottom = 14.dp),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                color = DclmColors.CyanAccent.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, DclmColors.CyanAccent.copy(alpha = 0.20f)),
-                shape = RoundedCornerShape(20.dp)
+                color = if (availableUpdateVersion != null) {
+                    DclmColors.EmeraldAccent.copy(alpha = 0.16f)
+                } else {
+                    DclmColors.CyanAccent.copy(alpha = 0.08f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (availableUpdateVersion != null) DclmColors.EmeraldAccent.copy(alpha = 0.55f)
+                    else DclmColors.CyanAccent.copy(alpha = 0.20f)
+                ),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { onCheckForUpdates() }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Code, contentDescription = null, tint = DclmColors.CyanAccent, modifier = Modifier.size(12.dp))
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = if (availableUpdateVersion != null) DclmColors.EmeraldAccent else DclmColors.CyanAccent, modifier = Modifier.size(13.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Stable Build v2.1.0-Native", color = DclmColors.CyanAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (availableUpdateVersion != null) {
+                            "Update v$availableUpdateVersion Ready • Tap to Install"
+                        } else {
+                            "App v${org.dclmosun2.app.BuildConfig.VERSION_NAME} • Check for Updates"
+                        },
+                        color = if (availableUpdateVersion != null) DclmColors.EmeraldAccent else DclmColors.CyanAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

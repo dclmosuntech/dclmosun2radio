@@ -230,6 +230,24 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
         }
     }
 
+    suspend fun fetchLatestAppRelease(): org.dclmosun2.app.update.AppReleaseInfo? = withContext(Dispatchers.IO) {
+        val fromSupabase = try {
+            val raw = restGet("app_settings?key=eq.app_release&select=value,last_updated")
+            val arr = if (!raw.isNullOrBlank()) JSONArray(raw) else null
+            if (arr != null && arr.length() > 0) {
+                val row = arr.getJSONObject(0)
+                org.dclmosun2.app.update.AppUpdater.parseReleaseJson(
+                    row.optJSONObject("value"),
+                    row.optString("last_updated", "")
+                )
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        val fromManifest = org.dclmosun2.app.update.AppUpdater.fetchFallbackManifestRelease(httpClient)
+        org.dclmosun2.app.update.AppUpdater.selectNewerRelease(fromSupabase, fromManifest)
+    }
+
     suspend fun fetchBanners(): List<BannerItem> = withContext(Dispatchers.IO) {
         try {
             val raw = restGet("carousel_banners?select=*&order=created_at.desc") ?: return@withContext emptyList()
@@ -1058,6 +1076,8 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
                             )
                         } else if (key == "live_chat_config" && valObj != null) {
                             _events.tryEmit(RealtimeEvent.LiveChatConfigUpdated(parseLiveChatConfig(valObj)))
+                        } else if (key == "app_release" && valObj != null) {
+                            org.dclmosun2.app.update.AppUpdater.onRealtimeAppRelease(valObj, record.optString("last_updated"))
                         }
                     }
                     table == "carousel_banners" -> _events.tryEmit(RealtimeEvent.RefreshBanners)

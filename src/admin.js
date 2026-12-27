@@ -81,6 +81,7 @@ const consoleState = {
     studioStaging: null,
     studioTelemetry: null,
     cloudRelayConfig: null,
+    appRelease: null,
     tracks: [],
     bannersCount: 0,
     chatCount: 0,
@@ -356,6 +357,7 @@ async function refreshConsoleOverviewData() {
         stagingRes,
         telemetryRes,
         relayConfigRes,
+        appReleaseRes,
         tracksRes,
         bannersCountRes,
         chatCountRes,
@@ -371,6 +373,7 @@ async function refreshConsoleOverviewData() {
         supabase.from('app_settings').select('*').eq('key', 'studio_staging').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'studio_telemetry').maybeSingle(),
         supabase.from('app_settings').select('*').eq('key', 'cloud_relay_config').maybeSingle(),
+        supabase.from('app_settings').select('*').eq('key', 'app_release').maybeSingle(),
         supabase.from('radio_tracks').select('id, title, speaker, duration, created_at').order('created_at', { ascending: false }).limit(20),
         supabase.from('carousel_banners').select('id', { count: 'exact', head: true }),
         supabase.from('live_chat_messages').select('id', { count: 'exact', head: true }),
@@ -391,6 +394,7 @@ async function refreshConsoleOverviewData() {
     }
     if (stagingRes.data?.value) consoleState.studioStaging = stagingRes.data.value;
     if (telemetryRes.data?.value) consoleState.studioTelemetry = telemetryRes.data.value;
+    if (appReleaseRes.data?.value) consoleState.appRelease = appReleaseRes.data.value;
     if (relayConfigRes.data?.value) {
         consoleState.cloudRelayConfig = relayConfigRes.data.value;
         if (!studioAudioState.relayBaseUrl && relayConfigRes.data.value.relayBaseUrl) {
@@ -664,6 +668,7 @@ function renderConsoleShell(root) {
         { id: 'video', icon: 'fa-video', label: 'Video Stream' },
         { id: 'audio', icon: 'fa-tower-broadcast', label: 'Audio Studio' },
         { id: 'offline', icon: 'fa-power-off', label: 'Offline Mode' },
+        { id: 'updates', icon: 'fa-mobile-screen-button', label: 'App Updates' },
         { id: 'radio', icon: 'fa-radio', label: 'Radio Playlist' },
         { id: 'carousel', icon: 'fa-images', label: 'Home Banners' },
         { id: 'chat', icon: 'fa-comments', label: 'Live Chat' },
@@ -768,6 +773,7 @@ function renderConsoleShell(root) {
             if (searchQuery.includes('video')) switchAdminTask('video');
             else if (searchQuery.includes('audio') || searchQuery.includes('live')) switchAdminTask('audio');
             else if (searchQuery.includes('offline')) switchAdminTask('offline');
+            else if (searchQuery.includes('update') || searchQuery.includes('apk') || searchQuery.includes('app')) switchAdminTask('updates');
             else if (searchQuery.includes('chat')) switchAdminTask('chat');
             else if (searchQuery.includes('banner') || searchQuery.includes('slide')) switchAdminTask('carousel');
             else if (searchQuery.includes('radio') || searchQuery.includes('track') || searchQuery.includes('playlist')) switchAdminTask('radio');
@@ -807,6 +813,7 @@ function switchAdminTask(task, options = {}) {
         else if (task === 'video') renderVideoWorkspace(canvas);
         else if (task === 'audio') renderAudioWorkspace(canvas, options);
         else if (task === 'offline') renderOfflineWorkspace(canvas);
+        else if (task === 'updates') renderAppUpdatesWorkspace(canvas);
         else if (task === 'chat') renderChatWorkspace(canvas);
         else if (task === 'carousel') renderCarouselWorkspace(canvas);
         else if (task === 'radio') renderRadioWorkspace(canvas);
@@ -3784,12 +3791,137 @@ function renderOfflineWorkspace(canvas) {
             <button type="button" id="offline-audio-btn" class="btn-pill-teal" style="height:44px;">
                 <i class="fa-solid fa-microphone-slash"></i> Turn Live Audio Offline (Resume 24/7 Playlist)
             </button>
+            <hr style="border:none; border-top:1px solid #e2e8f0; margin:4px 0;">
+            <button type="button" id="offline-open-updates-btn" class="btn-pill-outline" style="height:42px;">
+                <i class="fa-solid fa-mobile-screen-button"></i> Manage &amp; Push Android App Updates (OTA)
+            </button>
         </div>
     `;
 
     bindBackToDashButtons(canvas);
     document.getElementById('offline-video-btn')?.addEventListener('click', setVideoStreamOffline);
     document.getElementById('offline-audio-btn')?.addEventListener('click', setAudioStreamOffline);
+    document.getElementById('offline-open-updates-btn')?.addEventListener('click', () => switchAdminTask('updates'));
+}
+
+function renderAppUpdatesWorkspace(canvas) {
+    const rel = consoleState.appRelease || {};
+    const curName = rel.versionName || '2.5';
+    const curCode = Number(rel.versionCode) || 7;
+    const curUrl = rel.apkUrl || 'https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.5';
+    const curNotes = rel.releaseNotes || 'Standard YouTube-style Watch Live video player & in-app automatic APK updates.';
+    const curMandatory = Boolean(rel.mandatory);
+    const updatedInfo = rel.publishedAt
+        ? `Last pushed: ${new Date(rel.publishedAt).toLocaleString()} by ${escapeHtml(rel.updatedBy || 'Admin')}`
+        : 'Not pushed to Supabase yet';
+
+    canvas.innerHTML = `
+        ${renderSubHeader(
+            'Mobile App Updates (OTA Release)',
+            'Push an Android APK update notification directly to users running v2.5+ and manage the live APK release feed.',
+            `<span class="status-chip mint">LIVE MANIFEST: v${escapeHtml(curName)} (Code ${curCode})</span>`
+        )}
+        <div class="hq-card" style="max-width:660px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:14px; padding:12px 14px; border-radius:12px; background:#f0fdfa; border:1px solid #99f6e4;">
+                <div>
+                    <div style="font-weight:700; color:#0f766e; font-size:13.5px;">Over-the-Air Android App Release</div>
+                    <div style="font-size:12px; color:#475569; margin-top:2px;">${updatedInfo}</div>
+                </div>
+                <a href="${escapeHtml(curUrl)}" target="_blank" rel="noopener noreferrer" class="btn-pill-outline" style="font-size:12px; text-decoration:none;">
+                    <i class="fa-solid fa-download"></i> Test APK Link
+                </a>
+            </div>
+
+            <form id="admin-app-release-form" style="display:flex; flex-direction:column; gap:14px;">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+                    <div>
+                        <label for="app-release-version-name" style="display:block; font-size:12px; font-weight:700; color:#334155; margin-bottom:6px;">Version Name (shown to users)</label>
+                        <input type="text" id="app-release-version-name" class="hq-input" value="${escapeHtml(curName)}" placeholder="e.g. 2.5 or 2.6" required>
+                    </div>
+                    <div>
+                        <label for="app-release-version-code" style="display:block; font-size:12px; font-weight:700; color:#334155; margin-bottom:6px;">Android Version Code (must increase)</label>
+                        <input type="number" id="app-release-version-code" class="hq-input" value="${curCode}" min="1" step="1" required>
+                    </div>
+                </div>
+
+                <div>
+                    <label for="app-release-apk-url" style="display:block; font-size:12px; font-weight:700; color:#334155; margin-bottom:6px;">HTTPS APK Download URL</label>
+                    <input type="url" id="app-release-apk-url" class="hq-input" value="${escapeHtml(curUrl)}" placeholder="https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.5" required>
+                </div>
+
+                <div>
+                    <label for="app-release-notes" style="display:block; font-size:12px; font-weight:700; color:#334155; margin-bottom:6px;">Release Notes (What's New)</label>
+                    <textarea id="app-release-notes" class="hq-input" rows="3" placeholder="Summarize improvements for church members...">${escapeHtml(curNotes)}</textarea>
+                </div>
+
+                <label style="display:flex; align-items:center; gap:9px; font-size:13px; color:#334155; cursor:pointer;">
+                    <input type="checkbox" id="app-release-mandatory" ${curMandatory ? 'checked' : ''} style="width:16px; height:16px;">
+                    <span><strong>Mandatory Update</strong> (hide "Later" button until updated)</span>
+                </label>
+
+                <button type="submit" id="push-app-release-btn" class="btn-pill-teal" style="height:44px; font-weight:700;">
+                    <i class="fa-solid fa-paper-plane"></i> Push App Update to Installed Apps
+                </button>
+            </form>
+        </div>
+    `;
+
+    bindBackToDashButtons(canvas);
+
+    document.getElementById('admin-app-release-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const versionName = document.getElementById('app-release-version-name')?.value?.trim() || '';
+        const versionCode = parseInt(document.getElementById('app-release-version-code')?.value || '0', 10);
+        const apkUrl = document.getElementById('app-release-apk-url')?.value?.trim() || '';
+        const releaseNotes = document.getElementById('app-release-notes')?.value?.trim() || '';
+        const mandatory = Boolean(document.getElementById('app-release-mandatory')?.checked);
+
+        if (!versionName || !Number.isFinite(versionCode) || versionCode < 1) {
+            alert('Enter a valid Version Name and numeric Android Version Code.');
+            return;
+        }
+        if (!/^https:\/\/.+/i.test(apkUrl)) {
+            alert('APK Download URL must start with https://');
+            return;
+        }
+
+        const btn = document.getElementById('push-app-release-btn');
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Pushing Update...';
+        }
+
+        try {
+            const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim() || 'Admin';
+            const nowIso = new Date().toISOString();
+            const payload = {
+                versionCode,
+                versionName,
+                apkUrl,
+                releaseNotes,
+                mandatory,
+                publishedAt: nowIso,
+                updatedBy: adminName
+            };
+            const { error } = await supabase.from('app_settings').upsert({
+                key: 'app_release',
+                value: payload,
+                last_updated: nowIso,
+                updated_by: adminName
+            });
+            if (error) throw error;
+
+            consoleState.appRelease = payload;
+            alert(`Android App Update v${versionName} (Code ${versionCode}) pushed! Connected apps will now receive the update prompt.`);
+            renderAppUpdatesWorkspace(canvas);
+        } catch (err) {
+            alert('Failed to push app update: ' + (err?.message || err));
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Push App Update to Installed Apps';
+            }
+        }
+    });
 }
 
 async function setVideoStreamOffline(options = {}) {

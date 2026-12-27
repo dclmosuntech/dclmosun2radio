@@ -154,7 +154,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         const isRestrictedInApp = /FBAN|FBAV|Instagram|WhatsApp|Snapchat|TikTok|BytedanceWebview|Musical_ly/i.test(ua);
         if (isRestrictedInApp && typeof window._showNotifStatusToast === 'function') {
-            window._showNotifStatusToast("Downloading v2.1 APK (12.8 MB). If your chat browser blocks it, tap ⋮ and select 'Open in Chrome'.");
+            window._showNotifStatusToast("Downloading v2.5 APK. If your chat browser blocks it, tap \u22ee and select 'Open in Chrome'.");
         }
         return true;
     };

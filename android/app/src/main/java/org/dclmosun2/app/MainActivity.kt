@@ -172,12 +172,27 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 ) { innerPadding ->
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        when (uiState.currentScreen) {
+                        val homeUpdate = uiState.availableUpdate
+                        if (uiState.currentScreen == AppScreen.HOME && homeUpdate != null && !uiState.updateBannerDismissed) {
+                            org.dclmosun2.app.ui.components.HomeAppUpdateBanner(
+                                release = homeUpdate,
+                                downloading = uiState.updateDownloading,
+                                progress = uiState.updateDownloadProgress,
+                                onUpdateClick = { viewModel.openUpdateDialog() },
+                                onDismiss = { viewModel.dismissUpdateBanner() }
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                        ) {
+                            when (uiState.currentScreen) {
                             AppScreen.HOME -> HomeScreen(
                                 banners = uiState.banners,
                                 liveAudio = uiState.liveAudio,
@@ -295,10 +310,30 @@ class MainActivity : ComponentActivity() {
                                 onToggleKeepAlive = { enabled -> viewModel.setKeepAliveMinimized(enabled) },
                                 onToggleLockscreenDock = { enabled -> viewModel.setLockscreenDockEnabled(enabled) },
                                 onRequestNotificationPermission = { requestNotificationsOrOpenSettings() },
-                                onRequestBatteryOptimizationExemption = { requestBatteryOptimizationExemption() }
+                                onRequestBatteryOptimizationExemption = { requestBatteryOptimizationExemption() },
+                                availableUpdateVersion = uiState.availableUpdate?.versionName,
+                                onCheckForUpdates = { viewModel.checkForAppUpdates(manual = true) }
                             )
                         }
+                        }
                     }
+                }
+
+                val dialogUpdate = uiState.availableUpdate
+                if (uiState.showUpdateDialog && dialogUpdate != null) {
+                    org.dclmosun2.app.ui.components.AppUpdateDialog(
+                        release = dialogUpdate,
+                        downloading = uiState.updateDownloading,
+                        progress = uiState.updateDownloadProgress,
+                        downloadedReady = !uiState.downloadedApkPath.isNullOrBlank(),
+                        errorMessage = uiState.updateError,
+                        onStartUpdate = {
+                            viewModel.startApkDownloadAndInstall { apkFile ->
+                                handleApkInstallReady(apkFile)
+                            }
+                        },
+                        onDismiss = { viewModel.dismissUpdateDialog() }
+                    )
                 }
 
                 val gated = uiState.gatedFeatureTitle
@@ -326,10 +361,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var pendingInstallApkFile: java.io.File? = null
+
     override fun onResume() {
         super.onResume()
         refreshPermissionStates()
+        val pendingFile = pendingInstallApkFile
+        if (pendingFile != null && org.dclmosun2.app.update.AppUpdater.canRequestPackageInstalls(this)) {
+            pendingInstallApkFile = null
+            handleApkInstallReady(pendingFile)
+        }
     }
+
+    private fun handleApkInstallReady(apkFile: java.io.File) {
+        if (!apkFile.exists()) {
+            viewModel.showToast("Update file not found. Please tap Update Now again.")
+            return
+        }
+        if (!org.dclmosun2.app.update.AppUpdater.canRequestPackageInstalls(this)) {
+            pendingInstallApkFile = apkFile
+            viewModel.showToast("Allow 'Install unknown apps' once, then return to install v${uiStateVersionLabel()}.")
+            runCatching {
+                startActivity(org.dclmosun2.app.update.AppUpdater.buildInstallPermissionIntent(this))
+            }.onFailure {
+                pendingInstallApkFile = null
+                viewModel.showToast("Unable to open Android install permission settings.")
+            }
+            return
+        }
+        org.dclmosun2.app.update.AppUpdater.launchApkInstall(this, apkFile).onFailure { err ->
+            viewModel.showToast(err.message ?: "Could not launch APK installer.")
+        }
+    }
+
+    private fun uiStateVersionLabel(): String =
+        viewModel.uiState.value.availableUpdate?.versionName ?: org.dclmosun2.app.BuildConfig.VERSION_NAME
 
     override fun onStop() {
         super.onStop()

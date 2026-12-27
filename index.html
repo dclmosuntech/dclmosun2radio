@@ -8,7 +8,7 @@
     <link rel="shortcut icon" type="image/png" href="/dclm%20logo.png">
     <link rel="apple-touch-icon" href="/dclm%20logo.png">
     <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css">
-    <link rel="stylesheet" href="/style.css?v=20261227_v28_yt_dvr">
+    <link rel="stylesheet" href="/style.css?v=20261227_v29_yt_clean">
 </head>
 <body>
 
@@ -377,10 +377,10 @@
                     </div>
                     <div class="app-download-text">
                         <h3>Download Android App</h3>
-                        <p>DCLM OSUN II Mobile (v2.4 Release APK &bull; 12.8 MB) &mdash; Listen live &amp; access Bible &amp; Hymns offline</p>
+                        <p>DCLM OSUN II Mobile (v2.5 Release APK &bull; Auto-Update Ready) &mdash; Listen live &amp; access Bible &amp; Hymns offline</p>
                     </div>
                 </div>
-                <a href="/downloads/DCLM-OSUN-II.apk?v=2.4" id="home-download-apk-btn" class="app-download-btn" onclick="return window.handleApkDownloadClick ? window.handleApkDownloadClick(event, this) : true">
+                <a href="/downloads/DCLM-OSUN-II.apk?v=2.5" id="home-download-apk-btn" class="app-download-btn" onclick="return window.handleApkDownloadClick ? window.handleApkDownloadClick(event, this) : true">
                     <i class="fa-brands fa-android"></i> Download APK
                 </a>
             </section>
@@ -483,16 +483,12 @@
                             <i class="fa-solid fa-users"></i> <span id="live-viewer-count">0</span> watching
                         </div>
 
-                        <button type="button" id="video-overlay-fs-btn" class="video-fs-overlay-btn" style="display:none;" onclick="window.toggleVideoFullscreen()" title="Enlarge / Full Screen">
-                            <i class="fa-solid fa-expand"></i> <span>Full Screen</span>
-                        </button>
-
                         <button type="button" id="video-unmute-overlay-btn" class="video-unmute-overlay-btn" style="display:none;" onclick="window.unmuteLiveVideo()" title="Unmute Broadcast Audio">
                             <i class="fa-solid fa-volume-xmark"></i> <span>Tap to Unmute Audio</span>
                         </button>
                     </div>
 
-                    <!-- Video Controls Toolbar (Theater, PiP, Sync Live, Reload, Fullscreen) -->
+                    <!-- Compact Broadcast Utility Toolbar (below player; Fullscreen & DVR live inside YouTube player bar) -->
                     <div class="player-quick-toolbar" id="player-quick-toolbar">
                         <div class="toolbar-left-group">
                             <button type="button" class="toolbar-tool-btn" id="btn-theater-mode" onclick="window.toggleTheaterMode()" title="Theater / Cinema Mode">
@@ -508,9 +504,6 @@
                             </button>
                             <button type="button" class="toolbar-tool-btn" onclick="window.syncActiveLivestreamPlayer(true)" title="Reload Stream">
                                 <i class="fa-solid fa-arrows-rotate"></i> <span>Reload</span>
-                            </button>
-                            <button type="button" class="toolbar-tool-btn" id="btn-fullscreen-mode" onclick="window.toggleVideoFullscreen()" title="Full Screen View">
-                                <i class="fa-solid fa-maximize"></i> <span>Full Screen</span>
                             </button>
                         </div>
                     </div>
@@ -823,9 +816,9 @@
                     <span id="account-bg-status-pill" style="flex: 0 0 auto; white-space: nowrap; margin-left: auto; margin-right: 8px; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.75);">Checking...</span>
                     <i class="fa-solid fa-chevron-right arrow-icon" style="margin-left: 0; flex-shrink: 0;"></i>
                 </div>
-                <a href="/downloads/DCLM-OSUN-II.apk?v=2.4" class="menu-item web-apk-download-only" id="account-download-apk-link" style="text-decoration: none; color: inherit;" onclick="return window.handleApkDownloadClick ? window.handleApkDownloadClick(event, this) : true">
+                <a href="/downloads/DCLM-OSUN-II.apk?v=2.5" class="menu-item web-apk-download-only" id="account-download-apk-link" style="text-decoration: none; color: inherit;" onclick="return window.handleApkDownloadClick ? window.handleApkDownloadClick(event, this) : true">
                     <i class="fa-brands fa-android menu-icon" style="color: #38ef7d;"></i>
-                    <span>Download Android App (v2.4 APK &bull; 12.8 MB)</span>
+                    <span>Download Android App (v2.5 Release APK)</span>
                     <i class="fa-solid fa-download arrow-icon" style="color: #38ef7d;"></i>
                 </a>
             </div>
@@ -2069,13 +2062,13 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261226_v24_fast_radio"></script>
+    <script src="/app.js?v=20261227_v29_yt_clean"></script>
     
-    <script type="module" src="/supabase-config.js?v=20261227_v26_studio_pro"></script>
+    <script type="module" src="/supabase-config.js?v=20261227_v29_yt_clean"></script>
     <script src="/bible-reader.js?v=20261226_v24_fast_radio" defer></script>
     <script src="/hymns.js?v=20261226_v24_fast_radio" defer></script>
     <script src="/vendor/hls.min.js" defer></script>
-    <script src="/live-stream.js?v=20261227_v28_yt_dvr" defer></script>
+    <script src="/live-stream.js?v=20261227_v29_yt_clean" defer></script>
 
     <!-- Phone Number Country Code Select and Dynamic Validation Engine -->
     <script>

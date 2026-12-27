@@ -1,0 +1,8 @@
+{
+  "versionCode": 7,
+  "versionName": "2.5",
+  "apkUrl": "https://dclmosun2.vercel.app/downloads/DCLM-OSUN-II.apk?v=2.5",
+  "releaseNotes": "YouTube-standard Live Video Player (clean single Fullscreen icon, -10s/+10s, Live DVR rewind & Sync to Live), <1s stream sync, and built-in In-App Updater.",
+  "mandatory": false,
+  "publishedAt": "2026-12-27T11:30:00Z"
+}

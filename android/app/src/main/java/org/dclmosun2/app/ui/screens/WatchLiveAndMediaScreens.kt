@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,12 +41,15 @@ import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Groups
@@ -54,11 +58,13 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
@@ -71,6 +77,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,7 +87,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,6 +99,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -128,6 +139,8 @@ import org.dclmosun2.app.data.VideoTrack
 import org.dclmosun2.app.media.LiveWebSocketDataSource
 import org.dclmosun2.app.ui.FloatingReaction
 import org.dclmosun2.app.ui.theme.DclmColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.util.concurrent.TimeUnit
 
 @Composable
@@ -291,6 +304,21 @@ fun WatchLiveScreen(
     var isFullscreen by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
 
+    val trimmedUrl = liveVideo.videoUrl.trim()
+    val lowerUrl = trimmedUrl.lowercase()
+    val isYouTubeOrFbUrl = lowerUrl.contains("youtube") || lowerUrl.contains("youtu.be") || lowerUrl.contains("facebook")
+    val isDirectVideo = trimmedUrl.isNotEmpty() && !isYouTubeOrFbUrl && (
+        lowerUrl.contains("/video-live") ||
+        liveVideo.sourceMode.equals("browser-relay", ignoreCase = true) ||
+        liveVideo.wsVideoUrl.isNotBlank() ||
+        liveVideo.hlsVideoUrl.isNotBlank() ||
+        lowerUrl.contains(".m3u8") ||
+        lowerUrl.contains(".mp4") ||
+        lowerUrl.contains(".webm") ||
+        lowerUrl.contains(".mkv") ||
+        lowerUrl.contains("supabase.co/storage")
+    )
+
     val playerSlot = remember(liveVideo) {
         movableContentOf {
             EmbeddedOrNativeVideoPlayer(
@@ -299,6 +327,8 @@ fun WatchLiveScreen(
                 hlsVideoUrl = liveVideo.hlsVideoUrl,
                 mimeType = liveVideo.mimeType,
                 sourceMode = liveVideo.sourceMode,
+                isFullscreen = isFullscreen,
+                isLiveStream = true,
                 onToggleFullscreen = { isFullscreen = !isFullscreen }
             )
         }
@@ -332,26 +362,6 @@ fun WatchLiveScreen(
                     .background(Color.Black)
             ) {
                 playerSlot()
-
-                Surface(
-                    color = Color.Black.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(16.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { isFullscreen = false }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Rounded.FullscreenExit, contentDescription = "Exit Full Screen", tint = Color.White, modifier = Modifier.size(18.dp))
-                        Text("Exit Full Screen", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
             }
         }
     }
@@ -379,26 +389,28 @@ fun WatchLiveScreen(
                     playerSlot()
                 }
 
-                // Red LIVE badge top-left matching .live-badge-tag
-                Surface(
-                    color = DclmColors.CoralAccent,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                // Red LIVE badge top-left (only needed for iframe embeds where YouTube compose bar is not overlaid)
+                if (!isDirectVideo) {
+                    Surface(
+                        color = DclmColors.CoralAccent,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        }
                     }
                 }
 
@@ -420,32 +432,11 @@ fun WatchLiveScreen(
                     }
                 }
 
-                // Enlarge / Fullscreen button bottom-left of player frame
-                Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, DclmColors.CyanAccent.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { isFullscreen = true }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Rounded.Fullscreen, contentDescription = "Full Screen", tint = DclmColors.CyanAccent, modifier = Modifier.size(15.dp))
-                        Text("Full Screen", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Floating reactions bottom-right
+                // Floating reactions bottom-right (elevated slightly above bottom player bar)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp),
+                        .padding(end = 10.dp, bottom = 52.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     reactions.takeLast(5).forEach { r ->
@@ -669,11 +660,16 @@ fun EmbeddedOrNativeVideoPlayer(
     hlsVideoUrl: String = "",
     mimeType: String = "",
     sourceMode: String = "",
+    isFullscreen: Boolean = false,
+    isLiveStream: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val trimmed = url.trim()
     val lower = trimmed.lowercase()
+    var internalFullscreen by remember { mutableStateOf(false) }
+    val effectiveFullscreen = if (onToggleFullscreen != null) isFullscreen else internalFullscreen
+    val toggleFullscreenAction = onToggleFullscreen ?: { internalFullscreen = !internalFullscreen }
 
     val isYouTubeOrFb = lower.contains("youtube") || lower.contains("youtu.be") || lower.contains("facebook")
     val isRelayVideo = !isYouTubeOrFb && (
@@ -738,7 +734,7 @@ fun EmbeddedOrNativeVideoPlayer(
                 .build()
 
             val okHttpFactory = OkHttpDataSource.Factory(streamHttpClient)
-                .setUserAgent("DCLM-Osun-II-Android/2.3")
+                .setUserAgent("DCLM-Osun-II-Android/2.5")
             val httpAndLocalFactory = DefaultDataSource.Factory(context, okHttpFactory)
             val wsDataSourceFactory = LiveWebSocketDataSource.Factory(streamHttpClient)
             val routingFactory = DataSource.Factory {
@@ -765,9 +761,10 @@ fun EmbeddedOrNativeVideoPlayer(
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 1200,
                     /* maxBufferMs = */ 5000,
-                    /* bufferForPlaybackMs = */ 350,
-                    /* bufferForPlaybackAfterRebufferMs = */ 900
+                    /* bufferForPlaybackMs = */ 300,
+                    /* bufferForPlaybackAfterRebufferMs = */ 800
                 )
+                .setBackBuffer(/* backBufferDurationMs = */ 180_000, /* retainBackBufferFromKeyframe = */ true)
                 .build()
 
             ExoPlayer.Builder(context)
@@ -811,29 +808,59 @@ fun EmbeddedOrNativeVideoPlayer(
             }
         }
 
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                    keepScreenOn = true
-                    if (onToggleFullscreen != null) {
-                        setFullscreenButtonClickListener { onToggleFullscreen() }
-                    }
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
+        val playerStage = remember(exoPlayer, isLiveStream, isRelayVideo) {
+            movableContentOf {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = false
+                                keepScreenOn = true
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        update = { pv ->
+                            if (pv.player !== exoPlayer) pv.player = exoPlayer
+                            pv.useController = false
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    YouTubeVideoOverlay(
+                        exoPlayer = exoPlayer,
+                        isLiveStream = isLiveStream || isRelayVideo,
+                        isFullscreen = effectiveFullscreen,
+                        onToggleFullscreen = toggleFullscreenAction
                     )
                 }
-            },
-            update = { pv ->
-                if (pv.player !== exoPlayer) pv.player = exoPlayer
-                if (onToggleFullscreen != null) {
-                    pv.setFullscreenButtonClickListener { onToggleFullscreen() }
+            }
+        }
+
+        if (onToggleFullscreen == null && internalFullscreen) {
+            Dialog(
+                onDismissRequest = { internalFullscreen = false },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) {
+                    playerStage()
                 }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            playerStage()
+        }
     } else {
         val embedHtml = remember(trimmed) {
             val ytId = extractYouTubeId(trimmed)
@@ -885,6 +912,400 @@ fun EmbeddedOrNativeVideoPlayer(
             modifier = Modifier.fillMaxSize()
         )
     }
+}
+
+@Composable
+private fun YouTubeVideoOverlay(
+    exoPlayer: ExoPlayer,
+    isLiveStream: Boolean,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit
+) {
+    var isPlaying by remember(exoPlayer) { mutableStateOf(exoPlayer.isPlaying) }
+    var isBuffering by remember(exoPlayer) { mutableStateOf(exoPlayer.playbackState == Player.STATE_BUFFERING) }
+    var isMuted by remember(exoPlayer) { mutableStateOf(exoPlayer.volume == 0f) }
+    var playbackSpeed by remember(exoPlayer) { mutableFloatStateOf(exoPlayer.playbackParameters.speed) }
+    var currentPosMs by remember(exoPlayer) { mutableLongStateOf(0L) }
+    var liveEdgeMs by remember(exoPlayer) { mutableLongStateOf(4_000L) }
+    var behindMs by remember(exoPlayer) { mutableLongStateOf(0L) }
+    var isDynamicLive by remember(exoPlayer) { mutableStateOf(isLiveStream) }
+    var controlsVisible by remember(exoPlayer) { mutableStateOf(true) }
+    var lastInteractionMs by remember(exoPlayer) { mutableLongStateOf(System.currentTimeMillis()) }
+    var isScrubbing by remember(exoPlayer) { mutableStateOf(false) }
+    var scrubRatio by remember(exoPlayer) { mutableFloatStateOf(1f) }
+    var seekToastText by remember(exoPlayer) { mutableStateOf<String?>(null) }
+    var seekToastLeft by remember(exoPlayer) { mutableStateOf(false) }
+
+    LaunchedEffect(seekToastText) {
+        if (seekToastText != null) {
+            delay(550L)
+            seekToastText = null
+        }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        while (isActive) {
+            isPlaying = exoPlayer.isPlaying
+            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+            isMuted = exoPlayer.volume == 0f
+            playbackSpeed = exoPlayer.playbackParameters.speed
+
+            val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dynamic = isLiveStream || exoPlayer.isCurrentMediaItemDynamic
+            isDynamicLive = dynamic
+
+            if (dynamic) {
+                val edge = maxOf(dur, buf, cur, 4_000L)
+                liveEdgeMs = edge
+                val liveOff = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
+                behindMs = liveOff ?: (edge - cur).coerceAtLeast(0L)
+                currentPosMs = cur
+            } else {
+                liveEdgeMs = maxOf(dur, cur, 1_000L)
+                currentPosMs = cur
+                behindMs = 0L
+            }
+
+            if (controlsVisible && !isScrubbing && isPlaying &&
+                System.currentTimeMillis() - lastInteractionMs > 3200L
+            ) {
+                controlsVisible = false
+            }
+            delay(250L)
+        }
+    }
+
+    val effectiveEnd = maxOf(liveEdgeMs, 4_000L)
+    val atLive = isDynamicLive && isPlaying && behindMs <= 2_400L
+    val currentRatio = when {
+        isScrubbing -> scrubRatio.coerceIn(0f, 1f)
+        atLive -> 1f
+        else -> (currentPosMs.toFloat() / effectiveEnd.toFloat()).coerceIn(0f, 1f)
+    }
+
+    val jumpRelative: (Long) -> Unit = { deltaMs ->
+        val edge = maxOf(liveEdgeMs, exoPlayer.bufferedPosition, exoPlayer.currentPosition)
+        val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, edge)
+        if (isDynamicLive && (edge - target) <= 2_000L) {
+            exoPlayer.seekToDefaultPosition()
+            exoPlayer.setPlaybackSpeed(1f)
+        } else {
+            exoPlayer.seekTo(target)
+        }
+        exoPlayer.playWhenReady = true
+        seekToastLeft = deltaMs < 0L
+        seekToastText = if (deltaMs < 0L) "-10s" else "+10s"
+        lastInteractionMs = System.currentTimeMillis()
+        controlsVisible = true
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(exoPlayer, isDynamicLive) {
+                detectTapGestures(
+                    onTap = {
+                        controlsVisible = !controlsVisible
+                        if (controlsVisible) {
+                            lastInteractionMs = System.currentTimeMillis()
+                        }
+                    },
+                    onDoubleTap = { offset ->
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val relX = offset.x / width
+                        when {
+                            relX < 0.35f -> jumpRelative(-10_000L)
+                            relX > 0.65f -> jumpRelative(10_000L)
+                            else -> {
+                                if (exoPlayer.isPlaying) {
+                                    exoPlayer.pause()
+                                    controlsVisible = true
+                                } else {
+                                    exoPlayer.play()
+                                    lastInteractionMs = System.currentTimeMillis()
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+    ) {
+        if (isBuffering && isPlaying) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.62f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.6.dp,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        } else if (!isPlaying) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable {
+                        exoPlayer.play()
+                        lastInteractionMs = System.currentTimeMillis()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        }
+
+        if (seekToastText != null) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(if (seekToastLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 24.dp)
+            ) {
+                Text(
+                    seekToastText.orEmpty(),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible || !isPlaying,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.72f),
+                                Color.Black.copy(alpha = 0.92f)
+                            )
+                        )
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Slider(
+                    value = currentRatio,
+                    onValueChange = { ratio ->
+                        isScrubbing = true
+                        scrubRatio = ratio
+                        lastInteractionMs = System.currentTimeMillis()
+                    },
+                    onValueChangeFinished = {
+                        val targetMs = (scrubRatio * effectiveEnd).toLong().coerceIn(0L, effectiveEnd)
+                        if (isDynamicLive && scrubRatio >= 0.97f) {
+                            exoPlayer.seekToDefaultPosition()
+                            exoPlayer.setPlaybackSpeed(1f)
+                        } else {
+                            exoPlayer.seekTo(targetMs)
+                        }
+                        exoPlayer.playWhenReady = true
+                        isScrubbing = false
+                        lastInteractionMs = System.currentTimeMillis()
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFFFF0033),
+                        activeTrackColor = Color(0xFFFF0033),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.30f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (exoPlayer.isPlaying) {
+                                    exoPlayer.pause()
+                                    controlsVisible = true
+                                } else {
+                                    exoPlayer.play()
+                                    lastInteractionMs = System.currentTimeMillis()
+                                }
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { jumpRelative(-10_000L) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Replay10,
+                                contentDescription = "Back 10s",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { jumpRelative(10_000L) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Forward10,
+                                contentDescription = "Forward 10s",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                exoPlayer.volume = if (isMuted) 1f else 0f
+                                lastInteractionMs = System.currentTimeMillis()
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        if (isDynamicLive) {
+                            Surface(
+                                color = if (atLive) Color.Transparent else Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        exoPlayer.seekToDefaultPosition()
+                                        exoPlayer.setPlaybackSpeed(1f)
+                                        exoPlayer.playWhenReady = true
+                                        exoPlayer.play()
+                                        lastInteractionMs = System.currentTimeMillis()
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (atLive) Color(0xFFFF1744) else Color(0xFF94A3B8))
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (atLive) "LIVE" else "GO LIVE (-${formatClockSeconds(behindMs / 1000L)})",
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "${formatClockSeconds(currentPosMs / 1000L)} / ${formatClockSeconds(effectiveEnd / 1000L)}",
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.5f)
+                                    val idx = speeds.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.05f }
+                                    val next = speeds[(idx + 1).coerceAtLeast(0) % speeds.size]
+                                    val targetSpeed = if (isDynamicLive && atLive && next > 1.0f) 1.0f else next
+                                    exoPlayer.setPlaybackSpeed(targetSpeed)
+                                    lastInteractionMs = System.currentTimeMillis()
+                                }
+                        ) {
+                            Text(
+                                text = if (kotlin.math.abs(playbackSpeed - 1.0f) < 0.05f) "1x"
+                                else "${playbackSpeed.toString().removeSuffix(".0")}x",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                lastInteractionMs = System.currentTimeMillis()
+                                onToggleFullscreen()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                contentDescription = if (isFullscreen) "Exit Full Screen" else "Full Screen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatClockSeconds(totalSec: Long): String {
+    val s = totalSec.coerceAtLeast(0L)
+    val hrs = s / 3600L
+    val mins = (s % 3600L) / 60L
+    val secs = s % 60L
+    return if (hrs > 0L) "%d:%02d:%02d".format(hrs, mins, secs)
+    else "%d:%02d".format(mins, secs)
 }
 
 private fun extractYouTubeId(url: String): String? {

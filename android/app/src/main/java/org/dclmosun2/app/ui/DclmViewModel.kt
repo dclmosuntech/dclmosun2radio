@@ -105,7 +105,14 @@ data class DclmUiState(
     val keepAliveMinimized: Boolean = true,
     val lockscreenDockEnabled: Boolean = true,
     val notificationsGranted: Boolean = false,
-    val batteryOptimizationIgnored: Boolean = false
+    val batteryOptimizationIgnored: Boolean = false,
+    val availableUpdate: org.dclmosun2.app.update.AppReleaseInfo? = null,
+    val showUpdateDialog: Boolean = false,
+    val updateBannerDismissed: Boolean = false,
+    val updateDownloading: Boolean = false,
+    val updateDownloadProgress: Float = 0f,
+    val updateError: String? = null,
+    val downloadedApkPath: String? = null
 )
 
 class DclmViewModel(application: Application) : AndroidViewModel(application) {
@@ -140,7 +147,9 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
         radioController.updateCatalog(_uiState.value.radioTracks)
         supabaseRepo.startRealtime()
         observeRealtimeEvents()
+        observeAppReleaseUpdates()
         loadInitialData()
+        checkForAppUpdates(manual = false)
         startLivePollLoop()
     }
 
@@ -707,6 +716,116 @@ class DclmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearToast() {
         _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    private fun observeAppReleaseUpdates() {
+        viewModelScope.launch {
+            org.dclmosun2.app.update.AppUpdater.realtimeReleases.collect { release ->
+                _uiState.update { cur ->
+                    val alreadyHasNewer = cur.availableUpdate != null && cur.availableUpdate.versionCode >= release.versionCode
+                    if (alreadyHasNewer) cur
+                    else cur.copy(
+                        availableUpdate = release,
+                        showUpdateDialog = true,
+                        updateBannerDismissed = false,
+                        updateError = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = false) {
+        viewModelScope.launch {
+            if (manual) {
+                _uiState.update { it.copy(toastMessage = "Checking for app updates...") }
+            }
+            val latest = supabaseRepo.fetchLatestAppRelease()
+            if (latest != null) {
+                _uiState.update {
+                    it.copy(
+                        availableUpdate = latest,
+                        showUpdateDialog = true,
+                        updateBannerDismissed = false,
+                        updateError = null
+                    )
+                }
+            } else if (manual) {
+                _uiState.update {
+                    it.copy(
+                        availableUpdate = null,
+                        showUpdateDialog = false,
+                        toastMessage = "You are already on the latest version (v${org.dclmosun2.app.BuildConfig.VERSION_NAME})."
+                    )
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_uiState.value.availableUpdate != null) {
+            _uiState.update { it.copy(showUpdateDialog = true, updateError = null) }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_uiState.value.updateDownloading) return
+        _uiState.update { it.copy(showUpdateDialog = false, updateError = null) }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(updateBannerDismissed = true) }
+    }
+
+    fun startApkDownloadAndInstall(onApkReady: (java.io.File) -> Unit) {
+        val rel = _uiState.value.availableUpdate ?: return
+        if (_uiState.value.updateDownloading) return
+
+        val existingPath = _uiState.value.downloadedApkPath
+        if (!existingPath.isNullOrBlank()) {
+            val cached = java.io.File(existingPath)
+            if (cached.exists() && cached.length() >= 1_000_000L) {
+                onApkReady(cached)
+                return
+            }
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateDownloading = true,
+                    updateDownloadProgress = 0.02f,
+                    updateError = null
+                )
+            }
+            val result = org.dclmosun2.app.update.AppUpdater.downloadApkUpdate(
+                context = getApplication(),
+                httpClient = supabaseRepo.httpClient,
+                apkUrl = rel.apkUrl,
+                onProgress = { pct ->
+                    _uiState.update { cur -> cur.copy(updateDownloadProgress = pct) }
+                }
+            )
+            result.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        updateDownloading = false,
+                        updateDownloadProgress = 1f,
+                        downloadedApkPath = file.absolutePath,
+                        updateError = null
+                    )
+                }
+                onApkReady(file)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        updateDownloading = false,
+                        updateDownloadProgress = 0f,
+                        updateError = err.message ?: "Unable to download update."
+                    )
+                }
+            }
+        }
     }
 
     override fun onCleared() {
