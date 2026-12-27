@@ -9,6 +9,107 @@
 
 const WEBM_CLUSTER_ID = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
 
+function detectFmp4Keyframe(moofBuf, mdatBuf) {
+    if (!moofBuf || moofBuf.length < 8 || !mdatBuf || mdatBuf.length < 8) return false;
+    // 1. Inspect ALL moof -> traf -> (tfhd default flags + trun sample flags)
+    // bit 16 = 0x00010000: sample_is_non_sync_sample (if any traf marks non-sync, fragment is not an IDR keyframe)
+    let sawSyncFlag = false;
+    let pos = 8;
+    while (pos + 8 <= moofBuf.length) {
+        const size = moofBuf.readUInt32BE(pos);
+        const type = moofBuf.toString('ascii', pos + 4, pos + 8);
+        if (size < 8 || pos + size > moofBuf.length) break;
+        if (type === 'traf') {
+            let tfhdFlagsVal = null;
+            let trunSampleFlags = null;
+            let tPos = pos + 8;
+            while (tPos + 8 <= pos + size) {
+                const subSize = moofBuf.readUInt32BE(tPos);
+                const subType = moofBuf.toString('ascii', tPos + 4, tPos + 8);
+                if (subSize < 8 || tPos + subSize > pos + size) break;
+                if (subType === 'tfhd' && subSize >= 16) {
+                    const tfFlags = moofBuf.readUInt32BE(tPos + 8) & 0x00ffffff;
+                    let c = tPos + 16; // fullbox(4) + track_id(4)
+                    if (tfFlags & 0x000001) c += 8; // base_data_offset
+                    if (tfFlags & 0x000002) c += 4; // sample_description_index
+                    if (tfFlags & 0x000008) c += 4; // default_sample_duration
+                    if (tfFlags & 0x000010) c += 4; // default_sample_size
+                    if ((tfFlags & 0x000020) && c + 4 <= tPos + subSize) {
+                        tfhdFlagsVal = moofBuf.readUInt32BE(c);
+                    }
+                } else if (subType === 'trun' && subSize >= 20) {
+                    const trFlags = moofBuf.readUInt32BE(tPos + 8) & 0x00ffffff;
+                    let cursor = tPos + 16; // fullbox(4), sample_count(4)
+                    if (trFlags & 0x000001) cursor += 4; // data_offset
+                    if (trFlags & 0x000004) {
+                        if (cursor + 4 <= tPos + subSize) {
+                            trunSampleFlags = moofBuf.readUInt32BE(cursor);
+                        }
+                    } else if (trFlags & 0x000400) {
+                        if (trFlags & 0x000100) cursor += 4;
+                        if (trFlags & 0x000200) cursor += 4;
+                        if (cursor + 4 <= tPos + subSize) {
+                            trunSampleFlags = moofBuf.readUInt32BE(cursor);
+                        }
+                    }
+                }
+                tPos += subSize;
+            }
+            const effectiveFlags = trunSampleFlags !== null ? trunSampleFlags : tfhdFlagsVal;
+            if (effectiveFlags !== null) {
+                if ((effectiveFlags & 0x00010000) !== 0) return false;
+                sawSyncFlag = true;
+            }
+        }
+        pos += size;
+    }
+    if (sawSyncFlag) return true;
+
+    // 2. Fallback: scan initial length-prefixed AVCC H.264 NAL units inside mdat for IDR slice (type 5) or SPS (type 7)
+    let mPos = 8;
+    for (let i = 0; i < 12 && mPos + 5 <= mdatBuf.length; i++) {
+        const nalLen = mdatBuf.readUInt32BE(mPos);
+        if (nalLen < 1 || mPos + 4 + nalLen > mdatBuf.length) break;
+        const nalType = mdatBuf[mPos + 4] & 0x1f;
+        if (nalType === 5 || nalType === 7) return true;
+        mPos += 4 + nalLen;
+    }
+    return false;
+}
+
+function detectWebmKeyframe(clusterBuf) {
+    // Scan first ~64 bytes for SimpleBlock (0xA3); flags byte after VINT track + int16 timecode has 0x80 for keyframe
+    const sbIdx = clusterBuf.indexOf(0xa3, 4);
+    if (sbIdx === -1 || sbIdx + 6 >= clusterBuf.length) return false;
+    let cursor = sbIdx + 1;
+    // Skip SimpleBlock VINT size
+    if (cursor >= clusterBuf.length) return false;
+    const szFirst = clusterBuf[cursor];
+    let lenBytes = 1;
+    if (szFirst) {
+        let mask = 0x80;
+        while (lenBytes <= 4 && (szFirst & mask) === 0) {
+            mask >>= 1;
+            lenBytes += 1;
+        }
+    }
+    cursor += lenBytes;
+    // Skip Track Number VINT (typically 1 byte 0x81 or 0x82) + 2 bytes relative timecode
+    if (cursor + 3 >= clusterBuf.length) return false;
+    const trkFirst = clusterBuf[cursor];
+    let trkBytes = 1;
+    if (trkFirst) {
+        let mask = 0x80;
+        while (trkBytes <= 4 && (trkFirst & mask) === 0) {
+            mask >>= 1;
+            trkBytes += 1;
+        }
+    }
+    cursor += trkBytes + 2;
+    if (cursor >= clusterBuf.length) return false;
+    return (clusterBuf[cursor] & 0x80) !== 0;
+}
+
 export class Fmp4VideoFramer {
     constructor(options = {}) {
         this.maxRetained = options.maxRetained || 300;
@@ -72,8 +173,9 @@ export class Fmp4VideoFramer {
             if (boxType === 'moof') {
                 this.pendingMoof = box;
             } else if (boxType === 'mdat' && this.pendingMoof) {
-                const fragBytes = Buffer.concat([this.pendingMoof, box]);
+                const moofBuf = this.pendingMoof;
                 this.pendingMoof = null;
+                const fragBytes = Buffer.concat([moofBuf, box]);
 
                 const now = Date.now();
                 const deltaSec = this.lastFragAt ? Math.min(3.5, Math.max(0.25, (now - this.lastFragAt) / 1000)) : 0.4;
@@ -82,6 +184,7 @@ export class Fmp4VideoFramer {
                 const entry = {
                     seq: this.nextSeq++,
                     durationSec: Number(deltaSec.toFixed(3)),
+                    isKeyframe: detectFmp4Keyframe(moofBuf, box),
                     bytes: fragBytes,
                 };
                 this.fragments.push(entry);
@@ -122,8 +225,15 @@ export class Fmp4VideoFramer {
             for (const b of picked) list.push(b);
             return list;
         }
-        // Replay only the single most recent complete [moof+mdat] fragment for ultra-low <0.5s live join latency
-        const recent = this.fragments.slice(-1);
+        // Always start from the most recent IDR keyframe fragment (keeping at least 2 fragments) so MSE decodes Frame 1 cleanly
+        let startIdx = Math.max(0, this.fragments.length - 3);
+        for (let i = this.fragments.length - 1; i >= Math.max(0, this.fragments.length - 10); i--) {
+            if (this.fragments[i]?.isKeyframe) {
+                startIdx = i;
+                break;
+            }
+        }
+        const recent = this.fragments.slice(startIdx);
         for (const f of recent) list.push(f.bytes);
         return list;
     }
@@ -219,7 +329,11 @@ export class WebmClusterFramer {
             const deltaSec = this.lastClusterAt ? Math.min(3.5, Math.max(0.25, (now - this.lastClusterAt) / 1000)) : 0.4;
             this.lastClusterAt = now;
 
-            this.recentClusters.push({ durationSec: Number(deltaSec.toFixed(3)), bytes: clusterBuf });
+            this.recentClusters.push({
+                durationSec: Number(deltaSec.toFixed(3)),
+                isKeyframe: detectWebmKeyframe(clusterBuf),
+                bytes: clusterBuf
+            });
             this.retainedBytes += clusterBuf.length;
             while (
                 this.recentClusters.length > 1 &&
@@ -256,7 +370,14 @@ export class WebmClusterFramer {
             for (const b of picked) list.push(b);
             return list;
         }
-        const recent = this.recentClusters.slice(-1);
+        let startIdx = Math.max(0, this.recentClusters.length - 3);
+        for (let i = this.recentClusters.length - 1; i >= Math.max(0, this.recentClusters.length - 10); i--) {
+            if (this.recentClusters[i]?.isKeyframe) {
+                startIdx = i;
+                break;
+            }
+        }
+        const recent = this.recentClusters.slice(startIdx);
         for (const c of recent) list.push(c.bytes);
         return list;
     }

@@ -310,6 +310,9 @@ function triggerSeekToast(side, text) {
 }
 
 function updateYtPlayerUi() {
+    const liveView = document.getElementById("live-view");
+    if (liveView && !liveView.classList.contains("active")) return;
+
     const videoEl = document.getElementById("live-video-player");
     const overlay = document.getElementById("yt-player-overlay");
     const liveBadge = document.getElementById("live-badge-tag");
@@ -318,23 +321,24 @@ function updateYtPlayerUi() {
     const isNativePlayer = Boolean(!isIframe && videoEl && videoEl.style.display !== 'none');
 
     if (overlay) {
-        overlay.style.display = isNativePlayer ? "flex" : "none";
+        const nextOv = isNativePlayer ? "flex" : "none";
+        if (overlay.style.display !== nextOv) overlay.style.display = nextOv;
     }
     if (liveBadge) {
-        // Keep YouTube-style single LIVE indicator inside the player bar when native player is active
-        liveBadge.style.display = isIframe ? "flex" : "none";
+        const nextLb = isIframe ? "flex" : "none";
+        if (liveBadge.style.display !== nextLb) liveBadge.style.display = nextLb;
     }
     const toolbarLeftGroup = document.querySelector("#player-quick-toolbar .toolbar-left-group");
     if (toolbarLeftGroup) {
-        // Theater & PiP buttons already live inside the YouTube bottom control bar on native playback
-        toolbarLeftGroup.style.display = isNativePlayer ? "none" : "flex";
+        const nextTl = isNativePlayer ? "none" : "flex";
+        if (toolbarLeftGroup.style.display !== nextTl) toolbarLeftGroup.style.display = nextTl;
     }
     if (isIframe) {
         const toolbarLiveBtn = document.getElementById("btn-sync-live-toolbar");
         if (toolbarLiveBtn) {
             toolbarLiveBtn.classList.remove("active");
             const spanEl = toolbarLiveBtn.querySelector("span");
-            if (spanEl) spanEl.textContent = "Sync to Live";
+            if (spanEl && spanEl.textContent !== "Sync to Live") spanEl.textContent = "Sync to Live";
         }
     }
     if (!isNativePlayer) return;
@@ -342,31 +346,41 @@ function updateYtPlayerUi() {
     const range = getLiveTimelineRange(videoEl);
     const span = Math.max(4, range.end - range.start);
     const behindSec = Math.max(0, range.end - range.cur);
-    const atLive = liveDvrState.followLive && !videoEl.paused && behindSec <= 2.2;
+    const atLive = liveDvrState.followLive && !videoEl.paused && behindSec <= 2.6;
 
     const playBtn = document.getElementById("yt-play-btn");
     if (playBtn) {
-        playBtn.innerHTML = videoEl.paused ? '<i class="fa-solid fa-play"></i>' : '<i class="fa-solid fa-pause"></i>';
+        const nextPlayState = videoEl.paused ? 'play' : 'pause';
+        if (playBtn.dataset.iconState !== nextPlayState) {
+            playBtn.dataset.iconState = nextPlayState;
+            playBtn.innerHTML = videoEl.paused ? '<i class="fa-solid fa-play"></i>' : '<i class="fa-solid fa-pause"></i>';
+        }
     }
     const centerPlay = document.getElementById("yt-center-play-btn");
     if (centerPlay) {
-        centerPlay.style.display = (videoEl.paused && !liveDvrState.scrubbing) ? "flex" : "none";
+        const nextCenterDisp = (videoEl.paused && !liveDvrState.scrubbing) ? "flex" : "none";
+        if (centerPlay.style.display !== nextCenterDisp) centerPlay.style.display = nextCenterDisp;
     }
     const spinner = document.getElementById("yt-buffer-spinner");
     if (spinner) {
-        const waiting = !videoEl.paused && videoEl.readyState < 3 && range.end - range.cur <= 0.1;
-        spinner.style.display = waiting ? "flex" : "none";
+        const waiting = !videoEl.paused && videoEl.readyState < 3 && range.end - range.cur <= 0.15;
+        const nextSpinDisp = waiting ? "flex" : "none";
+        if (spinner.style.display !== nextSpinDisp) spinner.style.display = nextSpinDisp;
     }
 
     const muteBtn = document.getElementById("yt-mute-btn");
     const volSlider = document.getElementById("yt-volume-slider");
     const effVol = videoEl.muted ? 0 : videoEl.volume;
     if (muteBtn) {
-        muteBtn.innerHTML = effVol === 0
-            ? '<i class="fa-solid fa-volume-xmark"></i>'
-            : (effVol < 0.5 ? '<i class="fa-solid fa-volume-low"></i>' : '<i class="fa-solid fa-volume-high"></i>');
+        const nextVolState = effVol === 0 ? '0' : (effVol < 0.5 ? 'low' : 'high');
+        if (muteBtn.dataset.volState !== nextVolState) {
+            muteBtn.dataset.volState = nextVolState;
+            muteBtn.innerHTML = effVol === 0
+                ? '<i class="fa-solid fa-volume-xmark"></i>'
+                : (effVol < 0.5 ? '<i class="fa-solid fa-volume-low"></i>' : '<i class="fa-solid fa-volume-high"></i>');
+        }
     }
-    if (volSlider && document.activeElement !== volSlider) {
+    if (volSlider && document.activeElement !== volSlider && volSlider.value !== String(effVol)) {
         volSlider.value = String(effVol);
     }
 
@@ -376,23 +390,28 @@ function updateYtPlayerUi() {
     const toolbarLiveBtn = document.getElementById("btn-sync-live-toolbar");
     if (range.isLiveStream) {
         if (livePill) livePill.classList.toggle("is-live", atLive);
-        if (liveText) liveText.textContent = atLive ? "LIVE" : `GO LIVE (${formatDvrOffset(behindSec)})`;
-        if (readout) readout.textContent = atLive ? "LIVE" : `${formatDvrOffset(behindSec)} behind`;
+        const nextPillTxt = atLive ? "LIVE" : `GO LIVE (${formatDvrOffset(behindSec)})`;
+        if (liveText && liveText.textContent !== nextPillTxt) liveText.textContent = nextPillTxt;
+        const nextReadout = atLive ? "LIVE" : `${formatDvrOffset(behindSec)} behind`;
+        if (readout && readout.textContent !== nextReadout) readout.textContent = nextReadout;
         if (toolbarLiveBtn) {
             toolbarLiveBtn.classList.toggle("active", !atLive);
             const spanEl = toolbarLiveBtn.querySelector("span");
-            if (spanEl) spanEl.textContent = atLive ? "Live Synced" : `Go Live (${formatDvrOffset(behindSec)})`;
+            const nextBtnTxt = atLive ? "Live Synced" : `Go Live (${formatDvrOffset(behindSec)})`;
+            if (spanEl && spanEl.textContent !== nextBtnTxt) spanEl.textContent = nextBtnTxt;
         }
     } else {
         if (livePill) livePill.classList.remove("is-live");
-        if (liveText) liveText.textContent = "VIDEO";
-        if (readout) readout.textContent = `${Math.floor(range.cur)}s / ${Math.floor(range.end)}s`;
+        if (liveText && liveText.textContent !== "VIDEO") liveText.textContent = "VIDEO";
+        const nextVodTxt = `${Math.floor(range.cur)}s / ${Math.floor(range.end)}s`;
+        if (readout && readout.textContent !== nextVodTxt) readout.textContent = nextVodTxt;
     }
 
     const speedBtn = document.getElementById("yt-speed-btn");
     if (speedBtn) {
         const shownSpeed = atLive ? 1 : (liveDvrState.userSpeed || videoEl.playbackRate || 1);
-        speedBtn.textContent = `${Number(shownSpeed.toFixed(2))}x`;
+        const nextSpd = `${Number(shownSpeed.toFixed(2))}x`;
+        if (speedBtn.textContent !== nextSpd) speedBtn.textContent = nextSpd;
     }
 
     const progressEl = document.getElementById("yt-seekbar-progress");
@@ -401,9 +420,10 @@ function updateYtPlayerUi() {
     const pct = liveDvrState.scrubbing
         ? Math.max(0, Math.min(100, liveDvrState.scrubRatio * 100))
         : (atLive ? 100 : Math.max(0, Math.min(100, ((range.cur - range.start) / span) * 100)));
-    if (progressEl) progressEl.style.width = `${pct.toFixed(2)}%`;
-    if (bufferedEl) bufferedEl.style.width = '100%';
-    if (thumbEl) thumbEl.style.left = `${pct.toFixed(2)}%`;
+    const pctStr = `${pct.toFixed(2)}%`;
+    if (progressEl && progressEl.style.width !== pctStr) progressEl.style.width = pctStr;
+    if (bufferedEl && bufferedEl.style.width !== '100%') bufferedEl.style.width = '100%';
+    if (thumbEl && thumbEl.style.left !== pctStr) thumbEl.style.left = pctStr;
 }
 
 window.syncToLiveEdge = function() {
@@ -717,9 +737,13 @@ function initYtPlayerControls() {
 }
 
 function pauseBackgroundAudioForVideo() {
-    const gp = document.getElementById("global-radio-player");
-    if (gp && !gp.paused) {
-        try { gp.pause(); } catch (_) {}
+    if (window.pauseGlobalRadioForExternalAudio) {
+        window.pauseGlobalRadioForExternalAudio(false);
+    } else {
+        const gp = document.getElementById("global-radio-player");
+        if (gp && !gp.paused) {
+            try { gp.pause(); } catch (_) {}
+        }
     }
 }
 
@@ -1033,14 +1057,15 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
 
             const drift = end - cur;
             if (liveDvrState.followLive) {
-                if (drift > 1.35) {
-                    videoElement.currentTime = Math.max(start, end - 0.18);
+                // Only hard-seek when decoder ALREADY has future frames (readyState >= 3) and fell > 4.2s behind
+                if (drift > 4.2 && videoElement.readyState >= 3) {
+                    videoElement.currentTime = Math.max(start, end - 0.8);
                     videoElement.playbackRate = 1.0;
-                } else if (drift > 0.65) {
-                    videoElement.playbackRate = 1.14;
-                } else if (drift > 0.36) {
-                    videoElement.playbackRate = 1.06;
-                } else if (drift <= 0.24 && videoElement.playbackRate !== 1.0) {
+                } else if (drift > 2.2) {
+                    videoElement.playbackRate = 1.15;
+                } else if (drift > 1.35) {
+                    videoElement.playbackRate = 1.07;
+                } else if (drift <= 0.9 && videoElement.playbackRate !== 1.0) {
                     videoElement.playbackRate = 1.0;
                 }
             } else if ((liveDvrState.userSpeed || 1) > 1.0 && drift <= 0.9) {
@@ -1050,7 +1075,7 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
         } catch (_) {}
     };
 
-    ctrl.latencySyncTimer = setInterval(pruneAndCatchUp, 250);
+    ctrl.latencySyncTimer = setInterval(pruneAndCatchUp, 350);
 
     const flushAppendQueue = () => {
         if (!ctrl.active || !ctrl.sb || ctrl.sb.updating || ms.readyState !== 'open') return;
@@ -1118,17 +1143,19 @@ function startWsMseVideoLive(videoElement, parsed, opts = {}) {
                         attemptAutoPlayVideo(videoElement, "Sanctuary Live DVR Playback");
                     }
                 } else if (!ctrl.firstPlayTried && ctrl.backfillSeekDone) {
-                    ctrl.firstPlayTried = true;
-                    try {
-                        if (bEnd > 0.25) {
-                            videoElement.currentTime = Math.max(bStart, bEnd - 0.18);
-                        }
-                    } catch (_) {}
-                    attemptAutoPlayVideo(videoElement, "Sanctuary Live (<1s real-time sync)");
+                    const bufferedSpan = bEnd - bStart;
+                    if (bufferedSpan >= 0.45) {
+                        ctrl.firstPlayTried = true;
+                        try {
+                            videoElement.playsInline = true;
+                            videoElement.setAttribute('playsinline', '');
+                            videoElement.currentTime = Math.max(bStart, bEnd - Math.min(0.85, bufferedSpan * 0.5));
+                        } catch (_) {}
+                        attemptAutoPlayVideo(videoElement, "Sanctuary Live (<1s real-time sync)");
+                    }
                 }
             }
             flushAppendQueue();
-            updateYtPlayerUi();
         });
         sb.addEventListener('error', () => {
             if (!ctrl.active) return;
@@ -1333,6 +1360,8 @@ function activateVerifiedLivestream(parsed, settings, forceReload) {
 
 function syncActiveLivestreamPlayer(forceReload = false) {
     const titleEl = document.getElementById("stream-broadcast-title");
+    const offlineCard = document.getElementById("live-stream-offline-card");
+    const onlineContent = document.getElementById("live-stream-online-content");
     const settings = window._liveVideoSettings || {};
     const isExplicitlyOffline = settings.isLive === false || settings.sourceMode === 'offline';
 
@@ -1350,26 +1379,42 @@ function syncActiveLivestreamPlayer(forceReload = false) {
     const parsed = isExplicitlyOffline ? { type: 'empty', url: '' } : parseVideoStreamUrl(streamUrl, settings);
     if (parsed.type === 'empty') {
         relayProbeSeq += 1;
-        showLiveStandbyScreen({ watchRelay: false });
+        const alreadyStandingBy = Boolean(
+            offlineCard && offlineCard.style.display !== 'none' &&
+            onlineContent && onlineContent.style.display === 'none' &&
+            !activeStreamSignature
+        );
+        if (!alreadyStandingBy) {
+            showLiveStandbyScreen({ watchRelay: false });
+        }
         return;
     }
 
-    // For Browser Studio Relay streams, confirm the Cloud Relay upstream is actually ONLINE before exposing the player
+    // For Browser Studio Relay streams, verify Cloud Relay is ONLINE without flashing layout while standby is already shown
     if (parsed.type === 'relay-video') {
         const mySeq = ++relayProbeSeq;
-        if (!activeStreamSignature) {
-            // Keep Standby visible while verifying relay upstream so users never see an empty loading video player
+        const playerVisible = Boolean(onlineContent && onlineContent.style.display !== 'none');
+        if (!activeStreamSignature && playerVisible) {
             showLiveStandbyScreen({ watchRelay: true });
+        } else {
+            const liveView = document.getElementById("live-view");
+            if (!activeStreamSignature && liveView && liveView.classList.contains("active")) {
+                startRelayStandbyWatcher();
+            }
         }
         checkRelayVideoOnline(parsed, Boolean(forceReload)).then((status) => {
             if (mySeq !== relayProbeSeq) return;
             const latestSettings = window._liveVideoSettings || {};
             if (latestSettings.isLive === false || latestSettings.sourceMode === 'offline') {
-                showLiveStandbyScreen({ watchRelay: false });
+                if (activeStreamSignature || (onlineContent && onlineContent.style.display !== 'none')) {
+                    showLiveStandbyScreen({ watchRelay: false });
+                }
                 return;
             }
             if (!status.online) {
-                showLiveStandbyScreen({ watchRelay: true });
+                if (activeStreamSignature || (onlineContent && onlineContent.style.display !== 'none')) {
+                    showLiveStandbyScreen({ watchRelay: true });
+                }
                 return;
             }
             activateVerifiedLivestream(parsed, latestSettings, forceReload);

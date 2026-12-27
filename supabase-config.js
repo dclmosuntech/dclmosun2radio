@@ -1245,6 +1245,19 @@ function initializePresenceSync() {
             console.log("[Home Banners] 🔔 Admin banner update received — refreshing carousel slides...");
             if (window.refreshBanners) window.refreshBanners(true);
         })
+        // Instant Radio Playlist & Audio Library sync when Admin adds/updates tracks
+        .on('broadcast', { event: 'REFRESH_RADIO_TRACKS' }, async () => {
+            console.log("[Radio Sync] 🔔 Admin track catalog update received — refreshing & pre-warming new tracks...");
+            const { data: updated } = await supabase
+                .from('radio_tracks')
+                .select('id, title, speaker, duration, created_at')
+                .order('created_at', { ascending: true });
+            if (updated && window.refreshRadioPlaylistUI) {
+                window.refreshRadioPlaylistUI(mergeRadioMetadataWithKnownUrls(updated));
+                const latestTrack = updated[updated.length - 1];
+                setTimeout(() => window.preWarmRadioCatalogSequential?.(latestTrack?.id), 300);
+            }
+        })
         // Listen for Admin emergency force-end stream signal across all devices
         .on('broadcast', { event: 'FORCE_END_LIVE_STREAM' }, () => {
             console.warn("[Radio Sync] 🛑 FORCE_END_LIVE_STREAM signal received from Admin! Closing live audio socket and switching to 24/7 playlist.");
@@ -1617,7 +1630,11 @@ window.initRadioPlaylist = async function() {
                     .from('radio_tracks')
                     .select('id, title, speaker, duration, created_at')
                     .order('created_at', { ascending: true });
-                if (updated) window.refreshRadioPlaylistUI(mergeRadioMetadataWithKnownUrls(updated));
+                if (updated) {
+                    window.refreshRadioPlaylistUI(mergeRadioMetadataWithKnownUrls(updated));
+                    const latestTrack = updated[updated.length - 1];
+                    setTimeout(() => window.preWarmRadioCatalogSequential?.(latestTrack?.id), 400);
+                }
             }).subscribe();
 
         // Listen to radio active playback setting row

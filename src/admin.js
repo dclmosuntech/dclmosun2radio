@@ -4378,6 +4378,18 @@ async function handleAddRadioTrack(e) {
         });
         if (error) throw error;
 
+        if (radioBroadcastChannel && isRadioChannelReady) {
+            await radioBroadcastChannel.send({
+                type: 'broadcast',
+                event: 'REFRESH_RADIO_TRACKS',
+                payload: {
+                    timestamp: Date.now(),
+                    title,
+                    audioUrl: finalUrl && !finalUrl.startsWith('data:') ? finalUrl : ''
+                }
+            }).catch(() => {});
+        }
+
         e.target.reset();
         document.getElementById('radio-url-group').style.display = 'block';
         document.getElementById('radio-file-group').style.display = 'none';

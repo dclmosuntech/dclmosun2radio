@@ -18,31 +18,31 @@ import {
 
 export const VIDEO_QUALITY_PRESETS = {
     compact: {
-        label: '480p Data Saver (~750 kbps — Smooth 3G/4G Mobile)',
+        label: '480p Ultra-Smooth (~450 kbps — Best for 3G/4G Mobile Viewers)',
         width: 854,
         height: 480,
-        frameRate: 25,
-        videoBps: 750000,
+        frameRate: 24,
+        videoBps: 450000,
         audioBps: 48000,
-        estMbPerHrPerViewer: 359
+        estMbPerHrPerViewer: 224
     },
     standard: {
-        label: '720p HD Crisp Sanctuary (~1.6 Mbps — Recommended HD)',
-        width: 1280,
-        height: 720,
-        frameRate: 30,
-        videoBps: 1600000,
-        audioBps: 64000,
-        estMbPerHrPerViewer: 749
+        label: '540p Crisp Sanctuary (~800 kbps — Recommended Smooth & Clear)',
+        width: 960,
+        height: 540,
+        frameRate: 24,
+        videoBps: 800000,
+        audioBps: 48000,
+        estMbPerHrPerViewer: 381
     },
     hd: {
-        label: '1080p Full HD Studio (~3.0 Mbps — High Clarity Broadcast)',
-        width: 1920,
-        height: 1080,
-        frameRate: 30,
-        videoBps: 3000000,
-        audioBps: 96000,
-        estMbPerHrPerViewer: 1393
+        label: '720p HD Broadcast (~1.25 Mbps — High-Speed Studio Wi-Fi)',
+        width: 1280,
+        height: 720,
+        frameRate: 25,
+        videoBps: 1250000,
+        audioBps: 64000,
+        estMbPerHrPerViewer: 591
     }
 };
 
@@ -719,7 +719,7 @@ export async function startBrowserVideoBroadcast({
                 mimeType,
                 videoBitsPerSecond: preset.videoBps,
                 audioBitsPerSecond: preset.audioBps,
-                videoKeyFrameIntervalDuration: 1000
+                videoKeyFrameIntervalDuration: 600
             });
         } catch (_) {
             try {

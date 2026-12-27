@@ -600,32 +600,58 @@ window.resolveTrackAudioUrl = async function(trackId, audioUrlHint) {
         return setBlobUrlCacheEntry(cacheKey, blobUrl);
     }
     
-    // 5. Fetch single track from Supabase
+    // 5. Fetch single track from Supabase (coalesced across concurrent sync/UI callers)
     if (window.supabaseClientInstance) {
-        try {
-            console.log(`[Radio] Fetching audio binary for track ${trackId} from Supabase...`);
-            const { data } = await window.supabaseClientInstance
-                .from('radio_tracks')
-                .select('audio_url')
-                .eq('id', trackId)
-                .single();
-            if (data && data.audio_url) {
-                if (data.audio_url.startsWith('data:')) {
-                    const blob = await dataURLtoBlob(data.audio_url);
-                    if (blob) {
-                        const blobUrl = URL.createObjectURL(blob);
-                        setBlobUrlCacheEntry(cacheKey, blobUrl);
-                        saveCachedAudioBlob(trackId, blob);
-                        return blobUrl;
+        const keyStr = trackId.toString();
+        if (window._pendingResolveMap && window._pendingResolveMap.has(keyStr)) {
+            return await window._pendingResolveMap.get(keyStr);
+        }
+        window._pendingResolveMap = window._pendingResolveMap || new Map();
+        const fetchPromise = (async () => {
+            try {
+                console.log(`[Radio] Fetching audio binary for track ${trackId} from Supabase...`);
+                const { data } = await window.supabaseClientInstance
+                    .from('radio_tracks')
+                    .select('audio_url')
+                    .eq('id', trackId)
+                    .single();
+                if (data && data.audio_url) {
+                    if (data.audio_url.startsWith('data:')) {
+                        const blob = await dataURLtoBlob(data.audio_url);
+                        if (blob) {
+                            const blobUrl = URL.createObjectURL(blob);
+                            setBlobUrlCacheEntry(cacheKey, blobUrl);
+                            saveCachedAudioBlob(trackId, blob);
+                            return blobUrl;
+                        }
+                    } else {
+                        const matchedTrack = (window._currentRadioTracks || []).find(t => t.id && t.id.toString() === trackId.toString());
+                        if (matchedTrack) {
+                            matchedTrack.audio_url = data.audio_url;
+                            if (data.audio_url && !data.audio_url.startsWith('data:') && !data.audio_url.startsWith('blob:')) {
+                                try {
+                                    localStorage.setItem('dclm_radio_metadata_cache', JSON.stringify(
+                                        (window._currentRadioTracks || []).map(t => ({
+                                            ...t,
+                                            audio_url: t.audio_url && !t.audio_url.startsWith('data:') ? t.audio_url : ''
+                                        }))
+                                    ));
+                                } catch (_) {}
+                            }
+                        }
+                        return setBlobUrlCacheEntry(cacheKey, data.audio_url);
                     }
-                } else {
-                    const matchedTrack = (window._currentRadioTracks || []).find(t => t.id && t.id.toString() === trackId.toString());
-                    if (matchedTrack) matchedTrack.audio_url = data.audio_url;
-                    return setBlobUrlCacheEntry(cacheKey, data.audio_url);
                 }
+            } catch (e) {
+                console.error("[Radio] Fetch audio source error:", e);
             }
-        } catch(e) {
-            console.error("[Radio] Fetch audio source error:", e);
+            return "";
+        })();
+        window._pendingResolveMap.set(keyStr, fetchPromise);
+        try {
+            return await fetchPromise;
+        } finally {
+            window._pendingResolveMap.delete(keyStr);
         }
     }
     return "";
@@ -1746,6 +1772,8 @@ function toggleSermonAudio() {
         const liveVideo = document.getElementById("live-video-player");
         if (liveVideo) liveVideo.pause();
         if (window.stopHymnAudio) window.stopHymnAudio();
+        const expectedTrack = window.calculateVirtualRadioPlayback ? window.calculateVirtualRadioPlayback() : null;
+        primeRadioAudioGesture(player, expectedTrack?.track?.id || null);
 
         // Make bottom audio bar visible
         const audioBar = document.getElementById("global-audio-bar");
@@ -1817,6 +1845,13 @@ window.handleRadioAudioSeek = function(e) {
 // Autoplay next track sequence in lockstep with 24/7 time engine
 function handleAudioEnded() {
     const player = document.getElementById("global-radio-player");
+    const curSrc = player ? (player.getAttribute('src') || player.src || '') : '';
+    const isSilentSrc = curSrc.startsWith('data:audio/wav;base64,UklGRigAAABXQVZF');
+    if (player && (isSilentSrc || (player._primingSilentWav && !curSrc))) {
+        player._primingSilentWav = false;
+        return;
+    }
+    if (player) player._primingSilentWav = false;
     // If user was listening to an on-demand Library resource or Hymn, do NOT force switch to 24/7 radio!
     if (window.currentPlaybackMode === 'library' || (player && player.playbackMode === 'library') || window.currentPlaybackMode === 'playlist' || (player && player.playbackMode === 'playlist')) {
         console.log("[Audio] Library audio completed.");
@@ -2195,12 +2230,20 @@ function handleGridClick(featureName) {
     }
 }
 
-function primeRadioAudioGesture(player) {
+function primeRadioAudioGesture(player, expectedTrackId = null) {
     if (!player) return;
     try {
         if (player.paused) {
             const attrSrc = player.getAttribute('src') || '';
-            if (!attrSrc) {
+            const staleTrack = Boolean(
+                expectedTrackId &&
+                player.currentPlayingTrackId &&
+                player.currentPlayingTrackId.toString() !== expectedTrackId.toString()
+            );
+            if (!attrSrc || staleTrack) {
+                player._primingSilentWav = true;
+                if (player._primingTimer) clearTimeout(player._primingTimer);
+                player._primingTimer = setTimeout(() => { player._primingSilentWav = false; }, 900);
                 player.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
             }
             const p = player.play();
@@ -2361,7 +2404,38 @@ function ensurePreconnectHint(urlStr) {
     } catch (e) {}
 }
 
+let _preWarmQueuePromise = null;
+window.preWarmRadioCatalogSequential = function(priorityTrackId = null) {
+    if (_preWarmQueuePromise) return _preWarmQueuePromise;
+    _preWarmQueuePromise = (async () => {
+        try {
+            const tracks = [...(window._currentRadioTracks || [])];
+            if (!tracks.length) return;
+            if (priorityTrackId) {
+                tracks.sort((a, b) => (a.id?.toString() === priorityTrackId.toString() ? -1 : b.id?.toString() === priorityTrackId.toString() ? 1 : 0));
+            }
+            for (const track of tracks) {
+                const liveView = document.getElementById("live-view");
+                if (liveView && liveView.classList.contains("active")) break;
+                if (!track?.id) continue;
+                if (_blobUrlCache.has(`track_${track.id}`)) continue;
+                if (typeof preWarmTrackAudio === 'function') {
+                    await preWarmTrackAudio(track);
+                }
+            }
+        } catch (e) {
+            console.warn('Background catalog pre-warm skipped:', e);
+        } finally {
+            _preWarmQueuePromise = null;
+        }
+    })();
+    return _preWarmQueuePromise;
+};
+
 window.preloadRadioAudioInBackground = function() {
+    const liveView = document.getElementById("live-view");
+    if (liveView && liveView.classList.contains("active")) return;
+
     const player = document.getElementById("global-radio-player");
     if (!player) return;
 
@@ -2371,6 +2445,7 @@ window.preloadRadioAudioInBackground = function() {
     if (isOnDemand || window.isAudioPlaying || !player.paused) {
         return;
     }
+    setTimeout(() => { window.preWarmRadioCatalogSequential?.(); }, 1500);
     
     // Check if live stream is online
     const liveUrl = (window._liveAudioSettings?.audioUrl || "").trim();
@@ -2646,14 +2721,29 @@ window.syncPlayerWithGlobalBroadcast = function(forcePlay = false) {
             const currObj = (window._currentRadioTracks || []).find(t => t.id?.toString() === state.trackId);
             if (currObj) preWarmTrackAudio(currObj);
         } else {
-            // Uncached uploaded binary track (e.g. Track 4): race with 7s timeout and fall back to local /audio/radio_track_2.mp3
+            // Uncached uploaded track: prime audio synchronously on gesture before awaiting full fetch (up to 25s)
+            if (window.isAudioPlaying || !window._userPausedRadio) {
+                primeRadioAudioGesture(player, state.trackId);
+            }
             Promise.race([
                 window.resolveTrackAudioUrl(state.trackId, rawUrl),
-                new Promise((resolve) => setTimeout(() => resolve(""), 7000))
+                new Promise((resolve) => setTimeout(() => resolve(""), 25000))
             ]).then(resolved => {
                 if (window.currentPlayingTrackId === state.trackId && window.currentPlaybackMode === 'radio') {
-                    const playableUrl = resolved || "/audio/radio_track_2.mp3";
-                    startOrResumeRadioSource(playableUrl, rawUrl || playableUrl);
+                    if (resolved) {
+                        const matched = (window._currentRadioTracks || []).find(t => t.id?.toString() === state.trackId);
+                        if (matched && !resolved.startsWith('data:') && !resolved.startsWith('blob:')) {
+                            matched.audio_url = resolved;
+                        }
+                        startOrResumeRadioSource(resolved, rawUrl || resolved);
+                    } else {
+                        const fallbackTrack = (window._currentRadioTracks || []).find(t => t.id?.toString() === '2');
+                        const fallbackUrl = (fallbackTrack?.audio_url && !fallbackTrack.audio_url.startsWith('data:'))
+                            ? fallbackTrack.audio_url
+                            : "/audio/radio_track_2.mp3";
+                        window.currentPlayingTrackId = '2';
+                        startOrResumeRadioSource(fallbackUrl, fallbackUrl);
+                    }
                 }
             });
         }
@@ -2805,8 +2895,18 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         });
 
+        const isSilentPrimerAudio = (el) => {
+            if (!el) return false;
+            const s = el.getAttribute('src') || el.src || '';
+            const isSilentSrc = s.startsWith('data:audio/wav;base64,UklGRigAAABXQVZF');
+            if (isSilentSrc || (el._primingSilentWav && !s)) return true;
+            el._primingSilentWav = false;
+            return false;
+        };
+
         // Loaded metadata listener (updates total duration label & processes deferred seeks)
         globalPlayer.addEventListener("loadedmetadata", () => {
+            if (isSilentPrimerAudio(globalPlayer)) return;
             const isLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.currentPlayingTrackId === 'live';
             if (isLive) {
                 const playlistTotal = document.getElementById("playlist-audio-time-total");
@@ -2828,7 +2928,7 @@ document.addEventListener("DOMContentLoaded", () => {
             
             // Dynamically write missing or incorrect track durations back to Firestore to perfect the loop math
             const duration = globalPlayer.duration;
-            if (duration && !isNaN(duration) && isFinite(duration) && duration > 0) {
+            if (duration && !isNaN(duration) && isFinite(duration) && duration >= 1) {
                 const trackId = globalPlayer.currentPlayingTrackId;
                 if (trackId && trackId !== 'live' && trackId !== 'fallback') {
                     const tracks = window._currentRadioTracks || [];
@@ -2854,6 +2954,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Canplay listener (HAVE_CURRENT_DATA - ensures seek is respected in all desktop/mobile browsers)
         globalPlayer.addEventListener("canplay", () => {
+            if (isSilentPrimerAudio(globalPlayer)) return;
             const isLive = currentPlayingTrackId === 'live' || window.currentPlayingTrackId === 'live' || globalPlayer.currentPlayingTrackId === 'live';
             if (isLive) {
                 delete globalPlayer.pendingSeekTime;
@@ -3190,6 +3291,15 @@ async function playOnDemandTrack(trackId, title, speaker, mode, urlHint = '') {
 
         // Synchronous path preserves mobile autoplay gesture token cleanly
         const fastUrl = cachedUrl || (hintUrl && !hintUrl.startsWith('data:') && !hintUrl.startsWith('blob:') ? hintUrl : '');
+        if (!fastUrl) {
+            const globalPlayer = document.getElementById("global-radio-player");
+            if (globalPlayer) {
+                globalPlayer.playbackMode = mode;
+                window.currentPlaybackMode = mode;
+                if (typeof window.stopHymnAudio === 'function') window.stopHymnAudio();
+                primeRadioAudioGesture(globalPlayer);
+            }
+        }
         const playUrl = fastUrl || await window.resolveTrackAudioUrl(trackId, hintUrl);
 
         if (playUrl) {
