@@ -16,6 +16,7 @@ import {
     deriveLiveUrlsFromRelay,
     probeRelayHealth,
     refreshAudioInputDevices,
+    resumeStudioAudioContext,
     startInputPreviewTest,
     startBrowserBroadcast,
     stopBrowserBroadcast,
@@ -43,6 +44,7 @@ import {
     attachVideoDeviceWatcher,
     attachPreviewVideoElement,
     startVideoPreviewTest,
+    pauseVideoPreview,
     startBrowserVideoBroadcast,
     stopBrowserVideoBroadcast,
     pollStudioVideoStatus,
@@ -1477,21 +1479,51 @@ function updateVideoStudioTelemetryUi() {
     const activeVidTrack = studioVideoState.mediaStream?.getVideoTracks?.()[0];
     const vidSettings = activeVidTrack?.getSettings?.() || {};
     const resTag = vidSettings.width && vidSettings.height ? ` \u2022 ${vidSettings.width}x${vidSettings.height}` : '';
-    const activeSrcLabel = activeVidTrack?.label ? `${activeVidTrack.label}${resTag}` : '';
+    const activeSrcLabel = studioVideoState.activeVideoLabel || (activeVidTrack?.label ? `${activeVidTrack.label}${resTag}` : '');
     if (badge) {
         badge.className = `video-preview-badge ${studioVideoState.broadcastActive ? 'live' : ''}`;
         badge.textContent = studioVideoState.broadcastActive
             ? `LIVE ON AIR${resTag}`
-            : (studioVideoState.previewActive ? `PREVIEW: ${activeSrcLabel || 'CAMERA READY'}` : 'STANDBY');
+            : (studioVideoState.previewActive ? `PREVIEW: ${activeSrcLabel ? `${activeSrcLabel}${resTag}` : 'CAMERA READY'}` : 'STANDBY');
     }
     const emptyEl = document.getElementById('video-preview-empty');
     if (emptyEl) {
         emptyEl.style.display = studioVideoState.previewActive && studioVideoState.mediaStream ? 'none' : 'flex';
     }
+    setTxt(
+        'video-active-cam-label',
+        studioVideoState.previewActive
+            ? (studioVideoState.activeVideoLabel || activeVidTrack?.label || 'Camera Active')
+            : 'No camera active'
+    );
+    setTxt(
+        'video-active-aud-label',
+        studioVideoState.audioTrackActive
+            ? (studioVideoState.activeAudioLabel || 'Audio Active')
+            : (studioVideoState.activeAudioLabel || 'Audio not attached')
+    );
+    const audChip = document.getElementById('video-active-aud-chip');
+    if (audChip) {
+        audChip.className = `video-source-chip ${studioVideoState.audioTrackActive ? 'active' : 'warn'}`;
+    }
+    const audWarnEl = document.getElementById('video-audio-warning');
+    if (audWarnEl) {
+        audWarnEl.textContent = studioVideoState.audioWarning || '';
+        audWarnEl.style.display = studioVideoState.audioWarning ? 'block' : 'none';
+    }
     const errEl = document.getElementById('video-studio-error');
     if (errEl) {
         errEl.textContent = studioVideoState.broadcastError || '';
         errEl.style.display = studioVideoState.broadcastError ? 'block' : 'none';
+    }
+    const stopBtn = document.getElementById('video-studio-stop-btn');
+    if (stopBtn) {
+        stopBtn.disabled = !(studioVideoState.broadcastActive || studioVideoState.previewActive || isDbLive);
+        stopBtn.innerHTML = studioVideoState.broadcastActive
+            ? '<i class="fa-solid fa-stop"></i> End Live Video'
+            : (studioVideoState.previewActive
+                ? '<i class="fa-solid fa-pause"></i> Pause Preview'
+                : '<i class="fa-solid fa-stop"></i> Set Video Offline');
     }
     const dspPill = document.getElementById('studio-monitor-pill');
     if (dspPill) {
@@ -1691,9 +1723,28 @@ function renderVideoWorkspace(canvas) {
                             <video id="video-studio-preview" autoplay muted playsinline></video>
                             <div id="video-preview-empty" class="video-preview-empty" style="display:${isPreview && studioVideoState.mediaStream ? 'none' : 'flex'};">
                                 <i class="fa-solid fa-video" style="font-size:28px;color:#2ee5c2;"></i>
-                                <strong>Studio Viewfinder Idle</strong>
-                                <span>Click <b>Preview Camera / Screen</b> below to frame your shot before going live.</span>
+                                <strong>Studio Viewfinder</strong>
+                                <span>Selecting any camera loads it here automatically. For vMix Screen capture, switch to <b>Screen / vMix Window</b>.</span>
+                                <button type="button" id="video-preview-retry-btn" class="btn-pill-mint" style="margin-top:4px;font-size:12px;padding:6px 14px;">
+                                    <i class="fa-solid fa-play"></i> Start Viewfinder
+                                </button>
                             </div>
+                        </div>
+
+                        <div id="video-source-info-strip" class="video-source-info-strip">
+                            <div class="video-source-info-row">
+                                <span class="video-source-chip"><i class="fa-solid fa-video"></i> <span id="video-active-cam-label">${escapeHtml(studioVideoState.activeVideoLabel || 'Detecting camera...')}</span></span>
+                                <span class="video-source-chip ${studioVideoState.audioTrackActive ? 'active' : 'warn'}" id="video-active-aud-chip">
+                                    <i class="fa-solid ${studioVideoState.audioTrackActive ? 'fa-microphone' : 'fa-microphone-slash'}"></i>
+                                    <span id="video-active-aud-label">${escapeHtml(studioVideoState.activeAudioLabel || 'Audio standby')}</span>
+                                </span>
+                            </div>
+                            <div class="video-vu-row">
+                                <span class="video-vu-label">AUDIO IN</span>
+                                <div class="video-vu-track"><div id="video-audio-vu-bar" class="video-vu-fill" style="width:0%;"></div></div>
+                                <span id="video-audio-vu-db" class="video-vu-db">IDLE</span>
+                            </div>
+                            <div id="video-audio-warning" class="wave-inline-alert" style="margin:0;padding:7px 10px;font-size:11.5px;${studioVideoState.audioWarning ? 'display:block;' : 'display:none;'}">${escapeHtml(studioVideoState.audioWarning || '')}</div>
                         </div>
 
                         <div class="video-source-pills">
@@ -1701,9 +1752,19 @@ function renderVideoWorkspace(canvas) {
                                 <i class="fa-solid fa-camera"></i> Camera / USB Capture / vMix
                             </button>
                             <button type="button" id="video-studio-source-screen" class="video-source-pill ${studioVideoState.captureSourceMode === 'screen' ? 'active' : ''}">
-                                <i class="fa-solid fa-desktop"></i> Screen / EasyWorship / Slides
+                                <i class="fa-solid fa-desktop"></i> Screen / vMix Window / Slides
                             </button>
                         </div>
+
+                        <details class="video-vmix-guide-box">
+                            <summary><i class="fa-solid fa-sliders"></i> vMix Video &amp; Audio Routing Checklist (If vMix shows blank/error)</summary>
+                            <ul>
+                                <li><b>Enable Output in vMix:</b> Click the red <b>External</b> button at the bottom bar of vMix so it stays lit (active).</li>
+                                <li><b>Output Format:</b> In vMix <i>Settings &rarr; Outputs / NDI / SRT &rarr; External</i>, set Output Size to <b>1280x720</b> at <b>25p or 30p</b>.</li>
+                                <li><b>Audio Into Stream:</b> Select <b>Line (vMix Audio)</b> or your mixer interface in <b>Audio Input</b> above and verify the <b>AUDIO IN</b> meter moves.</li>
+                                <li><b>Zero-Block Alternative:</b> Switch source above to <b>Screen / vMix Window</b> to capture vMix output directly (works even if DirectShow is locked).</li>
+                            </ul>
+                        </details>
 
                         <div class="video-bandwidth-note">
                             <i class="fa-solid fa-circle-info" style="margin-top:2px;"></i>
@@ -1778,9 +1839,6 @@ function renderVideoWorkspace(canvas) {
                         <div id="video-studio-error" class="wave-inline-alert error" style="${studioVideoState.broadcastError ? 'display:block;' : 'display:none;'}">${escapeHtml(studioVideoState.broadcastError || '')}</div>
 
                         <div class="studio-btn-row" style="align-items:center;">
-                            <button type="button" id="video-studio-preview-btn" class="btn-pill-outline" ${isLiveBrowser ? 'disabled' : ''}>
-                                <i class="fa-solid fa-eye"></i> ${isPreview ? 'Refresh Preview' : 'Preview Camera / Screen'}
-                            </button>
                             <button type="button" id="video-studio-golive-btn" class="btn-pill-teal" ${isConnecting || isLiveBrowser ? 'disabled' : ''}>
                                 <i class="fa-solid ${isConnecting ? 'fa-spinner fa-spin' : (isLiveBrowser ? 'fa-circle fa-beat-fade' : 'fa-tower-broadcast')}"></i>
                                 ${isConnecting ? 'Connecting Video...' : (isLiveBrowser ? 'LIVE ON AIR' : 'Go Live Video')}
@@ -1789,7 +1847,7 @@ function renderVideoWorkspace(canvas) {
                                 <i class="fa-solid fa-check"></i> Update Title Only
                             </button>
                             <button type="button" id="video-studio-stop-btn" class="btn-pill-danger" ${(isLiveBrowser || isPreview || isDbLive) ? '' : 'disabled'}>
-                                <i class="fa-solid fa-stop"></i> ${isLiveBrowser ? 'End Live Video' : (isPreview ? 'Stop Preview' : 'Set Video Offline')}
+                                <i class="fa-solid ${isLiveBrowser ? 'fa-stop' : (isPreview ? 'fa-pause' : 'fa-stop')}"></i> ${isLiveBrowser ? 'End Live Video' : (isPreview ? 'Pause Preview' : 'Set Video Offline')}
                             </button>
                         </div>
                     </div>
@@ -1870,37 +1928,62 @@ function renderVideoWorkspace(canvas) {
             }
         });
 
-        refreshVideoInputDevices(false).then((res) => {
-            if (res.videoInputs.length > 0 || res.audioInputs.length > 0) {
-                syncDeviceDropdowns(res);
-            }
-        }).catch(() => {});
-
+        let isSwitchingVideoPreview = false;
         const runHotPreview = async (forceRefresh = false) => {
-            if (studioVideoState.broadcastActive) return;
+            if (studioVideoState.broadcastActive || isSwitchingVideoPreview) return;
             if (!forceRefresh && !studioVideoState.previewActive) return;
-            const ok = await startVideoPreviewTest({
-                captureSourceMode: studioVideoState.captureSourceMode,
-                videoDeviceId: document.getElementById('video-studio-input-select')?.value,
-                audioDeviceId: document.getElementById('video-studio-audio-select')?.value,
-                qualityPreset: document.getElementById('video-studio-quality')?.value
-            }, document.getElementById('video-studio-preview'), updateVideoStudioTelemetryUi);
-            if (ok) {
-                const stopBtn = document.getElementById('video-studio-stop-btn');
-                if (stopBtn) stopBtn.disabled = false;
+            isSwitchingVideoPreview = true;
+            try {
+                const ok = await startVideoPreviewTest({
+                    captureSourceMode: studioVideoState.captureSourceMode,
+                    videoDeviceId: document.getElementById('video-studio-input-select')?.value,
+                    audioDeviceId: document.getElementById('video-studio-audio-select')?.value,
+                    qualityPreset: document.getElementById('video-studio-quality')?.value
+                }, document.getElementById('video-studio-preview'), updateVideoStudioTelemetryUi);
+                if (ok) {
+                    const stopBtn = document.getElementById('video-studio-stop-btn');
+                    if (stopBtn) stopBtn.disabled = false;
+                }
                 updateVideoStudioTelemetryUi();
+            } finally {
+                isSwitchingVideoPreview = false;
             }
         };
+
+        // Auto-detect camera & audio permissions if missing, then auto-start viewfinder live on entering Video Studio
+        refreshVideoInputDevices(false).then(async (res) => {
+            let devicesRes = res;
+            const hasLabeledCam = res.videoInputs.some((d) => Boolean(d.deviceId) && !d.label.includes('Grant Camera Permission'));
+            if (!hasLabeledCam && navigator.mediaDevices?.getUserMedia && !studioVideoState.userPausedPreview) {
+                devicesRes = await refreshVideoInputDevices(true).catch(() => res);
+            }
+            if (devicesRes.videoInputs.length > 0 || devicesRes.audioInputs.length > 0) {
+                syncDeviceDropdowns(devicesRes);
+            }
+            if (
+                currentTask === 'video' &&
+                studioVideoState.studioMode === 'browser' &&
+                studioVideoState.captureSourceMode === 'camera' &&
+                !studioVideoState.broadcastActive &&
+                !studioVideoState.userPausedPreview &&
+                !studioVideoState.previewActive
+            ) {
+                await runHotPreview(true);
+            }
+        }).catch(() => {});
 
         const setSourceMode = async (mode) => {
             studioVideoState.captureSourceMode = mode;
             document.getElementById('video-studio-source-camera')?.classList.toggle('active', mode === 'camera');
             document.getElementById('video-studio-source-screen')?.classList.toggle('active', mode === 'screen');
-            await runHotPreview(false);
+            if (!studioVideoState.broadcastActive) {
+                await runHotPreview(true);
+            }
         };
 
         document.getElementById('video-studio-source-camera')?.addEventListener('click', () => setSourceMode('camera'));
         document.getElementById('video-studio-source-screen')?.addEventListener('click', () => setSourceMode('screen'));
+        document.getElementById('video-preview-retry-btn')?.addEventListener('click', () => runHotPreview(true));
 
         document.getElementById('video-studio-input-select')?.addEventListener('change', async (e) => {
             studioVideoState.selectedVideoDeviceId = e.target.value;
@@ -1911,13 +1994,13 @@ function renderVideoWorkspace(canvas) {
         });
         document.getElementById('video-studio-audio-select')?.addEventListener('change', async (e) => {
             studioVideoState.selectedAudioDeviceId = e.target.value;
-            if (studioVideoState.previewActive && !studioVideoState.broadcastActive) {
+            if (!studioVideoState.broadcastActive) {
                 await runHotPreview(true);
             }
         });
         document.getElementById('video-studio-audio-profile')?.addEventListener('change', async (e) => {
             studioAudioState.audioProfile = e.target.value;
-            if (studioVideoState.previewActive && !studioVideoState.broadcastActive) {
+            if (!studioVideoState.broadcastActive) {
                 await runHotPreview(true);
             }
         });
@@ -1946,6 +2029,9 @@ function renderVideoWorkspace(canvas) {
                 const res = await refreshVideoInputDevices(true);
                 syncDeviceDropdowns(res);
                 studioVideoState.broadcastError = '';
+                if (!studioVideoState.broadcastActive && studioVideoState.captureSourceMode === 'camera' && !studioVideoState.userPausedPreview) {
+                    await runHotPreview(true);
+                }
             } catch (err) {
                 studioVideoState.broadcastError = err?.message || 'Camera/Microphone permission denied.';
             } finally {
@@ -1986,21 +2072,8 @@ function renderVideoWorkspace(canvas) {
             }
         });
 
-        document.getElementById('video-studio-preview-btn')?.addEventListener('click', async () => {
-            const res = await startVideoPreviewTest({
-                captureSourceMode: studioVideoState.captureSourceMode,
-                videoDeviceId: document.getElementById('video-studio-input-select')?.value,
-                audioDeviceId: document.getElementById('video-studio-audio-select')?.value,
-                qualityPreset: document.getElementById('video-studio-quality')?.value
-            }, document.getElementById('video-studio-preview'), () => {
-                const stopBtn = document.getElementById('video-studio-stop-btn');
-                if (stopBtn) stopBtn.disabled = false;
-                updateVideoStudioTelemetryUi();
-            });
-            if (res) renderVideoWorkspace(canvas);
-        });
-
         document.getElementById('video-studio-golive-btn')?.addEventListener('click', async () => {
+            resumeStudioAudioContext().catch(() => {});
             const normalizedRelay = getEffectiveVideoRelayBase();
             if (!normalizedRelay) {
                 studioVideoState.broadcastError = 'Paste your Render Cloud Relay URL above first and click Save & Check Relay.';
@@ -2074,8 +2147,7 @@ function renderVideoWorkspace(canvas) {
                 return;
             }
             if (studioVideoState.previewActive) {
-                stopBrowserVideoBroadcast(updateVideoStudioTelemetryUi, { keepPreview: false });
-                renderVideoWorkspace(canvas);
+                pauseVideoPreview(document.getElementById('video-studio-preview'), updateVideoStudioTelemetryUi);
                 return;
             }
             await setVideoStreamOffline();
@@ -2943,11 +3015,51 @@ function startSharedSpectrumLoop(expectedTask) {
         cancelAnimationFrame(studioFftRafId);
         studioFftRafId = null;
     }
+    let vuTimeDomainBuf = null;
     const drawSpectrum = () => {
         if (currentTask !== expectedTask) {
             studioFftRafId = null;
             return;
         }
+        const analyser = studioAudioState.analyserNode;
+        const signalLive =
+            studioAudioState.broadcastActive ||
+            studioAudioState.inputPreviewActive ||
+            studioAudioState.monitorActive ||
+            studioAudioState.videoAudioActive;
+
+        const vuBar = document.getElementById('video-audio-vu-bar');
+        const vuDb = document.getElementById('video-audio-vu-db');
+        if (vuBar) {
+            if (signalLive && analyser && !studioAudioState.corsFallbackActive) {
+                if (!vuTimeDomainBuf || vuTimeDomainBuf.length !== analyser.fftSize) {
+                    vuTimeDomainBuf = new Uint8Array(analyser.fftSize);
+                }
+                analyser.getByteTimeDomainData(vuTimeDomainBuf);
+                let sumSq = 0;
+                for (let i = 0; i < vuTimeDomainBuf.length; i++) {
+                    const norm = (vuTimeDomainBuf[i] - 128) / 128;
+                    sumSq += norm * norm;
+                }
+                const rms = Math.sqrt(sumSq / vuTimeDomainBuf.length);
+                const pct = Math.min(100, Math.round(rms * 240));
+                vuBar.style.width = `${pct}%`;
+                if (vuDb) {
+                    if (studioAudioState.masterMuted) {
+                        vuDb.textContent = 'MUTED';
+                    } else if (rms < 0.002) {
+                        vuDb.textContent = 'SILENT';
+                    } else {
+                        const db = Math.max(-60, Math.round(20 * Math.log10(rms)));
+                        vuDb.textContent = `${db} dB`;
+                    }
+                }
+            } else {
+                vuBar.style.width = '0%';
+                if (vuDb) vuDb.textContent = 'IDLE';
+            }
+        }
+
         const canvasEl = document.getElementById('studio-fft-canvas');
         if (canvasEl) {
             const width = canvasEl.clientWidth || 600;
@@ -2956,12 +3068,6 @@ function startSharedSpectrumLoop(expectedTask) {
             const h = canvasEl.height;
             ctx.clearRect(0, 0, width, h);
 
-            const analyser = studioAudioState.analyserNode;
-            const signalLive =
-                studioAudioState.broadcastActive ||
-                studioAudioState.inputPreviewActive ||
-                studioAudioState.monitorActive ||
-                studioAudioState.videoAudioActive;
             if (signalLive && analyser && !studioAudioState.corsFallbackActive) {
                 const bins = new Uint8Array(analyser.frequencyBinCount);
                 analyser.getByteFrequencyData(bins);

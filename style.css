@@ -748,6 +748,31 @@ body {
     color: #ffffff;
 }
 
+.video-unmute-overlay-btn {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    z-index: 14;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.94);
+    border: 1.5px solid #fde68a;
+    color: #0b1120;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.video-unmute-overlay-btn:hover {
+    background: #fbbf24;
+    transform: translateY(-1px);
+}
+
 .video-player-wrapper:fullscreen,
 .video-player-wrapper:-webkit-full-screen,
 .video-player-wrapper.css-fullscreen {

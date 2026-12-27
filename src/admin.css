@@ -2507,6 +2507,108 @@ body.console-active {
     line-height: 1.45;
 }
 
+.video-source-info-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 11px;
+    border-radius: 11px;
+    background: #f8fafc;
+    border: 1px solid #dbe9e7;
+}
+
+.video-source-info-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.video-source-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #0f766e;
+    background: #ecfdf8;
+    border: 1px solid #a7f3d0;
+    padding: 3px 9px;
+    border-radius: 9999px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.video-source-chip.warn {
+    color: #b45309;
+    background: #fffbeb;
+    border-color: #fde68a;
+}
+
+.video-vu-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.video-vu-label {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    color: #475569;
+    flex-shrink: 0;
+}
+
+.video-vu-track {
+    flex: 1;
+    height: 8px;
+    border-radius: 9999px;
+    background: #e2e8f0;
+    overflow: hidden;
+}
+
+.video-vu-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, #10b981 0%, #2ee5c2 72%, #f59e0b 90%, #ef4444 100%);
+    transition: width 70ms linear;
+}
+
+.video-vu-db {
+    font-size: 10.5px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: #334155;
+    min-width: 48px;
+    text-align: right;
+}
+
+.video-vmix-guide-box {
+    border-radius: 11px;
+    border: 1px solid #dbe9e7;
+    background: #ffffff;
+    padding: 9px 12px;
+    font-size: 11.5px;
+    color: #334155;
+}
+
+.video-vmix-guide-box summary {
+    cursor: pointer;
+    font-weight: 700;
+    color: #196961;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.video-vmix-guide-box ul {
+    margin: 7px 0 0 18px;
+    padding: 0;
+    line-height: 1.5;
+}
+
 @media (max-width: 980px) {
     .video-studio-layout,
     .video-mode-tabs {

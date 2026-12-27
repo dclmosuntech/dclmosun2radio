@@ -242,9 +242,9 @@ function ensureSharedDspGraph() {
 
     let ctx;
     try {
-        ctx = new AudioCtx({ sampleRate: 44100, latencyHint: 'balanced' });
+        ctx = new AudioCtx({ latencyHint: 'balanced' });
     } catch (_) {
-        ctx = new AudioCtx({ sampleRate: 44100 });
+        ctx = new AudioCtx();
     }
     const dspInput = ctx.createGain();
     dspInput.gain.value = 1.0;
@@ -297,6 +297,18 @@ function ensureSharedDspGraph() {
 
     const videoDest = ctx.createMediaStreamDestination();
 
+    // -96 dBFS keep-alive oscillator into videoDest so Chrome AAC/mp4a muxer always clocks frames from t=0ms
+    let videoKeepAliveOsc = null;
+    try {
+        videoKeepAliveOsc = ctx.createOscillator();
+        videoKeepAliveOsc.frequency.value = 30;
+        const keepAliveGain = ctx.createGain();
+        keepAliveGain.gain.value = 0.000015;
+        videoKeepAliveOsc.connect(keepAliveGain);
+        keepAliveGain.connect(videoDest);
+        videoKeepAliveOsc.start();
+    } catch (_) {}
+
     // Wire Master DSP Chain:
     // dspInput -> preamp -> lowCut -> eq[0..9] -> compressor -> panner -> masterBroadcastGain -> [analyser, recordMonoMix->recordDest, videoDest, localMonitor]
     dspInput.connect(preamp);
@@ -330,7 +342,20 @@ function ensureSharedDspGraph() {
     studioAudioState.localMonitorGainNode = localMonitorGain;
     studioAudioState.recordDestNode = recordDest;
     studioAudioState.videoDestNode = videoDest;
+    studioAudioState.videoKeepAliveOscNode = videoKeepAliveOsc;
     return true;
+}
+
+export async function resumeStudioAudioContext() {
+    ensureSharedDspGraph();
+    const ctx = studioAudioState.audioCtx;
+    if (!ctx) return 'unavailable';
+    if (ctx.state === 'suspended') {
+        try {
+            await ctx.resume();
+        } catch (_) {}
+    }
+    return ctx.state;
 }
 
 export async function connectExternalAudioStreamToDsp(externalAudioStream) {
@@ -352,14 +377,38 @@ export async function connectExternalAudioStreamToDsp(externalAudioStream) {
         applySoundSettingsToGraph();
         return { processedTracks: [] };
     }
+    audioTracks[0].enabled = true;
     const sourceStream = new MediaStream([audioTracks[0]]);
     const srcNode = ctx.createMediaStreamSource(sourceStream);
     srcNode.connect(studioAudioState.dspInputNode);
     studioAudioState.videoSourceNode = srcNode;
     studioAudioState.videoAudioActive = true;
     applySoundSettingsToGraph();
+
+    // Auto-heal videoDest if an upstream preview stream teardown stopped its singleton track
+    const existingDestTracks = studioAudioState.videoDestNode.stream.getAudioTracks();
+    if (existingDestTracks.length === 0 || existingDestTracks.some((t) => t.readyState !== 'live')) {
+        const freshDest = ctx.createMediaStreamDestination();
+        if (studioAudioState.masterBroadcastGainNode) {
+            studioAudioState.masterBroadcastGainNode.connect(freshDest);
+        }
+        try {
+            const osc = ctx.createOscillator();
+            osc.frequency.value = 30;
+            const g = ctx.createGain();
+            g.gain.value = 0.000015;
+            osc.connect(g);
+            g.connect(freshDest);
+            osc.start();
+            studioAudioState.videoKeepAliveOscNode = osc;
+        } catch (_) {}
+        studioAudioState.videoDestNode = freshDest;
+    }
+
+    const processedTracks = studioAudioState.videoDestNode.stream.getAudioTracks();
+    processedTracks.forEach((t) => { t.enabled = true; });
     return {
-        processedTracks: studioAudioState.videoDestNode.stream.getAudioTracks()
+        processedTracks
     };
 }
 

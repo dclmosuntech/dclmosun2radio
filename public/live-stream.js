@@ -12,6 +12,13 @@ const liveStreamState = {
 
 // Global Boot Trigger Hooks
 document.addEventListener("DOMContentLoaded", () => {
+    const player = document.getElementById("live-video-player");
+    if (player && !player.dataset.unmuteListenerAttached) {
+        player.dataset.unmuteListenerAttached = "1";
+        player.addEventListener("volumechange", () => syncUnmuteOverlayState(player));
+        player.addEventListener("play", () => syncUnmuteOverlayState(player));
+        player.addEventListener("pause", () => syncUnmuteOverlayState(player));
+    }
     // Check if we are currently active on the live view tab
     const liveView = document.getElementById("live-view");
     if (liveView && liveView.classList.contains("active")) {
@@ -80,6 +87,8 @@ function deactivateLiveViewSystems() {
         player.pause();
         player.playbackRate = 1.0;
     }
+    const unmuteBtn = document.getElementById("video-unmute-overlay-btn");
+    if (unmuteBtn) unmuteBtn.style.display = "none";
 
     // Mute/pause iframe embed
     const iframeWrapper = document.getElementById("live-iframe-wrapper");
@@ -115,21 +124,47 @@ function setVideoStatusBadge(text, color = "#38ef7d", bg = "rgba(56, 239, 125, 0
     statusText.style.backgroundColor = bg;
 }
 
+function syncUnmuteOverlayState(videoElement) {
+    const unmuteBtn = document.getElementById("video-unmute-overlay-btn");
+    if (!unmuteBtn || !videoElement) return;
+    const show = Boolean(videoElement.muted && !videoElement.paused && videoElement.style.display !== 'none');
+    unmuteBtn.style.display = show ? "inline-flex" : "none";
+}
+
+window.unmuteLiveVideo = function() {
+    const player = document.getElementById("live-video-player");
+    if (!player) return;
+    player.muted = false;
+    player.volume = 1.0;
+    player.play().catch(() => {});
+    syncUnmuteOverlayState(player);
+    setVideoStatusBadge("Sanctuary Live Video (Audio Active)");
+};
+
 function attemptAutoPlayVideo(videoElement, liveLabel) {
     if (!videoElement) return;
+    if (!videoElement.dataset.unmuteListenerAttached) {
+        videoElement.dataset.unmuteListenerAttached = "1";
+        videoElement.addEventListener("volumechange", () => syncUnmuteOverlayState(videoElement));
+        videoElement.addEventListener("play", () => syncUnmuteOverlayState(videoElement));
+    }
     const playPromise = videoElement.play();
     if (!playPromise || typeof playPromise.then !== 'function') {
         pauseBackgroundAudioForVideo();
+        syncUnmuteOverlayState(videoElement);
         return;
     }
     playPromise.then(() => {
         pauseBackgroundAudioForVideo();
-        if (liveLabel) setVideoStatusBadge(liveLabel);
+        syncUnmuteOverlayState(videoElement);
+        if (liveLabel && !videoElement.muted) setVideoStatusBadge(liveLabel);
     }).catch((err) => {
         if (err && (err.name === 'NotAllowedError' || /user/i.test(err.message || ''))) {
             videoElement.muted = true;
             videoElement.play().then(() => {
-                setVideoStatusBadge("Live Video Playing (Tap speaker icon for sound)", "#facc15", "rgba(250, 204, 21, 0.12)");
+                pauseBackgroundAudioForVideo();
+                syncUnmuteOverlayState(videoElement);
+                setVideoStatusBadge("Live Video Playing (Tap Unmute for sound)", "#facc15", "rgba(250, 204, 21, 0.12)");
             }).catch(() => {
                 setVideoStatusBadge("Tap Play to start Live Video", "#facc15", "rgba(250, 204, 21, 0.12)");
             });
