@@ -17,8 +17,8 @@ const HTTP_BURST_BYTES = 6144;
 const WS_BURST_BYTES = 3584;
 const MAX_HTTP_BACKLOG = 98304;
 const MAX_WS_BACKLOG = 49152;
-const MAX_VIDEO_HTTP_BACKLOG = 1572864; // 1.5 MB per viewer cap
-const MAX_VIDEO_WS_BACKLOG = 786432;    // 768 KB per WS viewer cap
+const MAX_VIDEO_HTTP_BACKLOG = 3145728; // 3 MB per HTTP viewer cap (supports 1080p HD bursts)
+const MAX_VIDEO_WS_BACKLOG = 2097152;    // 2 MB per WS viewer cap
 const INGRESS_WINDOW_MS = 5000;
 const DROP_WINDOW_MS = 60000;
 
@@ -262,8 +262,8 @@ export function createBroadcastRelay({
         videoMimeType = mime;
         videoContentType = isWebm ? 'video/webm' : 'video/mp4';
         videoFramer = isWebm
-            ? new WebmClusterFramer({ maxRetained: 240, maxRetainedBytes: 12 * 1024 * 1024 })
-            : new Fmp4VideoFramer({ maxRetained: 300, maxRetainedBytes: 12 * 1024 * 1024, playlistWindow: 6 });
+            ? new WebmClusterFramer({ maxRetained: 320, maxRetainedBytes: 24 * 1024 * 1024 })
+            : new Fmp4VideoFramer({ maxRetained: 360, maxRetainedBytes: 24 * 1024 * 1024, playlistWindow: 6 });
         videoUpstreamActive = true;
         videoHostLabel = hostLabel || 'Browser Video Studio';
         videoStartedAt = Date.now();
@@ -271,10 +271,10 @@ export function createBroadcastRelay({
         videoTotalBytesIn = 0;
         videoIngressSamples.length = 0;
         videoMeta = {
-            width: Number(initialMeta.width) || 640,
-            height: Number(initialMeta.height) || 360,
-            videoKbps: Number(initialMeta.videoKbps) || 400,
-            audioKbps: Number(initialMeta.audioKbps) || 48,
+            width: Number(initialMeta.width) || 1280,
+            height: Number(initialMeta.height) || 720,
+            videoKbps: Number(initialMeta.videoKbps) || 1600,
+            audioKbps: Number(initialMeta.audioKbps) || 64,
             codec: isWebm ? 'VP8+Opus' : 'H264+AAC',
         };
     }

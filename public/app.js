@@ -1948,6 +1948,13 @@ function switchTab(clickedElement, targetView, skipInit = false) {
     } else if (targetView === 'live') {
         document.getElementById("live-view").classList.add("active");
         window.ensureSupabaseScope?.('live');
+        const cfg = window._liveVideoSettings || {};
+        const isLiveConfigured = Boolean(cfg.videoUrl && String(cfg.videoUrl).trim() && cfg.isLive !== false && cfg.sourceMode !== 'offline');
+        if (window.initializeLiveVideoPlayer) {
+            window.initializeLiveVideoPlayer(isLiveConfigured ? cfg.videoUrl : "", cfg);
+        }
+        if (window.initializeVideoPresenceSync) window.initializeVideoPresenceSync();
+        if (window.joinVideoPresence) window.joinVideoPresence();
     } else if (targetView === 'bible') {
         document.getElementById("bible-view").classList.add("active");
         if (!skipInit && window.initBibleReader) {
@@ -2027,10 +2034,12 @@ function switchTab(clickedElement, targetView, skipInit = false) {
     if (targetView !== 'live') {
         const player = document.getElementById("live-video-player");
         if (player) player.pause();
+        if (window.leaveVideoPresence) window.leaveVideoPresence();
+        if (window.syncActiveLivestreamPlayer) window.syncActiveLivestreamPlayer(false);
     }
 }
 
-window.initializeLiveVideoPlayer = function(videoUrl) {
+window.initializeLiveVideoPlayer = function(videoUrl, settings) {
     const offlineCard = document.getElementById("live-stream-offline-card");
     const onlineContent = document.getElementById("live-stream-online-content");
     const player = document.getElementById("live-video-player");
@@ -2039,11 +2048,12 @@ window.initializeLiveVideoPlayer = function(videoUrl) {
     const embedIframe = document.getElementById("live-embed-iframe");
     const statusText = document.getElementById("stream-status-text");
 
-    const hasVideo = Boolean(videoUrl && videoUrl.trim().length > 0);
+    const cfg = settings || window._liveVideoSettings || {};
+    const hasVideo = Boolean(videoUrl && String(videoUrl).trim().length > 0 && cfg.isLive !== false && cfg.sourceMode !== 'offline' && cfg.sourceMode !== 'browser-relay');
 
     if (!hasVideo) {
         // Stream is offline: Hide video player & live stream features, show offline standby card
-        if (offlineCard) offlineCard.style.display = "block";
+        if (offlineCard) offlineCard.style.display = "flex";
         if (onlineContent) onlineContent.style.display = "none";
         if (player) {
             player.pause();
@@ -2108,9 +2118,10 @@ function handleGridClick(featureName) {
         document.getElementById("live-view").classList.add("active");
         window.ensureSupabaseScope?.('live');
 
-        const videoUrl = window._liveVideoSettings?.videoUrl || "";
+        const cfg = window._liveVideoSettings || {};
+        const isLiveConfigured = Boolean(cfg.videoUrl && String(cfg.videoUrl).trim() && cfg.isLive !== false && cfg.sourceMode !== 'offline');
         if (window.initializeLiveVideoPlayer) {
-            window.initializeLiveVideoPlayer(videoUrl);
+            window.initializeLiveVideoPlayer(isLiveConfigured ? cfg.videoUrl : "", cfg);
         }
 
         // Setup live viewers real-time presence

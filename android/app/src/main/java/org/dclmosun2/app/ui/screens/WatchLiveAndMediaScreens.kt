@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -139,9 +141,37 @@ import org.dclmosun2.app.data.VideoTrack
 import org.dclmosun2.app.media.LiveWebSocketDataSource
 import org.dclmosun2.app.ui.FloatingReaction
 import org.dclmosun2.app.ui.theme.DclmColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.TimeUnit
+
+private suspend fun probeRelayVideoOnline(videoUrl: String): Boolean = withContext(Dispatchers.IO) {
+    try {
+        val u = URL(videoUrl.replaceFirst("^wss:".toRegex(RegexOption.IGNORE_CASE), "https:")
+            .replaceFirst("^ws:".toRegex(RegexOption.IGNORE_CASE), "http:"))
+        val statusUrl = URL(u.protocol, u.host, u.port, "/video-status?t=${System.currentTimeMillis()}")
+        val conn = (statusUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 3500
+            readTimeout = 3500
+            useCaches = false
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@withContext false
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(body).optString("status").equals("ONLINE", ignoreCase = true)
+        } finally {
+            conn.disconnect()
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
 
 @Composable
 fun WatchLiveScreen(
@@ -164,14 +194,37 @@ fun WatchLiveScreen(
         onDispose { onPresenceChanged(false) }
     }
 
-    LaunchedEffect(liveVideo.videoUrl) {
-        if (liveVideo.videoUrl.isNotBlank()) {
+    val trimmedLiveUrl = liveVideo.videoUrl.trim()
+    val isRelayStream = liveVideo.sourceMode.equals("browser-relay", ignoreCase = true) ||
+        trimmedLiveUrl.contains("/video-live", ignoreCase = true)
+    var relayOnline by remember(trimmedLiveUrl, liveVideo.isLive, isRelayStream) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(trimmedLiveUrl, liveVideo.isLive, isRelayStream) {
+        if (trimmedLiveUrl.isNotEmpty() && liveVideo.isLive && !liveVideo.sourceMode.equals("offline", true) && isRelayStream) {
+            while (isActive) {
+                relayOnline = probeRelayVideoOnline(trimmedLiveUrl)
+                delay(6_000L)
+            }
+        } else {
+            relayOnline = !isRelayStream
+        }
+    }
+
+    val isStreamActuallyLive = trimmedLiveUrl.isNotEmpty() &&
+        liveVideo.isLive &&
+        !liveVideo.sourceMode.equals("offline", ignoreCase = true) &&
+        (!isRelayStream || relayOnline)
+
+    LaunchedEffect(isStreamActuallyLive) {
+        if (isStreamActuallyLive) {
             onPauseAudioForVideo()
         }
     }
 
-    if (liveVideo.videoUrl.isBlank()) {
-        // Exact website #live-stream-offline-card (.offline-card-glass)
+    if (!isStreamActuallyLive) {
+        // Strict standby card until an active live broadcast is running from Video Studio
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -233,18 +286,16 @@ fun WatchLiveScreen(
                 }
 
                 Text(
-                    text = "No Current Live Stream Now",
+                    text = "No Live Stream Currently Ongoing",
                     color = Color.White,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = liveVideo.announcement.ifBlank {
-                        "There is currently no active live video broadcast from the sanctuary. Visit DCLM Osun 2 Radio for 24/7 inspiring gospel sermons, uplifting GHS hymns, and continuous revival messages."
-                    },
+                    text = "Check back later or join Radio to listen to soul-inspiring sermons and music.",
                     color = DclmColors.TextSecondary,
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     lineHeight = 20.sp,
                     textAlign = TextAlign.Center
                 )
@@ -734,7 +785,7 @@ fun EmbeddedOrNativeVideoPlayer(
                 .build()
 
             val okHttpFactory = OkHttpDataSource.Factory(streamHttpClient)
-                .setUserAgent("DCLM-Osun-II-Android/2.5")
+                .setUserAgent("DCLM-Osun-II-Android/2.6")
             val httpAndLocalFactory = DefaultDataSource.Factory(context, okHttpFactory)
             val wsDataSourceFactory = LiveWebSocketDataSource.Factory(streamHttpClient)
             val routingFactory = DataSource.Factory {
@@ -1105,7 +1156,14 @@ private fun YouTubeVideoOverlay(
                             )
                         )
                     )
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .then(
+                        if (isFullscreen) {
+                            Modifier.navigationBarsPadding().displayCutoutPadding()
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(horizontal = if (isFullscreen) 16.dp else 10.dp, vertical = 4.dp)
             ) {
                 Slider(
                     value = currentRatio,

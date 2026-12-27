@@ -18,31 +18,31 @@ import {
 
 export const VIDEO_QUALITY_PRESETS = {
     compact: {
-        label: '360p Low-Bandwidth (~400 kbps — Smooth 3G/4G & Max Render Free Hours)',
-        width: 640,
-        height: 360,
-        frameRate: 24,
-        videoBps: 400000,
-        audioBps: 32000,
-        estMbPerHrPerViewer: 194
-    },
-    standard: {
-        label: '480p Standard Sanctuary (~650 kbps — Balanced Wi-Fi/4G)',
+        label: '480p Data Saver (~750 kbps — Smooth 3G/4G Mobile)',
         width: 854,
         height: 480,
-        frameRate: 24,
-        videoBps: 650000,
+        frameRate: 25,
+        videoBps: 750000,
         audioBps: 48000,
-        estMbPerHrPerViewer: 314
+        estMbPerHrPerViewer: 359
     },
-    hd: {
-        label: '720p HD Crisp (~1.1 Mbps — High Clarity / Small Audience)',
+    standard: {
+        label: '720p HD Crisp Sanctuary (~1.6 Mbps — Recommended HD)',
         width: 1280,
         height: 720,
-        frameRate: 24,
-        videoBps: 1100000,
+        frameRate: 30,
+        videoBps: 1600000,
         audioBps: 64000,
-        estMbPerHrPerViewer: 524
+        estMbPerHrPerViewer: 749
+    },
+    hd: {
+        label: '1080p Full HD Studio (~3.0 Mbps — High Clarity Broadcast)',
+        width: 1920,
+        height: 1080,
+        frameRate: 30,
+        videoBps: 3000000,
+        audioBps: 96000,
+        estMbPerHrPerViewer: 1393
     }
 };
 
@@ -50,7 +50,7 @@ export const studioVideoState = {
     studioMode: 'browser', // 'browser' | 'external'
     relayBaseUrl: '',
     captureSourceMode: 'camera', // 'camera' | 'screen'
-    qualityPreset: 'compact',
+    qualityPreset: 'standard',
     videoInputs: [],
     audioInputs: [],
     selectedVideoDeviceId: 'default',
@@ -411,7 +411,7 @@ export function attachVideoDeviceWatcher(onChanged) {
     });
 }
 
-async function openSelectedVideoCapture({ captureSourceMode = 'camera', videoDeviceId, selectedVideoDeviceId, audioDeviceId, selectedAudioDeviceId, qualityPreset = 'compact' } = {}) {
+async function openSelectedVideoCapture({ captureSourceMode = 'camera', videoDeviceId, selectedVideoDeviceId, audioDeviceId, selectedAudioDeviceId, qualityPreset = 'standard' } = {}) {
     if (!navigator.mediaDevices) {
         throw new Error('Camera & screen capture requires HTTPS.');
     }
@@ -433,9 +433,12 @@ async function openSelectedVideoCapture({ captureSourceMode = 'camera', videoDev
         await new Promise((r) => setTimeout(r, 180));
     }
 
-    const preset = VIDEO_QUALITY_PRESETS[qualityPreset] || VIDEO_QUALITY_PRESETS.compact;
+    const preset = VIDEO_QUALITY_PRESETS[qualityPreset] || VIDEO_QUALITY_PRESETS.standard;
     const rawVideoStream = await openVideoTrackOnly({ captureSourceMode, videoDeviceId: resolvedVideoId, preset });
     const rawVideoTrack = rawVideoStream.getVideoTracks()[0];
+    if (rawVideoTrack && 'contentHint' in rawVideoTrack) {
+        try { rawVideoTrack.contentHint = captureSourceMode === 'screen' ? 'detail' : 'motion'; } catch (_) {}
+    }
     const audioResult = await openAudioTrackForVideo({
         screenStream: captureSourceMode === 'screen' ? rawVideoStream : null,
         audioDeviceId: resolvedAudioId,
@@ -633,7 +636,7 @@ export async function startBrowserVideoBroadcast({
         return null;
     }
 
-    const preset = VIDEO_QUALITY_PRESETS[qualityPreset || studioVideoState.qualityPreset] || VIDEO_QUALITY_PRESETS.compact;
+    const preset = VIDEO_QUALITY_PRESETS[qualityPreset || studioVideoState.qualityPreset] || VIDEO_QUALITY_PRESETS.standard;
     studioVideoState.broadcastConnecting = true;
     studioVideoState.broadcastError = '';
     studioVideoState.captureSourceMode = captureSourceMode || studioVideoState.captureSourceMode;
@@ -684,9 +687,9 @@ export async function startBrowserVideoBroadcast({
         studioVideoState.outageQueueBytes = 0;
         studioVideoState.broadcastStatusText = 'LIVE VIDEO FROM BROWSER';
 
-        const MAX_VIDEO_OUTAGE_BYTES = 262144;
-        const MAX_VIDEO_SEND_BACKLOG = 393216;
-        const SEVERE_VIDEO_CONGESTION = 786432;
+        const MAX_VIDEO_OUTAGE_BYTES = 1048576;
+        const MAX_VIDEO_SEND_BACKLOG = 1572864;
+        const SEVERE_VIDEO_CONGESTION = 3145728;
         let congestionHighSince = 0;
 
         const pushOutage = (buf) => {
@@ -716,7 +719,7 @@ export async function startBrowserVideoBroadcast({
                 mimeType,
                 videoBitsPerSecond: preset.videoBps,
                 audioBitsPerSecond: preset.audioBps,
-                videoKeyFrameIntervalDuration: 400
+                videoKeyFrameIntervalDuration: 1000
             });
         } catch (_) {
             try {

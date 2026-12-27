@@ -206,17 +206,27 @@ class SupabaseRepository(context: Context, private val prefs: LocalPrefsStore) {
         }
     }
 
-    private fun parseLiveVideo(v: JSONObject): LiveVideoSettings = LiveVideoSettings(
-        videoUrl = v.optString("videoUrl").trim(),
-        wsVideoUrl = v.optString("wsVideoUrl").trim(),
-        hlsVideoUrl = v.optString("hlsVideoUrl").trim(),
-        title = v.optString("title").trim(),
-        mimeType = v.optString("mimeType").trim(),
-        sourceMode = v.optString("sourceMode").trim(),
-        announcement = v.optString("announcement").ifBlank {
-            "DCLM OSUN 2 HQ Feed Offline. Please check back later or enjoy our offline resources."
+    private fun parseLiveVideo(v: JSONObject): LiveVideoSettings {
+        val rawUrl = v.optString("videoUrl").trim()
+        val mode = v.optString("sourceMode").trim()
+        val activeFlag = when {
+            mode.equals("offline", ignoreCase = true) || rawUrl.isBlank() -> false
+            v.has("isLive") -> v.optBoolean("isLive", false)
+            else -> true
         }
-    )
+        return LiveVideoSettings(
+            videoUrl = if (activeFlag) rawUrl else "",
+            wsVideoUrl = if (activeFlag) v.optString("wsVideoUrl").trim() else "",
+            hlsVideoUrl = if (activeFlag) v.optString("hlsVideoUrl").trim() else "",
+            title = v.optString("title").trim(),
+            mimeType = v.optString("mimeType").trim(),
+            sourceMode = mode,
+            isLive = activeFlag,
+            announcement = v.optString("announcement").ifBlank {
+                "Check back later or join Radio to listen to soul-inspiring sermons and music."
+            }
+        )
+    }
 
     suspend fun fetchLiveVideoSettings(): LiveVideoSettings? = withContext(Dispatchers.IO) {
         try {

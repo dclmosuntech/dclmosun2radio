@@ -1079,10 +1079,21 @@ body {
         padding: 16px 8px 6px;
     }
     .yt-ctrl-btn {
-        min-width: 24px;
-        height: 28px;
-        padding: 0 3px;
-        font-size: 12px;
+        min-width: 28px;
+        height: 30px;
+        padding: 0 4px;
+        font-size: 12.5px;
+    }
+    .yt-skip-btn {
+        font-size: 11px;
+    }
+    .yt-skip-btn span {
+        font-size: 9px;
+    }
+    .yt-speed-pill {
+        font-size: 10px;
+        padding: 0 6px;
+        height: 26px;
     }
     .yt-live-pill {
         font-size: 9.5px;
@@ -1096,6 +1107,40 @@ body {
     .yt-time-readout {
         display: none;
     }
+    .player-quick-toolbar {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+}
+
+@media (max-width: 370px) {
+    .yt-skip-btn {
+        min-width: 24px;
+        padding: 0 2px;
+    }
+    .yt-center-play-btn {
+        width: 50px;
+        height: 50px;
+        font-size: 18px;
+    }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+    .video-player-wrapper:not(:fullscreen):not(.css-fullscreen) {
+        max-height: 76vh;
+        width: auto;
+        max-width: 100%;
+        margin-inline: auto;
+    }
+    .yt-controls-bar {
+        padding: 12px 12px max(6px, env(safe-area-inset-bottom));
+    }
+}
+
+.video-player-wrapper:fullscreen .yt-controls-bar,
+.video-player-wrapper:-webkit-full-screen .yt-controls-bar,
+.video-player-wrapper.css-fullscreen .yt-controls-bar {
+    padding: 26px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 
 .video-player-wrapper:fullscreen,
@@ -1204,9 +1249,9 @@ body {
 .live-floating-reactions-canvas {
     position: absolute;
     right: 16px;
-    bottom: 16px;
+    bottom: 64px;
     width: 70px;
-    height: 240px;
+    height: 220px;
     pointer-events: none;
     overflow: hidden;
     z-index: 25;

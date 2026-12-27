@@ -1251,7 +1251,7 @@ function evaluateVideoStreamHealth(relayStats, isDbLive, localLive) {
     } else if (level === 'weak') {
         alertTitle = 'Weak Video Upload Network';
         badgeText = 'WEAK NETWORK';
-        alertMessage = stats?.healthReason || 'Frame gap detected — consider 360p Low-Bandwidth preset.';
+        alertMessage = stats?.healthReason || 'Frame gap detected — consider 480p Data Saver preset.';
     } else if (level === 'critical') {
         alertTitle = 'Not Receiving Enough Video Data';
         badgeText = 'LOW DATA';
@@ -1546,14 +1546,17 @@ function bindInlineChatModerationCard(container) {
 
 async function publishLiveVideoRecord({ videoUrl, wsVideoUrl = '', hlsVideoUrl = '', mimeType = '', title = '', announcement = '', sourceMode = 'external' }) {
     const adminName = `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim();
+    const cleanUrl = String(videoUrl || '').trim();
+    const isLive = Boolean(cleanUrl && sourceMode !== 'offline');
     const payload = {
-        videoUrl,
+        videoUrl: cleanUrl,
         wsVideoUrl,
         hlsVideoUrl,
         mimeType,
         title,
         announcement,
         sourceMode,
+        isLive,
         lastUpdated: new Date().toISOString(),
         updatedBy: adminName
     };
@@ -1571,7 +1574,11 @@ async function publishLiveVideoRecord({ videoUrl, wsVideoUrl = '', hlsVideoUrl =
 
 function renderVideoWorkspace(canvas) {
     if (!canvas) return;
-    const isDbLive = Boolean(consoleState.liveVideo?.videoUrl);
+    const isDbLive = Boolean(
+        consoleState.liveVideo?.videoUrl &&
+        consoleState.liveVideo?.isLive !== false &&
+        consoleState.liveVideo?.sourceMode !== 'offline'
+    );
     if (!studioVideoState.broadcastActive && isDbLive && consoleState.liveVideo?.sourceMode === 'external' && studioVideoState.studioMode === 'browser' && !studioVideoState.previewActive) {
         studioVideoState.studioMode = 'external';
     }
@@ -1591,8 +1598,8 @@ function renderVideoWorkspace(canvas) {
     const currentTitle = escapeHtml(consoleState.liveVideo?.title || 'Sunday Worship Service');
     const currentAnnounce = escapeHtml(consoleState.liveVideo?.announcement || '');
     const currentExternalUrl = escapeHtml(consoleState.liveVideo?.sourceMode === 'external' ? (consoleState.liveVideo?.videoUrl || '') : '');
-    const selectedPresetKey = studioVideoState.qualityPreset || 'compact';
-    const activePreset = VIDEO_QUALITY_PRESETS[selectedPresetKey] || VIDEO_QUALITY_PRESETS.compact;
+    const selectedPresetKey = studioVideoState.qualityPreset || 'standard';
+    const activePreset = VIDEO_QUALITY_PRESETS[selectedPresetKey] || VIDEO_QUALITY_PRESETS.standard;
     const estViewerHours = Math.floor((100 * 1024) / activePreset.estMbPerHrPerViewer);
 
     const buildDeviceOptions = (items, selectedId, fallbackLabel) => {
@@ -2252,18 +2259,18 @@ function buildAudioTelemetryGridHtml(health) {
 
 function buildRecordingsListHtml() {
     if (!studioAudioState.recordings.length) {
-        return `<div class="studio-rec-empty">No session recordings yet. Click <b>Record</b> while audio is active to capture &amp; download a copy.</div>`;
+        return `<div class="studio-rec-empty">No session recordings yet. Click <b>Record Broadcast</b> while audio is active to capture &amp; download an MP3 copy.</div>`;
     }
     return studioAudioState.recordings.map((rec) => `
         <div class="studio-rec-item">
             <div class="studio-rec-meta">
-                <strong>${escapeHtml(rec.title)}</strong>
+                <strong>${escapeHtml(rec.title)} <span style="font-size:10px;background:#dcfce7;color:#166534;padding:1px 6px;border-radius:999px;font-weight:700;margin-left:4px;">MP3</span></strong>
                 <span>${formatDurationHms(rec.durationSec)} &bull; ${formatBytesCompact(rec.sizeBytes)} &bull; ${escapeHtml(rec.createdAt)}</span>
             </div>
             <audio controls preload="metadata" src="${rec.url}" class="studio-rec-audio"></audio>
             <div class="studio-rec-actions">
                 <a href="${rec.url}" download="${escapeHtml(rec.filename)}" class="hq-inline-edit-btn" style="text-decoration:none;">
-                    <i class="fa-solid fa-download"></i> Save
+                    <i class="fa-solid fa-download"></i> Save MP3
                 </a>
                 <button type="button" class="hq-inline-edit-btn danger" data-del-rec="${escapeHtml(rec.id)}">
                     <i class="fa-solid fa-trash"></i>
@@ -2698,7 +2705,7 @@ function buildAudioStudioMixerHtml({ mode = 'audio' } = {}) {
                         <div class="studio-divider"></div>
 
                         <div class="studio-panel-head-row">
-                            <div class="studio-panel-subtitle"><i class="fa-solid fa-record-vinyl" style="color:#dc2626;"></i> Compact Session Recorder</div>
+                            <div class="studio-panel-subtitle"><i class="fa-solid fa-record-vinyl" style="color:#dc2626;"></i> Compact MP3 Session Recorder</div>
                             <span id="studio-rec-est-badge" style="font-size:10.5px;font-weight:700;color:#0f766e;">~${activeRecProfile.estMbPerHr.toFixed(1)} MB / 1 hr</span>
                         </div>
 
@@ -3862,7 +3869,8 @@ async function setVideoStreamOffline(options = {}) {
             mimeType: '',
             title: '',
             sourceMode: 'offline',
-            announcement: 'DCLM OSUN 2 HQ Video Feed Offline. Enjoy our offline resources.',
+            isLive: false,
+            announcement: 'No live stream currently ongoing. Check back later or join Radio to listen to soul-inspiring sermons and music.',
             lastUpdated: new Date().toISOString(),
             updatedBy: adminName
         };
@@ -4936,6 +4944,49 @@ document.addEventListener('DOMContentLoaded', () => {
         } finally {
             submitBtn.disabled = false;
             submitBtn.textContent = 'Register Admin';
+        }
+    });
+
+    window.addEventListener('pagehide', () => {
+        if (studioVideoState.broadcastActive) {
+            const adminName = currentAdmin ? `${currentAdmin.firstName} ${currentAdmin.lastName}`.trim() : 'Admin Studio';
+            const nowIso = new Date().toISOString();
+            const offlineBody = {
+                key: 'live_video',
+                value: {
+                    videoUrl: '',
+                    wsVideoUrl: '',
+                    hlsVideoUrl: '',
+                    mimeType: '',
+                    title: '',
+                    sourceMode: 'offline',
+                    isLive: false,
+                    announcement: 'No live stream currently ongoing. Check back later or join Radio to listen to soul-inspiring sermons and music.',
+                    lastUpdated: nowIso,
+                    updatedBy: adminName
+                },
+                last_updated: nowIso,
+                updated_by: adminName
+            };
+            try {
+                if (studioVideoState.ingestWs && studioVideoState.ingestWs.readyState === 1) {
+                    studioVideoState.ingestWs.send(JSON.stringify({ type: 'stop' }));
+                    studioVideoState.ingestWs.close(1000, 'tab-closed');
+                }
+            } catch (_) {}
+            try {
+                fetch(`${rawUrl}/rest/v1/app_settings?on_conflict=key`, {
+                    method: 'POST',
+                    keepalive: true,
+                    headers: {
+                        apikey: rawKey,
+                        Authorization: `Bearer ${rawKey}`,
+                        'Content-Type': 'application/json',
+                        Prefer: 'resolution=merge-duplicates'
+                    },
+                    body: JSON.stringify(offlineBody)
+                }).catch(() => {});
+            } catch (_) {}
         }
     });
 

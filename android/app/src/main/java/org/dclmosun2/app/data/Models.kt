@@ -44,7 +44,8 @@ data class LiveVideoSettings(
     val title: String = "",
     val mimeType: String = "",
     val sourceMode: String = "",
-    val announcement: String = "DCLM OSUN 2 HQ Feed Offline. Please check back later or enjoy our offline resources."
+    val isLive: Boolean = false,
+    val announcement: String = "Check back later or join Radio to listen to soul-inspiring sermons and music."
 )
 
 data class LiveChatConfig(

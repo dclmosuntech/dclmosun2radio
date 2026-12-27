@@ -745,11 +745,14 @@ function initializeRealtimeSettingsSync() {
             })
             .subscribe();
 
-        // Lightweight safety poll catches large inline banner/title updates even if a WAL/TOAST Realtime push drops on mobile
+        // Lightweight safety poll catches missed Realtime pushes on slow/backgrounded mobile connections
         if (!window._liveAudioSyncInterval) {
             window._liveAudioSyncInterval = setInterval(() => {
                 if (document.visibilityState !== 'hidden') {
                     refreshLiveAudioSettingsFromServer(false);
+                    supabase.from('app_settings').select('*').eq('key', 'live_video').maybeSingle().then(({ data }) => {
+                        if (data?.value) applyVideoSettingsUI(data.value);
+                    }).catch(() => {});
                 }
             }, 12000);
         }
@@ -794,22 +797,31 @@ function applyLiveChatConfigUI(cfg) {
 window.applyLiveChatConfigUI = applyLiveChatConfigUI;
 
 function applyVideoSettingsUI(value) {
-    window._liveVideoSettings = value || {};
+    const settings = value && typeof value === 'object' ? value : {};
+    window._liveVideoSettings = settings;
+    const isConfiguredLive = Boolean(
+        settings?.videoUrl &&
+        String(settings.videoUrl).trim().length > 0 &&
+        settings?.isLive !== false &&
+        settings?.sourceMode !== 'offline'
+    );
 
     const titleEl = document.getElementById("stream-broadcast-title");
     if (titleEl) {
-        titleEl.textContent = value?.title || "DCLM Osun State II Live Broadcast";
+        titleEl.textContent = isConfiguredLive
+            ? (settings?.title || "DCLM Osun State II Live Broadcast")
+            : "DCLM Osun State II Live Broadcast";
     }
 
     // Update live announcement text
     const annBox = document.getElementById("stream-announcement-text");
-    if (annBox && value?.announcement !== undefined) {
-        annBox.textContent = value.announcement || "";
+    if (annBox && settings?.announcement !== undefined) {
+        annBox.textContent = settings.announcement || "";
     }
 
     // Refresh live-stream player if on stream page
     if (window.initializeLiveVideoPlayer) {
-        window.initializeLiveVideoPlayer(value?.videoUrl || "", value);
+        window.initializeLiveVideoPlayer(isConfiguredLive ? settings.videoUrl : "", settings);
     }
 }
 

@@ -29,9 +29,9 @@ export const EQ_PRESETS = {
 };
 
 export const RECORDING_PROFILES = {
-    compact:  { label: 'Ultra-Compact (~8.0 MB / 1 hr)',  bps: 18000, estMbPerHr: 8.0 },
-    standard: { label: 'Clear Sermon (~9.2 MB / 1 hr)',   bps: 20500, estMbPerHr: 9.2 },
-    balanced: { label: 'HQ Music (~14.4 MB / 1 hr)',      bps: 32000, estMbPerHr: 14.4 }
+    compact:  { label: 'Ultra-Compact MP3 (~7.2 MB / 1 hr — 16 kbps)',  kbps: 16, bps: 16000, estMbPerHr: 7.2 },
+    standard: { label: 'Clear Sermon MP3 (~10.8 MB / 1 hr — 24 kbps)',   kbps: 24, bps: 24000, estMbPerHr: 10.8 },
+    balanced: { label: 'HQ Worship MP3 (~14.4 MB / 1 hr — 32 kbps)',     kbps: 32, bps: 32000, estMbPerHr: 14.4 }
 };
 
 export const studioAudioState = {
@@ -77,13 +77,15 @@ export const studioAudioState = {
     volume: 0.85,
     muted: false,
 
-    // Recorder State
-    recProfile: 'compact', // 'compact' (<9MB/hr) | 'standard' (<10MB/hr) | 'balanced'
+    // Recorder State (Real-time MP3 encoder via mp3EncoderWorker)
+    recProfile: 'compact', // 'compact' (16kbps ~7.2MB/hr) | 'standard' (24kbps ~10.8MB/hr) | 'balanced' (32kbps ~14.4MB/hr)
     recStatus: 'idle', // 'idle' | 'recording' | 'paused'
     recStartedAt: 0,
     recAccumulatedMs: 0,
     recBytes: 0,
-    recMimeType: 'audio/webm',
+    recMimeType: 'audio/mpeg',
+    recTitle: '',
+    recUiSync: null,
     recordings: [],
 
     // Live Telemetry State
@@ -127,6 +129,9 @@ export const studioAudioState = {
     ingestFlushQueue: null,
     monitorWatchdogTimer: null,
     mediaRecorder: null,
+    recWorker: null,
+    recTapNode: null,
+    recSilenceGainNode: null,
     recChunks: []
 };
 
@@ -780,41 +785,10 @@ async function openSelectedMicCapture(deviceId, audioProfile) {
     return stream;
 }
 
-async function attachPcmTapAndEncoder(bitrateKbps, onEncodedMp3Chunk) {
-    const ctx = studioAudioState.audioCtx;
-    const sampleRate = ctx.sampleRate || 44100;
-
-    if (studioAudioState.mp3Worker) {
-        try { studioAudioState.mp3Worker.terminate(); } catch (_) {}
-    }
-    const worker = new Worker(new URL('./mp3EncoderWorker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = (ev) => {
-        if (ev.data?.type === 'mp3' && ev.data.buffer) {
-            onEncodedMp3Chunk(ev.data.buffer);
-        }
-    };
-    worker.postMessage({ type: 'init', sampleRate, bitrateKbps });
-    studioAudioState.mp3Worker = worker;
-
-    const handleFloatMono = (monoSamples) => {
-        if (!studioAudioState.broadcastActive || !studioAudioState.mp3Worker) return;
-        const copy = new Float32Array(monoSamples);
-        studioAudioState.mp3Worker.postMessage({ type: 'encode', pcmBuffer: copy.buffer }, [copy.buffer]);
-    };
-
-    if (studioAudioState.pcmCaptureNode) {
-        try { studioAudioState.pcmCaptureNode.disconnect(); } catch (_) {}
-        studioAudioState.pcmCaptureNode = null;
-    }
-    if (studioAudioState.pcmSilenceGainNode) {
-        try { studioAudioState.pcmSilenceGainNode.disconnect(); } catch (_) {}
-        studioAudioState.pcmSilenceGainNode = null;
-    }
-
+async function createPcmMonoTapNode(ctx, sourceNode, onMonoSamples) {
     const silenceSink = ctx.createGain();
     silenceSink.gain.value = 0;
     silenceSink.connect(ctx.destination);
-    studioAudioState.pcmSilenceGainNode = silenceSink;
 
     // Prefer crisp AudioWorklet off main thread; fallback cleanly to ScriptProcessorNode if CSP/browser restricts blob worklet
     if (ctx.audioWorklet) {
@@ -854,12 +828,11 @@ async function attachPcmTapAndEncoder(bitrateKbps, onEncodedMp3Chunk) {
             }
             const workletNode = new AudioWorkletNode(ctx, 'dclm-broadcast-tap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2 });
             workletNode.port.onmessage = (ev) => {
-                if (ev.data) handleFloatMono(new Float32Array(ev.data));
+                if (ev.data) onMonoSamples(new Float32Array(ev.data));
             };
-            studioAudioState.masterBroadcastGainNode.connect(workletNode);
+            sourceNode.connect(workletNode);
             workletNode.connect(silenceSink);
-            studioAudioState.pcmCaptureNode = workletNode;
-            return;
+            return { tapNode: workletNode, silenceSink };
         } catch (err) {
             console.warn('[StudioDSP] AudioWorklet unavailable, using ScriptProcessor fallback:', err?.message);
         }
@@ -873,11 +846,51 @@ async function attachPcmTapAndEncoder(bitrateKbps, onEncodedMp3Chunk) {
         for (let i = 0; i < ch0.length; i++) {
             mono[i] = ch1 ? (ch0[i] + ch1[i]) * 0.5 : ch0[i];
         }
-        handleFloatMono(mono);
+        onMonoSamples(mono);
     };
-    studioAudioState.masterBroadcastGainNode.connect(scriptNode);
+    sourceNode.connect(scriptNode);
     scriptNode.connect(silenceSink);
-    studioAudioState.pcmCaptureNode = scriptNode;
+    return { tapNode: scriptNode, silenceSink };
+}
+
+async function attachPcmTapAndEncoder(bitrateKbps, onEncodedMp3Chunk) {
+    const ctx = studioAudioState.audioCtx;
+    const sampleRate = ctx.sampleRate || 44100;
+
+    if (studioAudioState.mp3Worker) {
+        try { studioAudioState.mp3Worker.terminate(); } catch (_) {}
+    }
+    const worker = new Worker(new URL('./mp3EncoderWorker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (ev) => {
+        if (ev.data?.type === 'mp3' && ev.data.buffer) {
+            onEncodedMp3Chunk(ev.data.buffer);
+        }
+    };
+    worker.postMessage({ type: 'init', sampleRate, bitrateKbps });
+    studioAudioState.mp3Worker = worker;
+
+    const handleFloatMono = (monoSamples) => {
+        if (!studioAudioState.broadcastActive || !studioAudioState.mp3Worker) return;
+        const copy = new Float32Array(monoSamples);
+        studioAudioState.mp3Worker.postMessage({ type: 'encode', pcmBuffer: copy.buffer }, [copy.buffer]);
+    };
+
+    if (studioAudioState.pcmCaptureNode) {
+        try { studioAudioState.pcmCaptureNode.disconnect(); } catch (_) {}
+        studioAudioState.pcmCaptureNode = null;
+    }
+    if (studioAudioState.pcmSilenceGainNode) {
+        try { studioAudioState.pcmSilenceGainNode.disconnect(); } catch (_) {}
+        studioAudioState.pcmSilenceGainNode = null;
+    }
+
+    const { tapNode, silenceSink } = await createPcmMonoTapNode(
+        ctx,
+        studioAudioState.masterBroadcastGainNode,
+        handleFloatMono
+    );
+    studioAudioState.pcmCaptureNode = tapNode;
+    studioAudioState.pcmSilenceGainNode = silenceSink;
 }
 
 export async function startInputPreviewTest(deviceId, audioProfile, onUiSync) {
@@ -1428,74 +1441,42 @@ export function stopStudioMonitor(onUiSync) {
     if (onUiSync) onUiSync();
 }
 
-// ── Broadcast Recording Engine ──
+// ── Compact MP3 Broadcast Recording Engine (MP3 via Web Worker — Never WebM) ──
 
-export async function startStudioRecording(streamUrl, programTitle, onUiSync) {
-    if (typeof MediaRecorder === 'undefined') {
-        studioAudioState.monitorError = 'Live browser recording (MediaRecorder) is not supported in this browser.';
-        if (onUiSync) onUiSync();
-        return false;
+function releaseRecorderTapNodes() {
+    if (studioAudioState.recTapNode) {
+        try { studioAudioState.recTapNode.disconnect(); } catch (_) {}
+        studioAudioState.recTapNode = null;
     }
-
-    const captureReady = studioAudioState.broadcastActive || studioAudioState.inputPreviewActive || studioAudioState.monitorActive;
-    if (!captureReady) {
-        const started = await startStudioMonitor(streamUrl, onUiSync);
-        if (!started) return false;
+    if (studioAudioState.recSilenceGainNode) {
+        try { studioAudioState.recSilenceGainNode.disconnect(); } catch (_) {}
+        studioAudioState.recSilenceGainNode = null;
     }
+}
 
-    if (studioAudioState.corsFallbackActive || !studioAudioState.recordDestNode) {
-        studioAudioState.monitorError = 'Cannot record a remote external URL that disables CORS headers. Use Browser Studio or DCLM Relay.';
-        if (onUiSync) onUiSync();
-        return false;
+function finalizeMp3RecordingSession(onUiSync) {
+    const worker = studioAudioState.recWorker;
+    studioAudioState.recWorker = null;
+    if (worker) {
+        try { worker.terminate(); } catch (_) {}
     }
+    releaseRecorderTapNodes();
 
-    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
-    const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-    const profile = RECORDING_PROFILES[studioAudioState.recProfile] || RECORDING_PROFILES.compact;
-    const stream = studioAudioState.recordDestNode.stream;
-    const recorderOptions = chosenMime
-        ? { mimeType: chosenMime, audioBitsPerSecond: profile.bps }
-        : { audioBitsPerSecond: profile.bps };
-    let recorder;
-    try {
-        recorder = new MediaRecorder(stream, recorderOptions);
-    } catch (_) {
-        recorder = chosenMime
-            ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 18000 })
-            : new MediaRecorder(stream);
-    }
+    const elapsedMs = studioAudioState.recAccumulatedMs +
+        (studioAudioState.recStartedAt ? Date.now() - studioAudioState.recStartedAt : 0);
+    const totalSec = Math.max(1, Math.round(elapsedMs / 1000));
+    const blob = new Blob(studioAudioState.recChunks, { type: 'audio/mpeg' });
+    const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+    const capturedTitle = studioAudioState.recTitle || 'DCLM Broadcast';
+    const safeName = capturedTitle.replace(/[^a-z0-9-_]+/gi, '_').replace(/^_+|_+$/g, '') || 'Broadcast';
+    const url = URL.createObjectURL(blob);
 
-    studioAudioState.recChunks = [];
-    studioAudioState.recBytes = 0;
-    studioAudioState.recStartedAt = Date.now();
-    studioAudioState.recAccumulatedMs = 0;
-    studioAudioState.recMimeType = chosenMime || recorder.mimeType || 'audio/webm';
-    studioAudioState.recStatus = 'recording';
-    studioAudioState.mediaRecorder = recorder;
-
-    const capturedTitle = (programTitle || 'DCLM Broadcast').trim();
-
-    recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-            studioAudioState.recChunks.push(ev.data);
-            studioAudioState.recBytes += ev.data.size;
-        }
-    };
-
-    recorder.onstop = () => {
-        const elapsedMs = studioAudioState.recAccumulatedMs +
-            (studioAudioState.recStartedAt ? Date.now() - studioAudioState.recStartedAt : 0);
-        const totalSec = Math.max(1, Math.round(elapsedMs / 1000));
-        const blob = new Blob(studioAudioState.recChunks, { type: studioAudioState.recMimeType });
-        const ext = studioAudioState.recMimeType.includes('mp4') ? 'm4a' : 'webm';
-        const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
-        const safeName = capturedTitle.replace(/[^a-z0-9-_]+/gi, '_').replace(/^_+|_+$/g, '') || 'Broadcast';
-        const url = URL.createObjectURL(blob);
-
+    if (blob.size > 0) {
         studioAudioState.recordings.unshift({
             id: `rec_${Date.now()}`,
             title: capturedTitle,
-            filename: `${safeName}_${stamp}.${ext}`,
+            filename: `${safeName}_${stamp}.mp3`,
+            mimeType: 'audio/mpeg',
             url,
             sizeBytes: blob.size,
             durationSec: totalSec,
@@ -1505,29 +1486,101 @@ export async function startStudioRecording(streamUrl, programTitle, onUiSync) {
             const removed = studioAudioState.recordings.pop();
             if (removed?.url) URL.revokeObjectURL(removed.url);
         }
+    } else {
+        URL.revokeObjectURL(url);
+    }
 
-        studioAudioState.recStatus = 'idle';
-        studioAudioState.recStartedAt = 0;
-        studioAudioState.recAccumulatedMs = 0;
-        studioAudioState.mediaRecorder = null;
+    studioAudioState.recStatus = 'idle';
+    studioAudioState.recStartedAt = 0;
+    studioAudioState.recAccumulatedMs = 0;
+    studioAudioState.recChunks = [];
+    studioAudioState.mediaRecorder = null;
+    const syncCb = onUiSync || studioAudioState.recUiSync;
+    if (syncCb) syncCb();
+}
+
+export async function startStudioRecording(streamUrl, programTitle, onUiSync) {
+    const captureReady = studioAudioState.broadcastActive || studioAudioState.inputPreviewActive || studioAudioState.monitorActive;
+    if (!captureReady) {
+        const started = await startStudioMonitor(streamUrl, onUiSync);
+        if (!started) return false;
+    }
+
+    ensureSharedDspGraph();
+    if (studioAudioState.corsFallbackActive || !studioAudioState.audioCtx || !studioAudioState.masterBroadcastGainNode) {
+        studioAudioState.monitorError = 'Cannot encode MP3 from an external URL that disables CORS headers. Use Browser Studio or DCLM Relay.';
         if (onUiSync) onUiSync();
-    };
+        return false;
+    }
 
-    recorder.start(1000);
+    if (studioAudioState.audioCtx.state === 'suspended') {
+        await studioAudioState.audioCtx.resume().catch(() => {});
+    }
+
+    if (studioAudioState.recWorker) {
+        try { studioAudioState.recWorker.terminate(); } catch (_) {}
+        studioAudioState.recWorker = null;
+    }
+    releaseRecorderTapNodes();
+
+    const profile = RECORDING_PROFILES[studioAudioState.recProfile] || RECORDING_PROFILES.compact;
+    const sampleRate = studioAudioState.audioCtx.sampleRate || 44100;
+    const capturedTitle = (programTitle || 'DCLM Broadcast').trim();
+
+    studioAudioState.recChunks = [];
+    studioAudioState.recBytes = 0;
+    studioAudioState.recStartedAt = Date.now();
+    studioAudioState.recAccumulatedMs = 0;
+    studioAudioState.recMimeType = 'audio/mpeg';
+    studioAudioState.recTitle = capturedTitle;
+    studioAudioState.recUiSync = onUiSync || null;
+    studioAudioState.recStatus = 'recording';
+
+    const worker = new Worker(new URL('./mp3EncoderWorker.js', import.meta.url), { type: 'module' });
+    let finalized = false;
+    worker.onmessage = (ev) => {
+        if (ev.data?.type === 'mp3' && ev.data.buffer) {
+            const part = new Uint8Array(ev.data.buffer);
+            studioAudioState.recChunks.push(part);
+            studioAudioState.recBytes += part.byteLength;
+        } else if (ev.data?.type === 'flushed' && !finalized) {
+            finalized = true;
+            finalizeMp3RecordingSession(studioAudioState.recUiSync);
+        }
+    };
+    worker.onerror = () => {
+        if (studioAudioState.recStatus !== 'idle') {
+            studioAudioState.monitorError = 'MP3 encoder encountered an error.';
+            finalizeMp3RecordingSession(studioAudioState.recUiSync);
+        }
+    };
+    worker.postMessage({ type: 'init', sampleRate, bitrateKbps: profile.kbps || 16 });
+    studioAudioState.recWorker = worker;
+
+    const { tapNode, silenceSink } = await createPcmMonoTapNode(
+        studioAudioState.audioCtx,
+        studioAudioState.masterBroadcastGainNode,
+        (monoSamples) => {
+            if (studioAudioState.recStatus !== 'recording' || !studioAudioState.recWorker) return;
+            const copy = new Float32Array(monoSamples);
+            studioAudioState.recWorker.postMessage({ type: 'encode', pcmBuffer: copy.buffer }, [copy.buffer]);
+        }
+    );
+    studioAudioState.recTapNode = tapNode;
+    studioAudioState.recSilenceGainNode = silenceSink;
+
     if (onUiSync) onUiSync();
     return true;
 }
 
 export function togglePauseStudioRecording(onUiSync) {
-    const rec = studioAudioState.mediaRecorder;
-    if (!rec) return;
-    if (studioAudioState.recStatus === 'recording' && typeof rec.pause === 'function') {
-        rec.pause();
+    if (onUiSync) studioAudioState.recUiSync = onUiSync;
+    if (!studioAudioState.recWorker) return;
+    if (studioAudioState.recStatus === 'recording') {
         studioAudioState.recAccumulatedMs += Date.now() - studioAudioState.recStartedAt;
         studioAudioState.recStartedAt = 0;
         studioAudioState.recStatus = 'paused';
-    } else if (studioAudioState.recStatus === 'paused' && typeof rec.resume === 'function') {
-        rec.resume();
+    } else if (studioAudioState.recStatus === 'paused') {
         studioAudioState.recStartedAt = Date.now();
         studioAudioState.recStatus = 'recording';
     }
@@ -1535,11 +1588,27 @@ export function togglePauseStudioRecording(onUiSync) {
 }
 
 export function stopStudioRecording(onUiSync) {
-    const rec = studioAudioState.mediaRecorder;
-    if (rec && rec.state !== 'inactive') {
-        rec.stop();
-    } else {
+    if (onUiSync) studioAudioState.recUiSync = onUiSync;
+    const worker = studioAudioState.recWorker;
+    if (!worker || studioAudioState.recStatus === 'idle') {
         studioAudioState.recStatus = 'idle';
+        if (onUiSync) onUiSync();
+        return;
+    }
+    if (studioAudioState.recStatus === 'recording' && studioAudioState.recStartedAt) {
+        studioAudioState.recAccumulatedMs += Date.now() - studioAudioState.recStartedAt;
+        studioAudioState.recStartedAt = 0;
+    }
+    studioAudioState.recStatus = 'idle';
+    try {
+        worker.postMessage({ type: 'flush' });
+        setTimeout(() => {
+            if (studioAudioState.recWorker === worker) {
+                finalizeMp3RecordingSession(studioAudioState.recUiSync);
+            }
+        }, 1200);
+    } catch (_) {
+        finalizeMp3RecordingSession(studioAudioState.recUiSync);
     }
     if (onUiSync) onUiSync();
 }
